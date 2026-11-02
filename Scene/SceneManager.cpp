@@ -29,20 +29,12 @@ namespace
 {
     std::string WStringToUtf8(const std::wstring& wstr)
     {
-        if (wstr.empty()) return "";
-        int size = WideCharToMultiByte(CP_UTF8, 0, wstr.c_str(), static_cast<int>(wstr.length()), nullptr, 0, nullptr, nullptr);
-        std::string str(size, 0);
-        WideCharToMultiByte(CP_UTF8, 0, wstr.c_str(), static_cast<int>(wstr.length()), &str[0], size, nullptr, nullptr);
-        return str;
+        return HEIN::StringUtils::ToString(wstr);
     }
 
     std::wstring Utf8ToWString(const std::string& str)
     {
-        if (str.empty()) return L"";
-        int size = MultiByteToWideChar(CP_UTF8, 0, str.c_str(), static_cast<int>(str.length()), nullptr, 0);
-        std::wstring wstr(size, 0);
-        MultiByteToWideChar(CP_UTF8, 0, str.c_str(), static_cast<int>(str.length()), &wstr[0], size);
-        return wstr;
+        return HEIN::StringUtils::ToWString(str);
     }
 }
 

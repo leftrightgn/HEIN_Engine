@@ -295,7 +295,7 @@ void HEIN::CinematicMode::GenerateActorRevealTrack(
 
 	DirectX::SimpleMath::Vector3 rightDir = DirectX::SimpleMath::Vector3::Up.Cross(toViewer);
 
-	// Shot 1: Low-angle upward reveal tracking silhouette
+	// Low-angle upward reveal tracking silhouette
 	CinematicWaypoint shotA;
 	shotA.eyePosition = targetPos + toViewer * 7.5f + rightDir * 2.0f + DirectX::SimpleMath::Vector3(0.0f, 1.2f, 0.0f);
 	shotA.lookAtPosition = targetPos + DirectX::SimpleMath::Vector3(0.0f, 3.2f, 0.0f);
@@ -303,7 +303,7 @@ void HEIN::CinematicMode::GenerateActorRevealTrack(
 	shotA.duration = 2.4f;
 	AddWaypoint(shotA);
 
-	// Shot 2: Intermediate upward crane tracking head and torso
+	// Intermediate upward crane tracking head and torso
 	CinematicWaypoint shotB;
 	shotB.eyePosition = targetPos + toViewer * 5.0f - rightDir * 1.5f + DirectX::SimpleMath::Vector3(0.0f, 2.8f, 0.0f);
 	shotB.lookAtPosition = targetPos + DirectX::SimpleMath::Vector3(0.0f, 4.0f, 0.0f);
@@ -311,14 +311,13 @@ void HEIN::CinematicMode::GenerateActorRevealTrack(
 	shotB.duration = 2.0f;
 	AddWaypoint(shotB);
 
-	// Shot 3: Wide over-the-shoulder dramatic reveal framing both entities
+	// Wide over-the-shoulder dramatic reveal framing both entities
 	CinematicWaypoint shotC;
 	shotC.eyePosition = viewerPos - toViewer * 4.5f + DirectX::SimpleMath::Vector3(0.0f, 2.6f, 0.0f);
 	shotC.lookAtPosition = targetPos + DirectX::SimpleMath::Vector3(0.0f, 2.5f, 0.0f);
 	shotC.fovDegrees = 52.0f;
 	shotC.duration = 2.8f;
 	AddWaypoint(shotC);
-
 	m_selectedSlotIndex = 0;
 	m_isPlaying = false;
 }

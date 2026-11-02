@@ -36,10 +36,10 @@ namespace HEIN
         for (const auto& chain : m_ikChains)
         {
             nlohmann::json c;
-            c["Effector"] = std::string(chain.effectorBoneName.begin(), chain.effectorBoneName.end());
-            c["Mid"] = std::string(chain.midBoneName.begin(), chain.midBoneName.end());
-            c["Root"] = std::string(chain.rootBoneName.begin(), chain.rootBoneName.end());
-            c["Toe"] = std::string(chain.toeBoneName.begin(), chain.toeBoneName.end());
+            c["Effector"] = StringUtils::ToString(chain.effectorBoneName);
+            c["Mid"] = StringUtils::ToString(chain.midBoneName);
+            c["Root"] = StringUtils::ToString(chain.rootBoneName);
+            c["Toe"] = StringUtils::ToString(chain.toeBoneName);
             c["Weight"] = chain.weight;
             c["HeightOffset"] = chain.heightOffset;
             c["IsFoot"] = chain.isFoot;
@@ -62,10 +62,10 @@ namespace HEIN
             for (const auto& c : data["IKChains"])
             {
                 IKChain chain;
-                if (c.contains("Effector")) { std::string s = c["Effector"]; chain.effectorBoneName = std::wstring(s.begin(), s.end()); }
-                if (c.contains("Mid")) { std::string s = c["Mid"]; chain.midBoneName = std::wstring(s.begin(), s.end()); }
-                if (c.contains("Root")) { std::string s = c["Root"]; chain.rootBoneName = std::wstring(s.begin(), s.end()); }
-                if (c.contains("Toe")) { std::string s = c["Toe"]; chain.toeBoneName = std::wstring(s.begin(), s.end()); }
+                if (c.contains("Effector")) { chain.effectorBoneName = StringUtils::ToWString(c["Effector"].get<std::string>()); }
+                if (c.contains("Mid")) { chain.midBoneName = StringUtils::ToWString(c["Mid"].get<std::string>()); }
+                if (c.contains("Root")) { chain.rootBoneName = StringUtils::ToWString(c["Root"].get<std::string>()); }
+                if (c.contains("Toe")) { chain.toeBoneName = StringUtils::ToWString(c["Toe"].get<std::string>()); }
                 if (c.contains("Weight")) chain.weight = c["Weight"];
                 if (c.contains("HeightOffset")) chain.heightOffset = c["HeightOffset"];
                 if (c.contains("IsFoot")) chain.isFoot = c["IsFoot"];
@@ -91,12 +91,11 @@ namespace HEIN
                 auto& chain = m_ikChains[i];
 
                 auto drawStr = [](const char* label, std::wstring& ws) {
-                    std::string s(ws.begin(), ws.end());
+                    std::string s = StringUtils::ToString(ws);
                     char buf[256];
                     strcpy_s(buf, s.c_str());
                     if (ImGui::InputText(label, buf, 256)) {
-                        std::string ns(buf);
-                        ws = std::wstring(ns.begin(), ns.end());
+                        ws = StringUtils::ToWString(buf);
                     }
                     };
 
@@ -122,155 +121,185 @@ namespace HEIN
             {
                 m_ikChains.push_back({ L"NewEffector", L"NewMid", L"NewRoot", L"NewToe", 1.0f, 0.0f, false });
             }
-
-            if (m_terrain || m_meshCollider)
-                ImGui::TextColored(ImVec4(0, 1, 0, 1), "Terrain/Mesh Linked");
-            else
-                ImGui::TextColored(ImVec4(1, 0, 0, 1), "Terrain/Mesh Not Linked");
-        }
-    }
+if (m_terrain || !m_meshColliders.empty() || !m_environmentAABBs.empty())
+    ImGui::TextColored(ImVec4(0, 1, 0, 1), "Terrain/Mesh Linked");
+else
+    ImGui::TextColored(ImVec4(1, 0, 0, 1), "Terrain/Mesh Not Linked");
+}
+}
 #else
 void ProceduralAnimationComponent::OnInspectorGUI(GameContext& /*gameContext*/) {}
 #endif
 
-    void ProceduralAnimationComponent::Start()
+void ProceduralAnimationComponent::Start()
+{
+    m_skinnedModel = m_owner->GetComponent<SkinnedModelComponent>();
+}
+
+void ProceduralAnimationComponent::Update(float /*deltaTime*/) {}
+
+void ProceduralAnimationComponent::LateUpdate(float deltaTime)
+{
+    m_debugLines.clear();
+    if (!m_enabled || m_globalIKWeight <= 0.01f) return;
+    SolveWholeBodyIK(deltaTime);
+}
+
+void ProceduralAnimationComponent::Draw(GameContext& gameContext, const DirectX::SimpleMath::Matrix& /*world*/, const DirectX::SimpleMath::Matrix& /*view*/, const DirectX::SimpleMath::Matrix& /*proj*/)
+{
+    if (!gameContext.isEditorMode || !gameContext.showColliders) return;
+    if (gameContext.debugCollisionRenderer && !m_debugLines.empty())
     {
+        for (const auto& line : m_debugLines)
+        {
+            gameContext.debugCollisionRenderer->QueueLine(line.start, line.end, line.color);
+        }
+    }
+}
+
+void ProceduralAnimationComponent::SolveWholeBodyIK(float deltaTime)
+{
+    if (!m_skinnedModel)
         m_skinnedModel = m_owner->GetComponent<SkinnedModelComponent>();
+
+    if (!m_skinnedModel)
+    {
+        OutputDebugStringA("[IK] no SkinnedModelComponent on owner\n");
+        return;
     }
 
-    void ProceduralAnimationComponent::Update(float /*deltaTime*/) {}
-
-    void ProceduralAnimationComponent::LateUpdate(float deltaTime)
+    if (!m_terrain && m_meshColliders.empty() && m_environmentAABBs.empty())
     {
-        m_debugLines.clear();
-        if (!m_enabled || m_globalIKWeight <= 0.01f) return;
-        SolveWholeBodyIK(deltaTime);
-    }
-
-    void ProceduralAnimationComponent::Draw(GameContext& gameContext, const DirectX::SimpleMath::Matrix& /*world*/, const DirectX::SimpleMath::Matrix& /*view*/, const DirectX::SimpleMath::Matrix& /*proj*/)
-    {
-        if (!gameContext.isEditorMode || !gameContext.showColliders) return;
-        if (gameContext.debugCollisionRenderer && !m_debugLines.empty())
+        if (m_actorManager)
         {
-            for (const auto& line : m_debugLines)
+            for (auto& pair : m_actorManager->GetAllActors())
             {
-                gameContext.debugCollisionRenderer->QueueLine(line.start, line.end, line.color);
-            }
-        }
-    }
+                Actor* act = pair.second.get();
+                if (!act || act == m_owner) continue;
 
-    void ProceduralAnimationComponent::SolveWholeBodyIK(float deltaTime)
-    {
-        if (!m_skinnedModel)
-            m_skinnedModel = m_owner->GetComponent<SkinnedModelComponent>();
-
-        if (!m_skinnedModel)
-        {
-            OutputDebugStringA("[IK] no SkinnedModelComponent on owner\n");
-            return;
-        }
-
-        if (!m_terrain && !m_meshCollider && m_environmentAABBs.empty())
-        {
-            if (m_actorManager)
-            {
-                for (auto& pair : m_actorManager->GetAllActors())
+                if (!m_terrain)
+                    m_terrain = act->GetComponent<TerrainColliderComponent>();
+                for (auto* mc : act->GetComponents<MeshColliderComponent>())
                 {
-                    Actor* act = pair.second.get();
-                    if (!act || act == m_owner) continue;
-
-                    if (!m_terrain)
-                        m_terrain = act->GetComponent<TerrainColliderComponent>();
-                    if (!m_meshCollider)
-                        m_meshCollider = act->GetComponent<MeshColliderComponent>();
-
-                    auto aabb = act->GetComponent<AABBColliderComponent>();
-                    if (aabb && !aabb->IsTrigger() && !aabb->IsWall() &&
-                        (aabb->IsGround() || (aabb->GetCollisionLayer() & (CollisionLayer::Layer_Environment | CollisionLayer::Layer_Ground))))
+                    if (mc) m_meshColliders.push_back(mc);
+                }
+                for (auto* aabb : act->GetComponents<AABBColliderComponent>())
+                {
+                    if (aabb && !aabb->IsTrigger() && !aabb->IsWall() && (aabb->IsGround() || (aabb->GetCollisionLayer() & (CollisionLayer::Layer_Environment | CollisionLayer::Layer_Ground))))
                     {
                         m_environmentAABBs.push_back(aabb);
                     }
                 }
             }
-            else
-            {
-                OutputDebugStringA("[IK] m_actorManager is null -> terrain/mesh can never be found\n");
-            }
         }
-
-        const DirectX::SimpleMath::Matrix* currentLocalBones = m_skinnedModel->GetCurrentLocalBones();
-        if (!currentLocalBones)
-            return;
-
-        const size_t boneCount = m_skinnedModel->GetBoneCount();
-        if (boneCount == 0)
-            return;
-
-        TransformComponent* transform = m_owner->GetComponent<TransformComponent>();
-        if (!transform)
-            return;
-
-        std::vector<DirectX::SimpleMath::Matrix> modifiedBones(currentLocalBones, currentLocalBones + boneCount);
-        const DirectX::SimpleMath::Matrix actorWorld = transform->GetWorldMatrix();
-
-        for (auto& chain : m_ikChains)
+        else
         {
-            const float weight = std::clamp(chain.weight * m_globalIKWeight, 0.0f, 1.0f);
-            if (weight <= 0.001f)
-                continue;
-
-            const int effector = m_skinnedModel->GetBoneIndex(chain.effectorBoneName);
-            const int mid = m_skinnedModel->GetBoneIndex(chain.midBoneName);
-            const int root = m_skinnedModel->GetBoneIndex(chain.rootBoneName);
-            const int toe = chain.toeBoneName.empty() ? -1 : m_skinnedModel->GetBoneIndex(chain.toeBoneName);
-
-            if (root < 0 || mid < 0 || effector < 0)
-            {
-                OutputDebugStringW((L"[IK] bone not found in chain: " + chain.effectorBoneName + L"\n").c_str());
-                continue;
-            }
-
-            SolveTwoBoneIK(modifiedBones.data(), root, mid, effector, toe, actorWorld, weight, chain.heightOffset, chain.isFoot, deltaTime, chain.currentOffset, chain.currentNormal);
+            OutputDebugStringA("[IK] m_actorManager is null -> terrain/mesh can never be found\n");
         }
-
-        m_skinnedModel->OverrideBones(modifiedBones.data());
     }
 
-    void ProceduralAnimationComponent::SolveTwoBoneIK(
-        DirectX::SimpleMath::Matrix* localBones,
-        int rootIdx,
-        int midIdx,
-        int effectorIdx,
-        int toeIdx,
-        const DirectX::SimpleMath::Matrix& worldMatrix,
-        float weight,
-        float heightOffset,
-        bool alignToTerrain,
-        float deltaTime,
-        float& currentOffset,
-        DirectX::SimpleMath::Vector3& currentNormal)
+    const DirectX::SimpleMath::Matrix* currentLocalBones = m_skinnedModel->GetCurrentLocalBones();
+    if (!currentLocalBones)
+        return;
+
+    const size_t boneCount = m_skinnedModel->GetBoneCount();
+    if (boneCount == 0)
+        return;
+
+    TransformComponent* transform = m_owner->GetComponent<TransformComponent>();
+    if (!transform)
+        return;
+
+    std::vector<DirectX::SimpleMath::Matrix> modifiedBones(currentLocalBones, currentLocalBones + boneCount);
+    const DirectX::SimpleMath::Matrix actorWorld = transform->GetWorldMatrix();
+
+    float targetPelvisOffset = 0.0f;
+    int hipsIdx = -1;
+    for (const auto& chain : m_ikChains)
     {
-        // Returns early if data is missing or IK weight is negligible.
-        if (!localBones || !m_skinnedModel || weight <= 0.001f)
-            return;
-
-        
-
-        // Validates bone indices against the model skeleton.
-        const int boneCount = static_cast<int>(m_skinnedModel->GetBoneCount());
-        if (rootIdx < 0 || midIdx < 0 || effectorIdx < 0 ||
-            rootIdx >= boneCount || midIdx >= boneCount || effectorIdx >= boneCount)
+        if (!chain.isFoot) continue;
+        const float w = std::clamp(chain.weight * m_globalIKWeight, 0.0f, 1.0f);
+        if (w <= 0.001f) continue;
+        targetPelvisOffset = std::min(targetPelvisOffset, chain.currentOffset);
+        if (hipsIdx < 0)
         {
-            OutputDebugStringA("[IK] Bone index out of bounds!\n");
-            return;
+            const int rIdx = m_skinnedModel->GetBoneIndex(chain.rootBoneName);
+            if (rIdx >= 0) hipsIdx = m_skinnedModel->GetParentBoneIndex(rIdx);
+        }
+    }
+
+    const float pelvisLerp = std::clamp(1.0f - std::exp(-12.0f * deltaTime), 0.0f, 1.0f);
+    m_pelvisOffset += (targetPelvisOffset - m_pelvisOffset) * pelvisLerp;
+    if (hipsIdx >= 0 && hipsIdx < static_cast<int>(boneCount) && std::abs(m_pelvisOffset) > 0.0005f)
+    {
+        DirectX::SimpleMath::Matrix hipsParentModel = DirectX::SimpleMath::Matrix::Identity;
+        for (int p = m_skinnedModel->GetParentBoneIndex(hipsIdx); p >= 0; p = m_skinnedModel->GetParentBoneIndex(p))
+        {
+            hipsParentModel = hipsParentModel * modifiedBones[p];
+        }
+        const DirectX::SimpleMath::Matrix hipsParentWorld = hipsParentModel * actorWorld;
+        DirectX::SimpleMath::Matrix hipsWorld = modifiedBones[hipsIdx] * hipsParentWorld;
+        hipsWorld._42 += m_pelvisOffset;
+        modifiedBones[hipsIdx] = hipsWorld * hipsParentWorld.Invert();
+    }
+
+    for (auto& chain : m_ikChains)
+    {
+        const float weight = std::clamp(chain.weight * m_globalIKWeight, 0.0f, 1.0f);
+        if (weight <= 0.001f)
+            continue;
+
+        const int effector = m_skinnedModel->GetBoneIndex(chain.effectorBoneName);
+        const int mid = m_skinnedModel->GetBoneIndex(chain.midBoneName);
+        const int root = m_skinnedModel->GetBoneIndex(chain.rootBoneName);
+        const int toe = chain.toeBoneName.empty() ? -1 : m_skinnedModel->GetBoneIndex(chain.toeBoneName);
+
+        if (root < 0 || mid < 0 || effector < 0)
+        {
+            OutputDebugStringW((L"[IK] bone not found in chain: " + chain.effectorBoneName + L"\n").c_str());
+            continue;
         }
 
-        // Verifies the logical parent-child relationship required for a two-bone solver.
-        if (m_skinnedModel->GetParentBoneIndex(midIdx) != rootIdx ||
-            m_skinnedModel->GetParentBoneIndex(effectorIdx) != midIdx)
-        {
-            return;
-        }
+        SolveTwoBoneIK(modifiedBones.data(), root, mid, effector, toe, actorWorld, weight, chain.heightOffset, chain.isFoot, deltaTime, chain.currentOffset, chain.currentNormal, chain.lastHingeAxis);
+    }
+
+    m_skinnedModel->OverrideBones(modifiedBones.data());
+}
+
+void ProceduralAnimationComponent::SolveTwoBoneIK(
+    DirectX::SimpleMath::Matrix* localBones,
+    int rootIdx,
+    int midIdx,
+    int effectorIdx,
+    int toeIdx,
+    const DirectX::SimpleMath::Matrix& worldMatrix,
+    float weight,
+    float heightOffset,
+    bool alignToTerrain,
+    float deltaTime,
+    float& currentOffset,
+    DirectX::SimpleMath::Vector3& currentNormal,
+    DirectX::SimpleMath::Vector3& lastHingeAxis)
+{
+    // Returns early if data is missing or IK weight is negligible.
+    if (!localBones || !m_skinnedModel || weight <= 0.001f)
+        return;
+
+    // Validates bone indices against the model skeleton.
+    const int boneCount = static_cast<int>(m_skinnedModel->GetBoneCount());
+    if (rootIdx < 0 || midIdx < 0 || effectorIdx < 0 ||
+        rootIdx >= boneCount || midIdx >= boneCount || effectorIdx >= boneCount)
+    {
+        OutputDebugStringA("[IK] Bone index out of bounds!\n");
+        return;
+    }
+
+    // Verifies the logical parent-child relationship required for a two-bone solver.
+    if (m_skinnedModel->GetParentBoneIndex(midIdx) != rootIdx ||
+        m_skinnedModel->GetParentBoneIndex(effectorIdx) != midIdx)
+    {
+        return;
+    }
 
         // ==================================================================================
         // ANALYTICAL TWO-BONE INVERSE KINEMATICS & TERRAIN ADAPTATION PIPELINE
@@ -326,28 +355,23 @@ void ProceduralAnimationComponent::OnInspectorGUI(GameContext& /*gameContext*/) 
         const float lowerLen = DirectX::SimpleMath::Vector3::Distance(midPos, effPos);
         if (upperLen < 0.0001f || lowerLen < 0.0001f)
             return;
-
         // Stage 3: Dynamic Target Coordinate & Footprint Ground Sampling
         DirectX::SimpleMath::Vector3 targetPos = effPos;
         DirectX::SimpleMath::Vector3 m_footNormal = DirectX::SimpleMath::Vector3::Up;
         float targetOffset = 0.0f;
 
         // Swing Phase Masking:
-        // Evaluates vertical distance between foot and actor root.
-        // During gait swing phase (foot lifted off the floor), fade IK influence to 0
-        // to preserve natural walk/run animation curves and prevent legs sticking to ground.
-        float footHeightRelative = effPos.y - worldMatrix.Translation().y;
+        float unshiftedEffY = effPos.y - (alignToTerrain ? m_pelvisOffset : 0.0f);
+        float footHeightRelative = unshiftedEffY - worldMatrix.Translation().y;
         float swingMask = 1.0f;
 
-        if (footHeightRelative > 1.5f)
+        if (footHeightRelative > 1.50f)
         {
-            swingMask = std::clamp(1.0f - ((footHeightRelative - 1.20f) * 4.0f), 0.0f, 1.0f);
+            swingMask = std::clamp(1.0f - ((footHeightRelative - 1.50f) * 1.5f), 0.0f, 1.0f);
         }
         float activeWeight = weight * swingMask;
 
         // Grounded State Check:
-        // If the actor is airborne (falling, jumping, or off a ledge), disable Foot IK
-        // so feet return to the natural falling/jump animation instead of reaching for the floor.
         bool isGrounded = true;
         if (m_owner)
         {
@@ -360,10 +384,10 @@ void ProceduralAnimationComponent::OnInspectorGUI(GameContext& /*gameContext*/) 
 
         if (!isGrounded)
         {
-            activeWeight = 0.0f;
+            // Skip terrain raycast when not grounded
         }
 
-        if (alignToTerrain && isGrounded && (m_terrain || m_meshCollider || !m_environmentAABBs.empty()))
+        if (alignToTerrain && isGrounded && (m_terrain || !m_meshColliders.empty() || !m_environmentAABBs.empty()))
         {
             const DirectX::SimpleMath::Vector3 actorPos = worldMatrix.Translation();
             float groundAtActor = 0.0f;
@@ -412,24 +436,28 @@ void ProceduralAnimationComponent::OnInspectorGUI(GameContext& /*gameContext*/) 
                 }
 
                 // Query Mesh Colliders
-                if (m_meshCollider)
+                if (!m_meshColliders.empty())
                 {
                     DirectX::SimpleMath::Vector3 rayOrigin(pos.x, pos.y + 10.0f, pos.z);
                     DirectX::SimpleMath::Vector3 rayDir = DirectX::SimpleMath::Vector3::Down;
                     float closestDist = FLT_MAX;
                     bool hitMesh = false;
                     DirectX::SimpleMath::Vector3 meshNormal = DirectX::SimpleMath::Vector3::Up;
-                    for (const auto& tri : m_meshCollider->GetWorldTriangles())
+                    for (auto* mc : m_meshColliders)
                     {
-                        float dist;
-                        DirectX::SimpleMath::Vector3 n;
-                        if (CollisionMath::IntersectRayTriangle(rayOrigin, rayDir, tri, dist, n))
+                        if (!mc) continue;
+                        for (const auto& tri : mc->GetWorldTriangles())
                         {
-                            if (dist < closestDist)
+                            float dist;
+                            DirectX::SimpleMath::Vector3 n;
+                            if (CollisionMath::IntersectRayTriangle(rayOrigin, rayDir, tri, dist, n))
                             {
-                                closestDist = dist;
-                                meshNormal = n;
-                                hitMesh = true;
+                                if (dist >= 0.0f && dist < closestDist && n.y > 0.3f)
+                                {
+                                    closestDist = dist;
+                                    meshNormal = n;
+                                    hitMesh = true;
+                                }
                             }
                         }
                     }
@@ -452,9 +480,9 @@ void ProceduralAnimationComponent::OnInspectorGUI(GameContext& /*gameContext*/) 
                     return true;
                 }
                 return false;
-                };
+            };
 
-            // Dual-Point Sampling: Toe and Heel offsets along horizontal foot direction
+            // Dual-Point Sampling: Toe, Ankle, and Heel offsets along horizontal foot direction
             DirectX::SimpleMath::Vector3 footDir = worldMatrix.Forward();
             footDir.y = 0.0f;
             footDir.Normalize();
@@ -475,90 +503,99 @@ void ProceduralAnimationComponent::OnInspectorGUI(GameContext& /*gameContext*/) 
                 }
             }
 
-            float toeHeight = 0.0f, heelHeight = 0.0f;
+            float toeHeight = 0.0f, heelHeight = 0.0f, ankleHeight = 0.0f;
             DirectX::SimpleMath::Vector3 terrainNormal = DirectX::SimpleMath::Vector3::Up;
+            DirectX::SimpleMath::Vector3 ankleNormal = DirectX::SimpleMath::Vector3::Up;
 
             bool hitActor = getGroundHeight(actorPos, groundAtActor);
             bool hitToe = getGroundHeight(toePos, toeHeight, &terrainNormal);
             bool hitHeel = getGroundHeight(heelPos, heelHeight);
+            bool hitAnkle = getGroundHeight(effPos, ankleHeight, &ankleNormal);
 
-            if (hitActor || hitToe || hitHeel)
+            if (hitActor || hitToe || hitHeel || hitAnkle)
             {
-                if (!hitActor) groundAtActor = hitToe ? toeHeight : heelHeight;
+                if (!hitActor) groundAtActor = hitAnkle ? ankleHeight : (hitToe ? toeHeight : heelHeight);
                 if (!hitToe) toeHeight = groundAtActor;
                 if (!hitHeel) heelHeight = groundAtActor;
-              
-                if (hitToe) {
+                if (!hitAnkle) ankleHeight = groundAtActor;
+
+                if (hitToe && hitAnkle)
+                {
+                    m_footNormal = terrainNormal + ankleNormal;
+                }
+                else if (hitAnkle)
+                {
+                    m_footNormal = ankleNormal;
+                }
+                else if (hitToe)
+                {
                     m_footNormal = terrainNormal;
                 }
                 m_footNormal.Normalize();
 
-                // Compute optimal ankle elevation: weighted average prevents toe/heel ground clipping
-                float optimalAnkleHeight = heelHeight + (toeHeight - heelHeight) * 0.25f;
+                // Compute optimal ankle elevation: weighted average plus direct ankle sample prevents bump clipping
+                float optimalAnkleHeight = std::max(ankleHeight, heelHeight + (toeHeight - heelHeight) * 0.25f);
                 const float maxStep = 5.0f;
                 targetOffset = std::clamp(optimalAnkleHeight - groundAtActor, -maxStep, maxStep);
             }
         }
 
         // Stage 4: Temporal Low-Pass Filtering (Anti-Popping Filter)
-        // Uses frame-rate independent exponential smoothing to eliminate high-frequency jitter:
-        // offset(t) = offset(t-1) + (target - offset(t-1)) * (1 - e^(-k * dt))
-        float lerpSpeed = 15.0f * deltaTime;
+        float lerpSpeed = 1.0f - std::exp(-15.0f * deltaTime);
         lerpSpeed = std::clamp(lerpSpeed, 0.0f, 1.0f);
 
         currentOffset = currentOffset + (targetOffset - currentOffset) * lerpSpeed;
         currentNormal = DirectX::SimpleMath::Vector3::Lerp(currentNormal, m_footNormal, lerpSpeed);
         currentNormal.Normalize();
 
+        const float pelvisComp = alignToTerrain ? m_pelvisOffset : 0.0f;
+        const float netVerticalOffset = (currentOffset * activeWeight) - pelvisComp + heightOffset;
+
         // Flat-Surface & Zero-Offset Optimization (Early Exit):
-        // If the ground is flat (normal is Up) and the offset delta is negligible,
-        // the modified pose matches the original animation pose. Skip procedural trigonometry.
-        if (std::abs(currentOffset) < 0.005f && std::abs(targetOffset) < 0.005f &&
+        if (std::abs(netVerticalOffset) < 0.005f && std::abs(targetOffset) < 0.005f &&
             currentNormal.y > 0.99f && std::abs(heightOffset) < 0.001f)
         {
             return;
         }
 
-        targetPos.y += currentOffset * activeWeight;
-        targetPos.y += heightOffset;
+        targetPos.y += netVerticalOffset;
 
         // Stage 5: Reach Boundary Clamping (Triangle Inequality Enforcement)
-        // Maximum reachable distance: d_max = upperLen + lowerLen - epsilon (avoids singular stretch)
-        // Minimum foldable distance: d_min = |upperLen - lowerLen| + epsilon (avoids full self-collapse)
         DirectX::SimpleMath::Vector3 toTarget = targetPos - rootPos;
         float dist = toTarget.Length();
         if (dist < 0.0001f)
             return;
 
-        const float maxDist = upperLen + lowerLen - 0.001f;
+        const float maxDist = (upperLen + lowerLen) * 0.995f;
         const float minDist = std::min(maxDist, std::abs(upperLen - lowerLen) + 0.001f);
         dist = std::clamp(dist, minDist, maxDist);
         toTarget.Normalize();
         targetPos = rootPos + toTarget * dist;
 
         // Stage 6: Analytical Knee Hinge Solve via the Law of Cosines
-        // For triangle with sides a = upperLen, b = lowerLen, c = dist:
-        // cos(theta_interior) = (a^2 + b^2 - c^2) / (2 * a * b)
-        // Knee bend angle: wantedBend = XM_PI - theta_interior
         DirectX::SimpleMath::Vector3 U = midPos - rootPos;  U.Normalize();
         DirectX::SimpleMath::Vector3 L = effPos - midPos;   L.Normalize();
-       
+
         // Knee hinge rotation axis: perpendicular to plane formed by thigh and calf vectors
         DirectX::SimpleMath::Vector3 axis = U.Cross(L);
-        if (axis.LengthSquared() < 1e-8f)
+        if (axis.LengthSquared() < 1e-6f)
         {
             // Collinear fallback: use root bone lateral right axis when leg is fully straight
-            axis = rootWorld.Right();
+            axis = (lastHingeAxis.LengthSquared() > 0.001f) ? lastHingeAxis : rootWorld.Right();
         }
         axis.Normalize();
-        
+
         const float curBend = std::acos(std::clamp(U.Dot(L), -1.0f, 1.0f));
         const float cosInterior = std::clamp(
             (upperLen * upperLen + lowerLen * lowerLen - dist * dist) / (2.0f * upperLen * lowerLen),
             -1.0f, 1.0f);
         const float wantedBend = DirectX::XM_PI - std::acos(cosInterior);
-       
-        // Safe matrix inversion lambda via Cramer's Rule for 3D affine transformations.
+
+        if (lastHingeAxis.LengthSquared() > 0.001f && axis.Dot(lastHingeAxis) < 0.0f)
+        {
+            axis = -axis;
+        }
+        lastHingeAxis = axis;
         // Computes analytic 3x3 cofactor determinant and inverts translation block.
         // Aborts inversion if determinant approaches zero (scale singularity).
         auto safeInvert = [](const DirectX::SimpleMath::Matrix& m, bool& outSuccess) -> DirectX::SimpleMath::Matrix

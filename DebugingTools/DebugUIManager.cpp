@@ -376,10 +376,7 @@ namespace HEIN
 			nodeFlags |= ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen;
 		}
 
-		std::wstring tag = actor->GetTag();
-		int tlen = WideCharToMultiByte(CP_UTF8, 0, tag.c_str(), -1, nullptr, 0, nullptr, nullptr);
-		std::string narrowTag(tlen > 0 ? tlen - 1 : 0, 0);
-		if (tlen > 1) WideCharToMultiByte(CP_UTF8, 0, tag.c_str(), -1, &narrowTag[0], tlen, nullptr, nullptr);
+		std::string narrowTag = StringUtils::ToString(actor->GetTag());
 
 		ImGui::PushID(static_cast<int>(actor->GetID()));
 
@@ -1698,15 +1695,13 @@ namespace HEIN
 		if (m_transitionStyleIndex > 0)
 		{
 			ImGui::Text("Texture Path (.dds):");
-			int tlen = WideCharToMultiByte(CP_UTF8, 0, m_editorTransitionDesc.texturePath.c_str(), -1, nullptr, 0, nullptr, nullptr);
-			std::string texturePathStr(tlen > 0 ? tlen - 1 : 0, 0);
-			if (tlen > 1) WideCharToMultiByte(CP_UTF8, 0, m_editorTransitionDesc.texturePath.c_str(), -1, &texturePathStr[0], tlen, nullptr, nullptr);
+			std::string texturePathStr = StringUtils::ToString(m_editorTransitionDesc.texturePath);
 			char pathBuf[512] = {};
 			strcpy_s(pathBuf, sizeof(pathBuf), texturePathStr.c_str());
 
 			if (ImGui::InputText("##TexturePathInput", pathBuf, sizeof(pathBuf)))
 			{
-				m_editorTransitionDesc.texturePath = std::wstring(pathBuf, pathBuf + strlen(pathBuf));
+				m_editorTransitionDesc.texturePath = StringUtils::ToWString(pathBuf);
 			}
 
 			if (ImGui::Button("Browse .dds..."))
@@ -1859,15 +1854,13 @@ namespace HEIN
 				{
 					auto DrawTexPicker = [&](const char* label, std::wstring& targetPath)
 					{
-						int tlen = WideCharToMultiByte(CP_UTF8, 0, targetPath.c_str(), -1, nullptr, 0, nullptr, nullptr);
-						std::string s(tlen > 0 ? tlen - 1 : 0, 0);
-						if (tlen > 1) WideCharToMultiByte(CP_UTF8, 0, targetPath.c_str(), -1, &s[0], tlen, nullptr, nullptr);
+						std::string s = StringUtils::ToString(targetPath);
 						char buf[512] = {};
 						strcpy_s(buf, sizeof(buf), s.c_str());
 						ImGui::Text("%s:", label);
 						if (ImGui::InputText((std::string("##Input") + label).c_str(), buf, sizeof(buf)))
 						{
-							targetPath = std::wstring(buf, buf + strlen(buf));
+							targetPath = StringUtils::ToWString(buf);
 						}
 						ImGui::SameLine();
 						if (ImGui::Button((std::string("Browse##") + label).c_str()))
@@ -1952,17 +1945,11 @@ namespace HEIN
 				comboItems.push_back("Default (Built-in / Fallback)");
 				int currentFontIdx = 0;
 
-				int lenCurrent = WideCharToMultiByte(CP_UTF8, 0, m_editorTransitionDesc.spriteFontPath.c_str(), -1, nullptr, 0, nullptr, nullptr);
-				std::string currentPathStr(lenCurrent, 0);
-				WideCharToMultiByte(CP_UTF8, 0, m_editorTransitionDesc.spriteFontPath.c_str(), -1, &currentPathStr[0], lenCurrent, nullptr, nullptr);
-				if (!currentPathStr.empty() && currentPathStr.back() == '\0') currentPathStr.pop_back();
+				std::string currentPathStr = StringUtils::ToString(m_editorTransitionDesc.spriteFontPath);
 
 				for (size_t i = 0; i < discoveredFonts.size(); ++i)
 				{
-					int len = WideCharToMultiByte(CP_UTF8, 0, discoveredFonts[i].c_str(), -1, nullptr, 0, nullptr, nullptr);
-					std::string fontName(len, 0);
-					WideCharToMultiByte(CP_UTF8, 0, discoveredFonts[i].c_str(), -1, &fontName[0], len, nullptr, nullptr);
-					if (!fontName.empty() && fontName.back() == '\0') fontName.pop_back();
+					std::string fontName = StringUtils::ToString(discoveredFonts[i]);
 
 					std::string displayName = fontName;
 					auto slashPos = displayName.find_last_of("/\\");

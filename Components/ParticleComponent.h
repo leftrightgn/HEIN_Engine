@@ -104,7 +104,7 @@ namespace HEIN
 		DirectX::SimpleMath::Vector3 CameraRight;
 		float                        CurrentTime       = 0.0f;
 		DirectX::SimpleMath::Vector3 CameraUp;
-		float                        FramePadding      = 0.0f;
+		float                        TargetSlotIndex   = 0.0f;
 		DirectX::SimpleMath::Vector3 CameraForward;
 		float                        GravityAccel      = 9.8f;
 		DirectX::SimpleMath::Vector4 ShaderParams      = DirectX::SimpleMath::Vector4(1.0f, 1.85f, 0.78f, 0.0f);

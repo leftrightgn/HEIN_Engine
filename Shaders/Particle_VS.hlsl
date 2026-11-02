@@ -28,9 +28,9 @@ VSOutput main(uint vertexID : SV_VertexID)
     GPUParticleSeed p = ParticleBuffer[particleIndex];
 
     float age = CurrentTime - p.SpawnTime;
-    if (p.Lifetime <= 0.0001f || age < 0.0f || age >= p.Lifetime)
+    if (p.Lifetime <= 0.0001f || age < 0.0f || age >= p.Lifetime || p.SlotIndex != (uint)(TargetSlotIndex + 0.5f))
     {
-        // Degenerate offscreen clip-space triangle for inactive/expired particles (0 raster cost)
+        // Degenerate offscreen clip-space triangle for inactive, expired, or non-matching slot particles (0 raster cost)
         output.Pos = float4(0.0f, 0.0f, -2.0f, 1.0f);
         return output;
     }

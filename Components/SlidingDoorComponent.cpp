@@ -295,8 +295,7 @@ nlohmann::json HEIN::SlidingDoorComponent::Serialize()
 	data["CloseDelay"] = m_closeDelay;
 
 	data["TargetActorID"] = m_targetActorID;
-	std::string tagStr(m_targetActorTag.begin(), m_targetActorTag.end());
-	data["TargetActorTag"] = tagStr;
+	data["TargetActorTag"] = StringUtils::ToString(m_targetActorTag);
 
 	return data;
 }
@@ -324,8 +323,7 @@ void HEIN::SlidingDoorComponent::Deserialize(const nlohmann::json& data)
 	if (data.contains("TargetActorID")) m_targetActorID = data["TargetActorID"];
 	if (data.contains("TargetActorTag"))
 	{
-		std::string tagStr = data["TargetActorTag"];
-		m_targetActorTag = std::wstring(tagStr.begin(), tagStr.end());
+		m_targetActorTag = StringUtils::ToWString(data["TargetActorTag"].get<std::string>());
 	}
 }
 

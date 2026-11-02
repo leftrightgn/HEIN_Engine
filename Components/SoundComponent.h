@@ -64,7 +64,7 @@ namespace HEIN
 		std::string m_blockGuardCue = "Guard_Block";
 		std::string m_guardBreakCue = "Guard_Break";
 		std::string m_fleshHitCue = "Hit_Flesh";
-		std::string m_heavyHitCue = "Slash_Heavy";
+		std::string m_heavyHitCue = "Hit_Flesh";
 
 		static float RandomPitchOffset(float variance);
 		DirectX::SimpleMath::Vector3 GetOwnerWorldPosition() const;

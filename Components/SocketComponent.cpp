@@ -280,10 +280,8 @@ nlohmann::json HEIN::SocketComponent::Serialize()
     for (const auto& pair : m_sockets)
     {
         nlohmann::json sData;
-        std::string nStr(pair.second.name.begin(), pair.second.name.end());
-        std::string bStr(pair.second.boneName.begin(), pair.second.boneName.end());
-        sData["Name"] = nStr;
-        sData["BoneName"] = bStr;
+        sData["Name"] = StringUtils::ToString(pair.second.name);
+        sData["BoneName"] = StringUtils::ToString(pair.second.boneName);
         sData["PosX"] = pair.second.localPosition.x;
         sData["PosY"] = pair.second.localPosition.y;
         sData["PosZ"] = pair.second.localPosition.z;
@@ -306,13 +304,11 @@ void HEIN::SocketComponent::Deserialize(const nlohmann::json& data)
             Socket s;
             if (sData.contains("Name"))
             {
-                std::string nStr = sData["Name"];
-                s.name = std::wstring(nStr.begin(), nStr.end());
+                s.name = StringUtils::ToWString(sData["Name"].get<std::string>());
             }
             if (sData.contains("BoneName"))
             {
-                std::string bStr = sData["BoneName"];
-                s.boneName = std::wstring(bStr.begin(), bStr.end());
+                s.boneName = StringUtils::ToWString(sData["BoneName"].get<std::string>());
             }
             if (sData.contains("PosX")) s.localPosition.x = sData["PosX"].is_number() ? sData["PosX"].get<float>() : 0.0f;
             if (sData.contains("PosY")) s.localPosition.y = sData["PosY"].is_number() ? sData["PosY"].get<float>() : 0.0f;

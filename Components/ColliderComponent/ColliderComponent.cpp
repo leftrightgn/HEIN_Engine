@@ -85,12 +85,11 @@ void HEIN::ColliderComponent::OnInspectorGUI(GameContext& /*gameContext*/)
     {
         // Collider Tag
         char tagBuffer[256];
-        std::string tagStr(m_colliderTag.begin(), m_colliderTag.end());
+        std::string tagStr = StringUtils::ToString(m_colliderTag);
         strncpy_s(tagBuffer, tagStr.c_str(), sizeof(tagBuffer));
         if (ImGui::InputText("Collider Tag", tagBuffer, sizeof(tagBuffer)))
         {
-            std::string newTagStr(tagBuffer);
-            m_colliderTag = std::wstring(newTagStr.begin(), newTagStr.end());
+            m_colliderTag = StringUtils::ToWString(tagBuffer);
         }
 
         // Collision Layer Dropdown
@@ -175,7 +174,6 @@ void HEIN::ColliderComponent::OnInspectorGUI(GameContext& /*gameContext*/)
             DirectX::SimpleMath::Vector3 newRotEuler(radX, radY, radZ);
             SetRotationOffset(newRotEuler);
         }
-
         // Trigger
         bool isEnabled = IsEnabled();
         if (ImGui::Checkbox("Enabled", &isEnabled))
@@ -186,6 +184,35 @@ void HEIN::ColliderComponent::OnInspectorGUI(GameContext& /*gameContext*/)
         if (ImGui::Checkbox("Is Trigger", &isTrigger))
         {
             SetTrigger(isTrigger);
+        }
+
+        if (ImGui::TreeNode("Contact Audio Settings"))
+        {
+            char cueBuffer[256];
+            strncpy_s(cueBuffer, m_contactSoundCue.c_str(), sizeof(cueBuffer));
+            if (ImGui::InputText("Contact Sound Cue", cueBuffer, sizeof(cueBuffer)))
+            {
+                m_contactSoundCue = cueBuffer;
+            }
+            ImGui::DragFloat("Contact Cooldown (s)", &m_contactSoundCooldown, 0.01f, 0.0f, 5.0f);
+            ImGui::Checkbox("Require Owner Movement", &m_requireOwnerMovementForContactSound);
+
+            auto DrawContactMaskBit = [&](const char* name, uint32_t bit)
+            {
+                bool enabled = (m_contactSoundLayerMask & bit) != 0;
+                if (ImGui::Checkbox(name, &enabled))
+                {
+                    if (enabled) m_contactSoundLayerMask |= bit;
+                    else m_contactSoundLayerMask &= ~bit;
+                }
+            };
+            DrawContactMaskBit("Sound on Default", CollisionLayer::Layer_Default);
+            DrawContactMaskBit("Sound on Environment", CollisionLayer::Layer_Environment);
+            DrawContactMaskBit("Sound on Ground", CollisionLayer::Layer_Ground);
+            DrawContactMaskBit("Sound on Wall", CollisionLayer::Layer_Wall);
+            DrawContactMaskBit("Sound on Player", CollisionLayer::Layer_Player);
+            DrawContactMaskBit("Sound on Enemy", CollisionLayer::Layer_Enemy);
+            ImGui::TreePop();
         }
     }
 
@@ -284,8 +311,7 @@ void HEIN::ColliderComponent::DrawGizmo(const DirectX::SimpleMath::Matrix&, cons
 nlohmann::json HEIN::ColliderComponent::Serialize()
 {
     nlohmann::json data = IComponent::Serialize();
-    std::string tagStr(m_colliderTag.begin(), m_colliderTag.end());
-    data["ColliderTag"] = tagStr;
+    data["ColliderTag"] = StringUtils::ToString(m_colliderTag);
     
     data["OffsetX"] = m_offset.x;
     data["OffsetY"] = m_offset.y;
@@ -300,6 +326,13 @@ nlohmann::json HEIN::ColliderComponent::Serialize()
     data["Enabled"] = m_isEnabled;
     data["Layer"] = m_layer;
     data["Mask"] = m_mask;
+    if (!m_contactSoundCue.empty())
+    {
+        data["ContactSoundCue"] = m_contactSoundCue;
+        data["ContactSoundLayerMask"] = m_contactSoundLayerMask;
+        data["ContactSoundCooldown"] = m_contactSoundCooldown;
+        data["RequireMovementForContactSound"] = m_requireOwnerMovementForContactSound;
+    }
     return data;
 }
 
@@ -308,8 +341,7 @@ void HEIN::ColliderComponent::Deserialize(const nlohmann::json& data)
     IComponent::Deserialize(data);
     if (data.contains("ColliderTag"))
     {
-        std::string tagStr = data["ColliderTag"];
-        m_colliderTag = std::wstring(tagStr.begin(), tagStr.end());
+        m_colliderTag = StringUtils::ToWString(data["ColliderTag"].get<std::string>());
     }
     
     if (data.contains("OffsetX")) m_offset.x = data["OffsetX"];
@@ -325,7 +357,22 @@ void HEIN::ColliderComponent::Deserialize(const nlohmann::json& data)
     if (data.contains("Enabled")) m_isEnabled = data["Enabled"];
     if (data.contains("Layer")) m_layer = data["Layer"];
     if (data.contains("Mask")) m_mask = data["Mask"];
+    if (data.contains("ContactSoundCue") && data["ContactSoundCue"].is_string())
+    {
+        m_contactSoundCue = data["ContactSoundCue"].get<std::string>();
+    }
+    if (data.contains("ContactSoundLayerMask") && data["ContactSoundLayerMask"].is_number_unsigned())
+    {
+        m_contactSoundLayerMask = data["ContactSoundLayerMask"].get<uint32_t>();
+    }
+    if (data.contains("ContactSoundCooldown") && data["ContactSoundCooldown"].is_number())
+    {
+        m_contactSoundCooldown = data["ContactSoundCooldown"].get<float>();
+    }
+    if (data.contains("RequireMovementForContactSound") && data["RequireMovementForContactSound"].is_boolean())
+    {
+        m_requireOwnerMovementForContactSound = data["RequireMovementForContactSound"].get<bool>();
+    }
 }
-
 
 } // namespace HEIN

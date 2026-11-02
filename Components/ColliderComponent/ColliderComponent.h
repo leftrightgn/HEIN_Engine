@@ -57,11 +57,16 @@ namespace HEIN
 		uint32_t m_layer = CollisionLayer::Layer_Default;
 		uint32_t m_mask = CollisionLayer::Layer_All;
 
+		std::string m_contactSoundCue = "";
+		uint32_t m_contactSoundLayerMask = CollisionLayer::Layer_None;
+		float m_contactSoundCooldown = 0.18f;
+		float m_contactSoundTimer = 0.0f;
+		bool m_requireOwnerMovementForContactSound = false;
+
 	public:
 		std::string GetComponentName() const override { return "ColliderComponent"; }
 		nlohmann::json Serialize() override;
 		void Deserialize(const nlohmann::json& data) override;
-
 
 		ColliderComponent(Actor* owner, ColliderShape shape);
 		virtual ~ColliderComponent() = default;
@@ -122,6 +127,29 @@ namespace HEIN
 
 		void SetCollisionMask(uint32_t mask) { m_mask = mask; }
 		uint32_t GetCollisionMask() const { return m_mask; }
+
+		void SetContactSoundCue(const std::string& cue) { m_contactSoundCue = cue; }
+		const std::string& GetContactSoundCue() const { return m_contactSoundCue; }
+
+		void SetContactSoundLayerMask(uint32_t mask) { m_contactSoundLayerMask = mask; }
+		uint32_t GetContactSoundLayerMask() const { return m_contactSoundLayerMask; }
+
+		void SetContactSoundCooldown(float cooldown) { m_contactSoundCooldown = cooldown; }
+		float GetContactSoundCooldown() const { return m_contactSoundCooldown; }
+
+		void SetRequireOwnerMovementForContactSound(bool requireMove) { m_requireOwnerMovementForContactSound = requireMove; }
+		bool RequiresOwnerMovementForContactSound() const { return m_requireOwnerMovementForContactSound; }
+
+		void TickContactSoundTimer(float deltaTime)
+		{
+			if (m_contactSoundTimer > 0.0f)
+			{
+				m_contactSoundTimer -= deltaTime;
+				if (m_contactSoundTimer < 0.0f) m_contactSoundTimer = 0.0f;
+			}
+		}
+		bool IsContactSoundReady() const { return m_contactSoundTimer <= 0.0f; }
+		void ResetContactSoundTimer() { m_contactSoundTimer = m_contactSoundCooldown; }
 
 		bool IsGround() const
 		{

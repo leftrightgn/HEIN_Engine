@@ -220,8 +220,7 @@ nlohmann::json HEIN::Actor::Serialize(ActorManager* manager)
 {
 	nlohmann::json actorData;
 
-	std::string narrowTag(m_tag.begin(), m_tag.end());
-	actorData["Name"] = narrowTag;
+	actorData["Name"] = StringUtils::ToString(m_tag);
 	actorData["ActorType"] = static_cast<int>(m_type);
 	actorData["OwnerID"] = m_ownerID;
 	actorData["IsVisible"] = m_isVisible;
@@ -267,9 +266,7 @@ void HEIN::Actor::Deserialize(const nlohmann::json& actorData, ActorManager* man
 {
 	if (actorData.contains("Name"))
 	{
-		std::string loadedName = actorData["Name"];
-
-		m_tag = std::wstring(loadedName.begin(), loadedName.end());
+		m_tag = StringUtils::ToWString(actorData["Name"].get<std::string>());
 	}
 
 	if (actorData.contains("ActorType"))
@@ -355,8 +352,7 @@ void HEIN::Actor::Deserialize(const nlohmann::json& actorData, ActorManager* man
 			std::wstring childTag = L"Unknown";
 			if (childData.contains("Name"))
 			{
-				std::string narrowTag = childData["Name"];
-				childTag = std::wstring(narrowTag.begin(), narrowTag.end());
+				childTag = StringUtils::ToWString(childData["Name"].get<std::string>());
 			}
 
 			// Try to find the child if it already exists

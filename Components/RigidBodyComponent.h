@@ -22,9 +22,10 @@ namespace HEIN
 		bool m_isGrounded = false;
 
 		// Ground snapping flag
-		bool m_needsInitialSnap = true;
-		bool m_allowDistanceCulling = false;
-
+bool m_needsInitialSnap = true;
+bool m_allowDistanceCulling = false;
+float m_groundSnapOffset = 0.5f;
+float m_groundHoverOffset = 0.0f;
 	public:
 		std::string GetComponentName() const override { return "RigidBodyComponent"; }
 		nlohmann::json Serialize() override;
@@ -71,6 +72,10 @@ namespace HEIN
 		bool IsGrounded() const { return m_isGrounded; }
 		bool AllowsDistanceCulling() const { return m_allowDistanceCulling; }
 		void SetAllowDistanceCulling(bool allow) { m_allowDistanceCulling = allow; }
+		float GetGroundSnapOffset() const { return m_groundSnapOffset; }
+		void SetGroundSnapOffset(float offset) { m_groundSnapOffset = offset; }
+		float GetGroundHoverOffset() const { return m_groundHoverOffset; }
+		void SetGroundHoverOffset(float offset) { m_groundHoverOffset = offset; }
 	};
 
 }

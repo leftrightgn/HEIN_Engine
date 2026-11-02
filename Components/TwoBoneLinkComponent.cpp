@@ -154,12 +154,9 @@ void HEIN::TwoBoneLinkComponent::LateUpdate(float /*deltaTime*/)
 nlohmann::json HEIN::TwoBoneLinkComponent::Serialize()
 {
     nlohmann::json data = IComponent::Serialize();
-    std::string narrowA(m_boneAName.begin(), m_boneAName.end());
-    std::string narrowB(m_boneBName.begin(), m_boneBName.end());
-    std::string narrowCol(m_linkedColliderTag.begin(), m_linkedColliderTag.end());
-    data["BoneAName"] = narrowA;
-    data["BoneBName"] = narrowB;
-    data["LinkedColliderTag"] = narrowCol;
+    data["BoneAName"] = StringUtils::ToString(m_boneAName);
+    data["BoneBName"] = StringUtils::ToString(m_boneBName);
+    data["LinkedColliderTag"] = StringUtils::ToString(m_linkedColliderTag);
     return data;
 }
 
@@ -168,18 +165,15 @@ void HEIN::TwoBoneLinkComponent::Deserialize(const nlohmann::json& data)
     IComponent::Deserialize(data);
     if (data.contains("BoneAName"))
     {
-        std::string narrow = data["BoneAName"];
-        m_boneAName = std::wstring(narrow.begin(), narrow.end());
+        m_boneAName = StringUtils::ToWString(data["BoneAName"].get<std::string>());
     }
     if (data.contains("BoneBName"))
     {
-        std::string narrow = data["BoneBName"];
-        m_boneBName = std::wstring(narrow.begin(), narrow.end());
+        m_boneBName = StringUtils::ToWString(data["BoneBName"].get<std::string>());
     }
     if (data.contains("LinkedColliderTag"))
     {
-        std::string narrow = data["LinkedColliderTag"];
-        m_linkedColliderTag = std::wstring(narrow.begin(), narrow.end());
+        m_linkedColliderTag = StringUtils::ToWString(data["LinkedColliderTag"].get<std::string>());
     }
 }
 
@@ -197,35 +191,32 @@ void HEIN::TwoBoneLinkComponent::OnInspectorGUI(GameContext& /*gameContext*/)
 
 	if (ImGui::CollapsingHeader("TwoBoneLinkComponent", ImGuiTreeNodeFlags_DefaultOpen))
 	{
-		std::string narrowA(m_boneAName.begin(), m_boneAName.end());
+		std::string narrowA = StringUtils::ToString(m_boneAName);
 		char bufferA[256];
 		strcpy_s(bufferA, sizeof(bufferA), narrowA.c_str());
 		if (ImGui::InputText("Bone A", bufferA, sizeof(bufferA)))
 		{
-			std::string newName(bufferA);
-			m_boneAName = std::wstring(newName.begin(), newName.end());
+			m_boneAName = StringUtils::ToWString(bufferA);
 			if (m_targetModel) m_boneAIndex = m_targetModel->GetBoneIndex(m_boneAName);
 			else if (m_targetStaticModel) m_boneAIndex = m_targetStaticModel->GetBoneIndex(m_boneAName);
 		}
 
-		std::string narrowB(m_boneBName.begin(), m_boneBName.end());
+		std::string narrowB = StringUtils::ToString(m_boneBName);
 		char bufferB[256];
 		strcpy_s(bufferB, sizeof(bufferB), narrowB.c_str());
 		if (ImGui::InputText("Bone B", bufferB, sizeof(bufferB)))
 		{
-			std::string newName(bufferB);
-			m_boneBName = std::wstring(newName.begin(), newName.end());
+			m_boneBName = StringUtils::ToWString(bufferB);
 			if (m_targetModel) m_boneBIndex = m_targetModel->GetBoneIndex(m_boneBName);
 			else if (m_targetStaticModel) m_boneBIndex = m_targetStaticModel->GetBoneIndex(m_boneBName);
 		}
 
-		std::string narrowCol(m_linkedColliderTag.begin(), m_linkedColliderTag.end());
+		std::string narrowCol = StringUtils::ToString(m_linkedColliderTag);
 		char bufferCol[256];
 		strcpy_s(bufferCol, sizeof(bufferCol), narrowCol.c_str());
 		if (ImGui::InputText("Linked Collider Tag", bufferCol, sizeof(bufferCol)))
 		{
-			std::string newName(bufferCol);
-			m_linkedColliderTag = std::wstring(newName.begin(), newName.end());
+			m_linkedColliderTag = StringUtils::ToWString(bufferCol);
 			m_linkedCapsule = nullptr;
 			auto colliders = m_owner->GetComponents<CapsuleColliderComponent>();
 			for (auto* col : colliders)

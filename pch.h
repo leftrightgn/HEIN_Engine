@@ -109,5 +109,6 @@ namespace DX
 
 // Json
 #include "Common/json.hpp"
+#include "Common/StringUtils.h"
 
 #pragma comment(lib, "d3dcompiler.lib")

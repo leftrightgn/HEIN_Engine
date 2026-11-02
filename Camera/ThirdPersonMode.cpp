@@ -37,9 +37,8 @@ void HEIN::ThirdPersonMode::OnEnter(CameraData& data)
 		data.rotation
 	);
 
-	m_yaw = std::atan2(backward.x, backward.z);
-	m_pitch = std::asin(-backward.y);
-	
+m_yaw = std::atan2(backward.x, backward.z);
+m_pitch = std::asin(std::clamp(-backward.y, -0.99f, 0.99f));
 }
 
 void HEIN::ThirdPersonMode::ProcessInput(const CameraInputState& input)

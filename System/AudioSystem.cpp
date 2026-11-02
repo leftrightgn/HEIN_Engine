@@ -24,13 +24,7 @@ namespace HEIN
 
 	static std::wstring Utf8ToWide(const std::string& str)
 	{
-		if (str.empty()) return L"";
-		int len = MultiByteToWideChar(CP_UTF8, 0, str.c_str(), -1, nullptr, 0);
-		if (len <= 0) return std::wstring(str.begin(), str.end());
-		std::wstring wstr(static_cast<size_t>(len), L'\0');
-		MultiByteToWideChar(CP_UTF8, 0, str.c_str(), -1, &wstr[0], len);
-		if (!wstr.empty() && wstr.back() == L'\0') wstr.pop_back();
-		return wstr;
+		return StringUtils::ToWString(str);
 	}
 
 	static void WriteSynthesizedWavFile(const std::filesystem::path& filePath, const std::vector<int16_t>& samples, uint32_t sampleRate = 44100)

@@ -21,10 +21,10 @@ namespace HEIN
         float weight = 1.0f;
         float heightOffset = 0.0f;
         bool isFoot = false;
-
         // Temporal smoothing variables
         float currentOffset = 0.0f;
         DirectX::SimpleMath::Vector3 currentNormal = DirectX::SimpleMath::Vector3::Up;
+        DirectX::SimpleMath::Vector3 lastHingeAxis = DirectX::SimpleMath::Vector3::Zero;
     };
 
     class ProceduralAnimationComponent : public IComponent
@@ -33,11 +33,12 @@ namespace HEIN
         ActorManager* m_actorManager = nullptr;
         SkinnedModelComponent* m_skinnedModel = nullptr;
         TerrainColliderComponent* m_terrain = nullptr;
-        MeshColliderComponent* m_meshCollider = nullptr;
+        std::vector<MeshColliderComponent*> m_meshColliders; // Updated line
         std::vector<AABBColliderComponent*> m_environmentAABBs;
 
         bool m_enabled = true;
         float m_globalIKWeight = 1.0f;
+        float m_pelvisOffset = 0.0f; // Added line
 
         std::vector<IKChain> m_ikChains;
 
@@ -74,6 +75,6 @@ namespace HEIN
             int rootIdx, int midIdx, int effectorIdx, int toeIdx,
             const DirectX::SimpleMath::Matrix& worldMatrix,
             float weight, float heightOffset, bool alignToTerrain,
-            float deltaTime, float& currentOffset, DirectX::SimpleMath::Vector3& currentNormal);
+            float deltaTime, float& currentOffset, DirectX::SimpleMath::Vector3& currentNormal, DirectX::SimpleMath::Vector3& lastHingeAxis); // Updated line
     };
 }

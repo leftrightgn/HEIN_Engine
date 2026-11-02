@@ -1145,10 +1145,10 @@ void HEIN::StaticModelComponent::OnInspectorGUI(GameContext& gameContext)
         ImGui::Checkbox("Cast Shadow", &m_castShadows);
 
         // Model Path Editor
-        std::string modelPathStr = std::string(m_modelPath.begin(), m_modelPath.end());
+        std::string modelPathStr = StringUtils::ToString(m_modelPath);
         if (ImGui::InputText("Model Path", &modelPathStr))
         {
-            m_modelPath = std::wstring(modelPathStr.begin(), modelPathStr.end());
+            m_modelPath = StringUtils::ToWString(modelPathStr);
             m_needsReload = true;
         }
 
@@ -1164,10 +1164,10 @@ void HEIN::StaticModelComponent::OnInspectorGUI(GameContext& gameContext)
         }
 
         // Texture Dir Editor (Optional)
-        std::string texDirStr = std::string(m_textureDir.begin(), m_textureDir.end());
+        std::string texDirStr = StringUtils::ToString(m_textureDir);
         if (ImGui::InputText("Texture Dir (Optional)", &texDirStr))
         {
-            m_textureDir = std::wstring(texDirStr.begin(), texDirStr.end());
+            m_textureDir = StringUtils::ToWString(texDirStr);
             m_needsReload = true;
         }
         ImGui::SameLine();
@@ -1203,10 +1203,8 @@ void HEIN::StaticModelComponent::OnInspectorGUI(GameContext& /*gameContext*/) {}
 nlohmann::json HEIN::StaticModelComponent::Serialize()
 {
     nlohmann::json data = IComponent::Serialize();
-    std::string narrowModelPath(m_modelPath.begin(), m_modelPath.end());
-    std::string narrowTextureDir(m_textureDir.begin(), m_textureDir.end());
-    data["ModelPath"] = narrowModelPath;
-    data["TextureDir"] = narrowTextureDir;
+    data["ModelPath"] = StringUtils::ToString(m_modelPath);
+    data["TextureDir"] = StringUtils::ToString(m_textureDir);
     data["CastShadows"] = m_castShadows;
     return data;
 }
@@ -1216,13 +1214,11 @@ void HEIN::StaticModelComponent::Deserialize(const nlohmann::json& data)
     IComponent::Deserialize(data);
     if (data.contains("ModelPath"))
     {
-        std::string narrowModelPath = data["ModelPath"];
-        m_modelPath = std::wstring(narrowModelPath.begin(), narrowModelPath.end());
+        m_modelPath = StringUtils::ToWString(data["ModelPath"].get<std::string>());
     }
     if (data.contains("TextureDir"))
     {
-        std::string narrowTextureDir = data["TextureDir"];
-        m_textureDir = std::wstring(narrowTextureDir.begin(), narrowTextureDir.end());
+        m_textureDir = StringUtils::ToWString(data["TextureDir"].get<std::string>());
     }
     if (data.contains("CastShadows"))
     {

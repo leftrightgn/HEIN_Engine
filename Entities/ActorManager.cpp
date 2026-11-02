@@ -248,8 +248,7 @@ void HEIN::ActorManager::Deserialize(const nlohmann::json& sceneData)
 
             if (actorData.contains("Name"))
             {
-                std::string narrowTag = actorData["Name"];
-                actorTag = std::wstring(narrowTag.begin(), narrowTag.end());
+                actorTag = StringUtils::ToWString(actorData["Name"].get<std::string>());
             }
 
             HEIN::Actor* targetActor = GetActorByName(actorTag);

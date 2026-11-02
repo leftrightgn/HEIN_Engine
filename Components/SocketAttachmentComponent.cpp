@@ -145,10 +145,8 @@ void HEIN::SocketAttachmentComponent::LateUpdate(float /*deltaTime*/)
 nlohmann::json HEIN::SocketAttachmentComponent::Serialize()
 {
     nlohmann::json data = IComponent::Serialize();
-    std::string narrowTag(m_socketOwnerTag.begin(), m_socketOwnerTag.end());
-    std::string narrowName(m_socketName.begin(), m_socketName.end());
-    data["OwnerTag"] = narrowTag;
-    data["SocketName"] = narrowName;
+    data["OwnerTag"] = StringUtils::ToString(m_socketOwnerTag);
+    data["SocketName"] = StringUtils::ToString(m_socketName);
     return data;
 }
 
@@ -157,13 +155,11 @@ void HEIN::SocketAttachmentComponent::Deserialize(const nlohmann::json& data)
     IComponent::Deserialize(data);
     if (data.contains("OwnerTag"))
     {
-        std::string narrowTag = data["OwnerTag"];
-        m_socketOwnerTag = std::wstring(narrowTag.begin(), narrowTag.end());
+        m_socketOwnerTag = StringUtils::ToWString(data["OwnerTag"].get<std::string>());
     }
     if (data.contains("SocketName"))
     {
-        std::string narrowName = data["SocketName"];
-        m_socketName = std::wstring(narrowName.begin(), narrowName.end());
+        m_socketName = StringUtils::ToWString(data["SocketName"].get<std::string>());
     }
 }
 
@@ -172,23 +168,21 @@ void HEIN::SocketAttachmentComponent::OnInspectorGUI(GameContext& /*gameContext*
 {
 	if (ImGui::CollapsingHeader("SocketAttachmentComponent", ImGuiTreeNodeFlags_DefaultOpen))
 	{
-		std::string narrowTag(m_socketOwnerTag.begin(), m_socketOwnerTag.end());
+		std::string narrowTag = StringUtils::ToString(m_socketOwnerTag);
 		char bufferTag[256];
 		strcpy_s(bufferTag, sizeof(bufferTag), narrowTag.c_str());
 		if (ImGui::InputText("Owner Tag", bufferTag, sizeof(bufferTag)))
 		{
-			std::string newTag(bufferTag);
-			m_socketOwnerTag = std::wstring(newTag.begin(), newTag.end());
+			m_socketOwnerTag = StringUtils::ToWString(bufferTag);
 			m_socketOwnerActorID = HEIN::INVALID_ACTOR_ID;
 		}
 
-		std::string narrowName(m_socketName.begin(), m_socketName.end());
+		std::string narrowName = StringUtils::ToString(m_socketName);
 		char bufferName[256];
 		strcpy_s(bufferName, sizeof(bufferName), narrowName.c_str());
 		if (ImGui::InputText("Socket Name", bufferName, sizeof(bufferName)))
 		{
-			std::string newName(bufferName);
-			m_socketName = std::wstring(newName.begin(), newName.end());
+			m_socketName = StringUtils::ToWString(bufferName);
 		}
 	}
 }

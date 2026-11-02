@@ -1399,12 +1399,11 @@ namespace HEIN
 			ImGui::Checkbox("Extract Vertical (Y) Motion", &m_rootMotionExtractY);
 
 			char rootBoneBuf[128] = { 0 };
-			std::string narrowRootBone(m_rootBoneName.begin(), m_rootBoneName.end());
+			std::string narrowRootBone = StringUtils::ToString(m_rootBoneName);
 			strncpy_s(rootBoneBuf, narrowRootBone.c_str(), sizeof(rootBoneBuf) - 1);
 			if (ImGui::InputText("Root Bone Name", rootBoneBuf, sizeof(rootBoneBuf)))
 			{
-				std::string s(rootBoneBuf);
-				m_rootBoneName = std::wstring(s.begin(), s.end());
+				m_rootBoneName = StringUtils::ToWString(rootBoneBuf);
 			}
 
 			int rootIndex = GetRootBoneIndex();
@@ -1433,10 +1432,10 @@ namespace HEIN
 			}
 
 			// Model Path Editor
-			std::string modelPathStr = std::string(m_modelPath.begin(), m_modelPath.end());
+			std::string modelPathStr = StringUtils::ToString(m_modelPath);
 			if (ImGui::InputText("Model Path", &modelPathStr))
 			{
-				m_modelPath = std::wstring(modelPathStr.begin(), modelPathStr.end());
+				m_modelPath = StringUtils::ToWString(modelPathStr);
 				m_needsReload = true;
 			}
 
@@ -1452,10 +1451,10 @@ namespace HEIN
 			}
 
 			// Texture Dir Editor
-			std::string texDirStr = std::string(m_textureDir.begin(), m_textureDir.end());
+			std::string texDirStr = StringUtils::ToString(m_textureDir);
 			if (ImGui::InputText("Texture Dir", &texDirStr))
 			{
-				m_textureDir = std::wstring(texDirStr.begin(), texDirStr.end());
+				m_textureDir = StringUtils::ToWString(texDirStr);
 				m_needsReload = true;
 			}
 			ImGui::SameLine();
@@ -1562,14 +1561,11 @@ void SkinnedModelComponent::OnInspectorGUI(GameContext& /*gameContext*/) {}
 nlohmann::json HEIN::SkinnedModelComponent::Serialize()
 {
     nlohmann::json data = IComponent::Serialize();
-    std::string narrowModelPath(m_modelPath.begin(), m_modelPath.end());
-    std::string narrowTextureDir(m_textureDir.begin(), m_textureDir.end());
-    data["ModelPath"] = narrowModelPath;
-    data["TextureDir"] = narrowTextureDir;
+    data["ModelPath"] = StringUtils::ToString(m_modelPath);
+    data["TextureDir"] = StringUtils::ToString(m_textureDir);
     data["EnableRootMotion"] = m_enableRootMotion;
     data["RootMotionExtractY"] = m_rootMotionExtractY;
-    std::string narrowRootBone(m_rootBoneName.begin(), m_rootBoneName.end());
-    data["RootBoneName"] = narrowRootBone;
+    data["RootBoneName"] = StringUtils::ToString(m_rootBoneName);
     data["IsVisible"] = m_isVisible;
 
     nlohmann::json animsArray = nlohmann::json::array();
@@ -1577,8 +1573,7 @@ nlohmann::json HEIN::SkinnedModelComponent::Serialize()
     {
         nlohmann::json animData;
         animData["Name"] = pair.first;
-        std::string pathStr(pair.second.begin(), pair.second.end());
-        animData["Path"] = pathStr;
+        animData["Path"] = StringUtils::ToString(pair.second);
         animsArray.push_back(animData);
     }
     data["Animations"] = animsArray;
@@ -1593,27 +1588,23 @@ void HEIN::SkinnedModelComponent::Deserialize(const nlohmann::json& data)
     if (data.contains("RootMotionExtractY")) m_rootMotionExtractY = data["RootMotionExtractY"];
     if (data.contains("RootBoneName"))
     {
-        std::string narrowRootBone = data["RootBoneName"];
-        m_rootBoneName = std::wstring(narrowRootBone.begin(), narrowRootBone.end());
+        m_rootBoneName = StringUtils::ToWString(data["RootBoneName"].get<std::string>());
     }
     if (data.contains("IsVisible")) m_isVisible = data["IsVisible"];
     if (data.contains("ModelPath"))
     {
-        std::string narrowModelPath = data["ModelPath"];
-        m_modelPath = std::wstring(narrowModelPath.begin(), narrowModelPath.end());
+        m_modelPath = StringUtils::ToWString(data["ModelPath"].get<std::string>());
     }
     if (data.contains("TextureDir"))
     {
-        std::string narrowTextureDir = data["TextureDir"];
-        m_textureDir = std::wstring(narrowTextureDir.begin(), narrowTextureDir.end());
+        m_textureDir = StringUtils::ToWString(data["TextureDir"].get<std::string>());
     }
     if (data.contains("Animations"))
     {
         for (const auto& animData : data["Animations"])
         {
             std::string name = animData["Name"];
-            std::string pathStr = animData["Path"];
-            m_animationPaths[name] = std::wstring(pathStr.begin(), pathStr.end());
+            m_animationPaths[name] = StringUtils::ToWString(animData["Path"].get<std::string>());
         }
     }
 }

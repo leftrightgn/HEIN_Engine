@@ -1,5 +1,6 @@
 #pragma once
 #include "../Common/SkeletonProfile.h"
+#include "../Common/StringUtils.h"
 #include "IComponent.h"
 #include "DirectXTK_Utilities/Animation.h"
 #include <map>
@@ -252,12 +253,7 @@ namespace HEIN
 		std::string GetBoneName(int index) const
 		{
 			if (!m_model || index < 0 || index >= m_model->bones.size()) return "Unknown";
-			const auto& wname = m_model->bones[index].name;
-			if (wname.empty()) return "";
-			int sizeNeeded = WideCharToMultiByte(CP_UTF8, 0, wname.c_str(), static_cast<int>(wname.length()), nullptr, 0, nullptr, nullptr);
-			std::string result(sizeNeeded, 0);
-			WideCharToMultiByte(CP_UTF8, 0, wname.c_str(), static_cast<int>(wname.length()), &result[0], sizeNeeded, nullptr, nullptr);
-			return result;
+			return StringUtils::ToString(m_model->bones[index].name);
 		}
 
 		int GetParentBoneIndex(int index) const

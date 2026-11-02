@@ -16,13 +16,7 @@ namespace HEIN
 {
 	static std::string WideToUtf8Str(const std::wstring& wstr)
 	{
-		if (wstr.empty()) return "";
-		int len = WideCharToMultiByte(CP_UTF8, 0, wstr.c_str(), -1, nullptr, 0, nullptr, nullptr);
-		if (len <= 0) return std::string(wstr.begin(), wstr.end());
-		std::string str(static_cast<size_t>(len), '\0');
-		WideCharToMultiByte(CP_UTF8, 0, wstr.c_str(), -1, &str[0], len, nullptr, nullptr);
-		if (!str.empty() && str.back() == '\0') str.pop_back();
-		return str;
+		return StringUtils::ToString(wstr);
 	}
 
 	SoundComponent::SoundComponent(Actor* owner)
@@ -314,9 +308,8 @@ namespace HEIN
 				);
 			}
 			break;
-
 		case CombatImpactSoundType::HeavyHit:
-			if (!PlayCue(m_heavyHitCue, intensityMultiplier))
+			if (m_heavyHitCue.empty() || m_heavyHitCue == "Slash_Heavy" || m_heavyHitCue == m_fleshHitCue || !PlayCue(m_heavyHitCue, intensityMultiplier * 1.15f))
 			{
 				PlayCombatImpact(CombatImpactSoundType::FleshHit, intensityMultiplier * 1.15f);
 			}
@@ -355,41 +348,6 @@ namespace HEIN
 			}
 		}
 
-		// - Synonym / alias mapping so state effects using WAV stems ("Slash_Swing1", "Slash_Heavy", "Dodge_Roll")
-		//   automatically resolve to the user's configured SoundComponent cue ("Slash1", "Slash2", "Slash3", "Dodge")
-		std::string aliasCue;
-		if (cueName == "Slash_Swing1" || cueName == "Slash_Swing" || cueName == "Combo1" || cueName == "OneHand")
-		{
-			aliasCue = "Slash1";
-		}
-		else if (cueName == "Slash_Swing2" || cueName == "Combo2")
-		{
-			aliasCue = "Slash2";
-		}
-		else if (cueName == "Slash_Heavy" || cueName == "Combo3")
-		{
-			aliasCue = "Slash3";
-		}
-		else if (cueName == "HeavyAttack" || cueName == "HighSpinAttack")
-		{
-			aliasCue = "HeavySlam";
-		}
-		else if (cueName == "Dodge_Roll" || cueName == "Roll")
-		{
-			aliasCue = "Dodge";
-		}
-
-		if (!aliasCue.empty())
-		{
-			for (const auto& cue : m_cues)
-			{
-				if (cue.cueName == aliasCue)
-				{
-					return &cue;
-				}
-			}
-		}
-
 		// - Stem / filename match against cue.filePath (e.g. "Slash_Swing" matches "Resources/Audio/Slash_Swing.wav")
 		std::filesystem::path targetPath(cueName);
 		std::string targetStem = targetPath.stem().string();
@@ -408,7 +366,6 @@ namespace HEIN
 
 		return nullptr;
 	}
-
 	void SoundComponent::ApplyBGMPreset()
 	{
 		auto addBgm = [this](const char* name, const char* path, bool loop, bool onStart, float fade)
@@ -426,12 +383,23 @@ namespace HEIN
 			AddOrUpdateCue(e);
 		};
 
-		addBgm("BGM_Arena", "Resources/Audio/BGM_Arena.wav", true, true, 1.5f);
+		addBgm("BGM_Arena", "Resources/Audio/BGM_Arena.wav", true, false, 1.5f);
 		addBgm("BGM_Intro", "Resources/Audio/BGM_Intro.wav", true, false, 1.2f);
 		addBgm("BGM_Victory", "Resources/Audio/BGM_Victory.wav", false, false, 0.8f);
 		addBgm("BGM_GameOver", "Resources/Audio/BGM_GameOver.wav", false, false, 0.8f);
-	}
 
+		SoundCueEntry windAmbient;
+		windAmbient.cueName = "Wind_Ambient";
+		windAmbient.filePath = "Resources/Audio/Wind.wav";
+		windAmbient.bus = AudioBus::Ambient;
+		windAmbient.volume = 0.24f;
+		windAmbient.pitch = 0.0f;
+		windAmbient.pitchVariance = 0.0f;
+		windAmbient.isLooping = true;
+		windAmbient.playOnStart = true;
+		windAmbient.crossfadeDuration = 1.5f;
+		AddOrUpdateCue(windAmbient);
+	}
 	void SoundComponent::ApplyCombatCharacterPreset()
 	{
 		auto addSfx = [this](const char* name, const char* path, float vol, float pitchVar, bool duck, float duckVol, float holdSec, float releaseSpd)
@@ -459,7 +427,7 @@ namespace HEIN
 		addSfx("Slash3", "Resources/Audio/Slash_Heavy.wav", 1.00f, 0.04f, true, 0.55f, 0.15f, 3.5f);
 		addSfx("HeavySlam", "Resources/Audio/Slash_Heavy.wav", 1.05f, 0.03f, true, 0.45f, 0.22f, 3.0f);
 		addSfx("Dodge", "Resources/Audio/Dodge_Roll.wav", 0.80f, 0.04f, false, 1.0f, 0.0f, 3.0f);
-		addSfx("Footstep", "Resources/Audio/Footstep.wav", 0.65f, 0.06f, false, 1.0f, 0.0f, 3.0f);
+		addSfx("Footstep", "Resources/Audio/Footstep.wav", 0.12f, 0.06f, false, 1.0f, 0.0f, 3.0f);
 
 		// - Sword Clash / Perfect Parry: lowers BGM to 25% and smoothly blends back
 		addSfx("Clash_Parry", "Resources/Audio/Clash_Parry.wav", 1.10f, 0.04f, true, 0.25f, 0.35f, 2.8f);
@@ -542,6 +510,7 @@ namespace HEIN
 		if (data.contains("GuardBreakCue")) m_guardBreakCue = data["GuardBreakCue"].get<std::string>();
 		if (data.contains("FleshHitCue")) m_fleshHitCue = data["FleshHitCue"].get<std::string>();
 		if (data.contains("HeavyHitCue")) m_heavyHitCue = data["HeavyHitCue"].get<std::string>();
+		if (m_heavyHitCue == "Slash_Heavy") m_heavyHitCue = "Hit_Flesh";
 
 		m_cues.clear();
 		if (data.contains("Cues") && data["Cues"].is_array())

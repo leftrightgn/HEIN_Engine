@@ -944,10 +944,7 @@ void HEIN::GaugeComponent::DrawBar(
 
             if (bar.showLabel && !bar.name.empty())
             {
-                int len = MultiByteToWideChar(CP_UTF8, 0, bar.name.c_str(), -1, nullptr, 0);
-                std::wstring wname(len, 0);
-                MultiByteToWideChar(CP_UTF8, 0, bar.name.c_str(), -1, &wname[0], len);
-                if (!wname.empty() && wname.back() == L'\0') wname.pop_back();
+                std::wstring wname = StringUtils::ToWString(bar.name);
 
                 DirectX::SimpleMath::Vector2 labelPos(
                     barX + (4.0f + bar.textOffset.x) * scaleX,
@@ -1274,17 +1271,7 @@ nlohmann::json HEIN::GaugeComponent::Serialize()
         b["LabelColorA"] = bar.labelColor.w;
         b["TextOffsetX"] = bar.textOffset.x;
         b["TextOffsetY"] = bar.textOffset.y;
-        if (!bar.spriteFontPath.empty())
-        {
-            int sizeNeeded = WideCharToMultiByte(CP_UTF8, 0, bar.spriteFontPath.c_str(), static_cast<int>(bar.spriteFontPath.length()), nullptr, 0, nullptr, nullptr);
-            std::string s(sizeNeeded, 0);
-            WideCharToMultiByte(CP_UTF8, 0, bar.spriteFontPath.c_str(), static_cast<int>(bar.spriteFontPath.length()), &s[0], sizeNeeded, nullptr, nullptr);
-            b["SpriteFontPath"] = s;
-        }
-        else
-        {
-            b["SpriteFontPath"] = "";
-        }
+        b["SpriteFontPath"] = StringUtils::ToString(bar.spriteFontPath);
 
         barsArray.push_back(b);
     }
@@ -1385,18 +1372,15 @@ void HEIN::GaugeComponent::Deserialize(const nlohmann::json& data)
 
             if (b.contains("BackgroundTexPath"))
             {
-                std::string p = b["BackgroundTexPath"];
-                bar.backgroundTexPath = std::wstring(p.begin(), p.end());
+                bar.backgroundTexPath = StringUtils::ToWString(b["BackgroundTexPath"].get<std::string>());
             }
             if (b.contains("FillTexPath"))
             {
-                std::string p = b["FillTexPath"];
-                bar.fillTexPath = std::wstring(p.begin(), p.end());
+                bar.fillTexPath = StringUtils::ToWString(b["FillTexPath"].get<std::string>());
             }
             if (b.contains("BorderTexPath"))
             {
-                std::string p = b["BorderTexPath"];
-                bar.borderTexPath = std::wstring(p.begin(), p.end());
+                bar.borderTexPath = StringUtils::ToWString(b["BorderTexPath"].get<std::string>());
             }
 
             if (b.contains("ShowLabel")) bar.showLabel = b["ShowLabel"];
@@ -1413,14 +1397,7 @@ void HEIN::GaugeComponent::Deserialize(const nlohmann::json& data)
             if (b.contains("TextOffsetY")) bar.textOffset.y = b["TextOffsetY"];
             if (b.contains("SpriteFontPath"))
             {
-                std::string s = b["SpriteFontPath"];
-                if (!s.empty())
-                {
-                    int sizeNeeded = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.length()), nullptr, 0);
-                    std::wstring ws(sizeNeeded, 0);
-                    MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.length()), &ws[0], sizeNeeded);
-                    bar.spriteFontPath = ws;
-                }
+                bar.spriteFontPath = StringUtils::ToWString(b["SpriteFontPath"].get<std::string>());
             }
 
             m_bars.push_back(bar);
@@ -1694,10 +1671,10 @@ void HEIN::GaugeComponent::OnInspectorGUI(GameContext& gameContext)
 
                 // Background Texture
                 {
-                    std::string pathStr(bar.backgroundTexPath.begin(), bar.backgroundTexPath.end());
+                    std::string pathStr = StringUtils::ToString(bar.backgroundTexPath);
                     if (ImGui::InputText("Background Texture", &pathStr))
                     {
-                        bar.backgroundTexPath = std::wstring(pathStr.begin(), pathStr.end());
+                        bar.backgroundTexPath = StringUtils::ToWString(pathStr);
                         if (bar.backgroundTexPath.empty())
                         {
                             bar.backgroundTex.Reset();
@@ -1726,10 +1703,10 @@ void HEIN::GaugeComponent::OnInspectorGUI(GameContext& gameContext)
 
                 // Fill Texture
                 {
-                    std::string pathStr(bar.fillTexPath.begin(), bar.fillTexPath.end());
+                    std::string pathStr = StringUtils::ToString(bar.fillTexPath);
                     if (ImGui::InputText("Fill Texture", &pathStr))
                     {
-                        bar.fillTexPath = std::wstring(pathStr.begin(), pathStr.end());
+                        bar.fillTexPath = StringUtils::ToWString(pathStr);
                         if (bar.fillTexPath.empty())
                         {
                             bar.fillTex.Reset();
@@ -1806,10 +1783,10 @@ void HEIN::GaugeComponent::OnInspectorGUI(GameContext& gameContext)
 
                 // Border/Frame Texture
                 {
-                    std::string pathStr(bar.borderTexPath.begin(), bar.borderTexPath.end());
+                    std::string pathStr = StringUtils::ToString(bar.borderTexPath);
                     if (ImGui::InputText("Border/Frame Texture", &pathStr))
                     {
-                        bar.borderTexPath = std::wstring(pathStr.begin(), pathStr.end());
+                        bar.borderTexPath = StringUtils::ToWString(pathStr);
                         if (bar.borderTexPath.empty())
                         {
                             bar.borderTex.Reset();
@@ -1848,22 +1825,11 @@ void HEIN::GaugeComponent::OnInspectorGUI(GameContext& gameContext)
 
                 // SpriteFont resource selector
                 {
-                    int sizeNeeded = WideCharToMultiByte(CP_UTF8, 0, bar.spriteFontPath.c_str(), static_cast<int>(bar.spriteFontPath.length()), nullptr, 0, nullptr, nullptr);
-                    std::string fontPathStr(sizeNeeded, 0);
-                    if (sizeNeeded > 0)
-                    {
-                        WideCharToMultiByte(CP_UTF8, 0, bar.spriteFontPath.c_str(), static_cast<int>(bar.spriteFontPath.length()), &fontPathStr[0], sizeNeeded, nullptr, nullptr);
-                    }
+                    std::string fontPathStr = StringUtils::ToString(bar.spriteFontPath);
 
                     if (ImGui::InputText("SpriteFont Path", &fontPathStr))
                     {
-                        int wlen = MultiByteToWideChar(CP_UTF8, 0, fontPathStr.c_str(), static_cast<int>(fontPathStr.length()), nullptr, 0);
-                        std::wstring ws(wlen, 0);
-                        if (wlen > 0)
-                        {
-                            MultiByteToWideChar(CP_UTF8, 0, fontPathStr.c_str(), static_cast<int>(fontPathStr.length()), &ws[0], wlen);
-                        }
-                        bar.spriteFontPath = ws;
+                        bar.spriteFontPath = StringUtils::ToWString(fontPathStr);
                         LoadBarFont(gameContext.deviceResources.GetD3DDevice(), bar);
                     }
                     ImGui::SameLine();
@@ -1896,10 +1862,7 @@ void HEIN::GaugeComponent::OnInspectorGUI(GameContext& gameContext)
                     int currentPreset = 0;
                     for (int pIdx = 1; pIdx < 4; ++pIdx)
                     {
-                        int wlen = MultiByteToWideChar(CP_UTF8, 0, fontPresets[pIdx], -1, nullptr, 0);
-                        std::wstring pW(wlen, 0);
-                        MultiByteToWideChar(CP_UTF8, 0, fontPresets[pIdx], -1, &pW[0], wlen);
-                        if (!pW.empty() && pW.back() == L'\0') pW.pop_back();
+                        std::wstring pW = StringUtils::ToWString(fontPresets[pIdx]);
 
                         if (bar.spriteFontPath == pW)
                         {
@@ -1916,13 +1879,7 @@ void HEIN::GaugeComponent::OnInspectorGUI(GameContext& gameContext)
                         }
                         else
                         {
-                            const char* sel = fontPresets[currentPreset];
-                            int wlen = MultiByteToWideChar(CP_UTF8, 0, sel, -1, nullptr, 0);
-                            std::wstring pW(wlen, 0);
-                            MultiByteToWideChar(CP_UTF8, 0, sel, -1, &pW[0], wlen);
-                            if (!pW.empty() && pW.back() == L'\0') pW.pop_back();
-
-                            bar.spriteFontPath = pW;
+                            bar.spriteFontPath = StringUtils::ToWString(fontPresets[currentPreset]);
                             LoadBarFont(gameContext.deviceResources.GetD3DDevice(), bar);
                         }
                     }

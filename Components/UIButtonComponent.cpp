@@ -647,10 +647,7 @@ void HEIN::UIButtonComponent::Draw(GameContext& gameContext, const DirectX::Simp
 
         if (m_spriteFont && m_spriteBatch)
         {
-            int len = MultiByteToWideChar(CP_UTF8, 0, m_text.c_str(), -1, nullptr, 0);
-            std::wstring wtext(len, 0);
-            MultiByteToWideChar(CP_UTF8, 0, m_text.c_str(), -1, &wtext[0], len);
-            if (!wtext.empty() && wtext.back() == L'\0') wtext.pop_back();
+            std::wstring wtext = StringUtils::ToWString(m_text);
 
             float fontScale = m_fontSize * uiScale;
             DirectX::SimpleMath::Vector2 rawTextSize = m_spriteFont->MeasureString(wtext.c_str());
@@ -845,11 +842,7 @@ nlohmann::json HEIN::UIButtonComponent::Serialize()
 
     if (!m_spriteFontPath.empty() && DoesFontExist(m_spriteFontPath))
     {
-        int len = WideCharToMultiByte(CP_UTF8, 0, m_spriteFontPath.c_str(), -1, nullptr, 0, nullptr, nullptr);
-        std::string s(len, 0);
-        WideCharToMultiByte(CP_UTF8, 0, m_spriteFontPath.c_str(), -1, &s[0], len, nullptr, nullptr);
-        if (!s.empty() && s.back() == '\0') s.pop_back();
-        data["SpriteFontPath"] = s;
+        data["SpriteFontPath"] = StringUtils::ToString(m_spriteFontPath);
     }
     else
     {
@@ -859,9 +852,9 @@ nlohmann::json HEIN::UIButtonComponent::Serialize()
     data["TintG"] = m_tintColor.y;
     data["TintB"] = m_tintColor.z;
     data["TintA"] = m_tintColor.w;
-    data["NormalTex"] = std::string(m_normalTexPath.begin(), m_normalTexPath.end());
-    data["HoverTex"] = std::string(m_hoverTexPath.begin(), m_hoverTexPath.end());
-    data["PressedTex"] = std::string(m_pressedTexPath.begin(), m_pressedTexPath.end());
+    data["NormalTex"] = StringUtils::ToString(m_normalTexPath);
+    data["HoverTex"] = StringUtils::ToString(m_hoverTexPath);
+    data["PressedTex"] = StringUtils::ToString(m_pressedTexPath);
     data["IsVisible"] = m_isVisible;
     data["SubmitKeys"] = m_submitKeys;
     data["HoverSoundCue"] = m_hoverSoundCue;
@@ -912,11 +905,7 @@ void HEIN::UIButtonComponent::Deserialize(const nlohmann::json& data)
 
     if (data.contains("SpriteFontPath"))
     {
-        std::string path = data["SpriteFontPath"];
-        int len = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
-        m_spriteFontPath.resize(len);
-        MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, &m_spriteFontPath[0], len);
-        if (!m_spriteFontPath.empty() && m_spriteFontPath.back() == L'\0') m_spriteFontPath.pop_back();
+        m_spriteFontPath = StringUtils::ToWString(data["SpriteFontPath"].get<std::string>());
 
         // Prune path if the file does not exist on disk
         if (!m_spriteFontPath.empty() && !DoesFontExist(m_spriteFontPath))
@@ -952,18 +941,15 @@ void HEIN::UIButtonComponent::Deserialize(const nlohmann::json& data)
 
     if (data.contains("NormalTex"))
     {
-        std::string path = data["NormalTex"];
-        m_normalTexPath = std::wstring(path.begin(), path.end());
+        m_normalTexPath = StringUtils::ToWString(data["NormalTex"].get<std::string>());
     }
     if (data.contains("HoverTex"))
     {
-        std::string path = data["HoverTex"];
-        m_hoverTexPath = std::wstring(path.begin(), path.end());
+        m_hoverTexPath = StringUtils::ToWString(data["HoverTex"].get<std::string>());
     }
     if (data.contains("PressedTex"))
     {
-        std::string path = data["PressedTex"];
-        m_pressedTexPath = std::wstring(path.begin(), path.end());
+        m_pressedTexPath = StringUtils::ToWString(data["PressedTex"].get<std::string>());
     }
     if (data.contains("HoverSoundCue") && data["HoverSoundCue"].is_string())
     {
@@ -1074,10 +1060,10 @@ void HEIN::UIButtonComponent::OnInspectorGUI(GameContext& gameContext)
             ImGui::Text("Texture Settings:");
 
             // Normal / Image Texture
-            std::string normPathStr(m_normalTexPath.begin(), m_normalTexPath.end());
+            std::string normPathStr = StringUtils::ToString(m_normalTexPath);
             if (ImGui::InputText(m_elementType == UIElementType::Image ? "Image Texture" : "Normal Texture", &normPathStr))
             {
-                m_normalTexPath = std::wstring(normPathStr.begin(), normPathStr.end());
+                m_normalTexPath = StringUtils::ToWString(normPathStr);
             }
             ImGui::SameLine();
             if (ImGui::Button("Browse##NormalTex"))
@@ -1093,10 +1079,10 @@ void HEIN::UIButtonComponent::OnInspectorGUI(GameContext& gameContext)
             if (m_elementType == UIElementType::Button)
             {
                 // Hover Texture
-                std::string hovPathStr(m_hoverTexPath.begin(), m_hoverTexPath.end());
+                std::string hovPathStr = StringUtils::ToString(m_hoverTexPath);
                 if (ImGui::InputText("Hover Texture", &hovPathStr))
                 {
-                    m_hoverTexPath = std::wstring(hovPathStr.begin(), hovPathStr.end());
+                    m_hoverTexPath = StringUtils::ToWString(hovPathStr);
                 }
                 ImGui::SameLine();
                 if (ImGui::Button("Browse##HoverTex"))
@@ -1110,10 +1096,10 @@ void HEIN::UIButtonComponent::OnInspectorGUI(GameContext& gameContext)
                 }
 
                 // Pressed Texture
-                std::string pressPathStr(m_pressedTexPath.begin(), m_pressedTexPath.end());
+                std::string pressPathStr = StringUtils::ToString(m_pressedTexPath);
                 if (ImGui::InputText("Pressed Texture", &pressPathStr))
                 {
-                    m_pressedTexPath = std::wstring(pressPathStr.begin(), pressPathStr.end());
+                    m_pressedTexPath = StringUtils::ToWString(pressPathStr);
                 }
                 ImGui::SameLine();
                 if (ImGui::Button("Browse##PressedTex"))
@@ -1239,17 +1225,11 @@ void HEIN::UIButtonComponent::OnInspectorGUI(GameContext& gameContext)
             comboItems.push_back("Default (ImGui)");
             int currentFontIdx = 0;
 
-            int lenCurrent = WideCharToMultiByte(CP_UTF8, 0, m_spriteFontPath.c_str(), -1, nullptr, 0, nullptr, nullptr);
-            std::string currentPathStr(lenCurrent, 0);
-            WideCharToMultiByte(CP_UTF8, 0, m_spriteFontPath.c_str(), -1, &currentPathStr[0], lenCurrent, nullptr, nullptr);
-            if (!currentPathStr.empty() && currentPathStr.back() == '\0') currentPathStr.pop_back();
+            std::string currentPathStr = StringUtils::ToString(m_spriteFontPath);
 
             for (size_t i = 0; i < s_discoveredFontPaths.size(); ++i)
             {
-                int len = WideCharToMultiByte(CP_UTF8, 0, s_discoveredFontPaths[i].c_str(), -1, nullptr, 0, nullptr, nullptr);
-                std::string fontName(len, 0);
-                WideCharToMultiByte(CP_UTF8, 0, s_discoveredFontPaths[i].c_str(), -1, &fontName[0], len, nullptr, nullptr);
-                if (!fontName.empty() && fontName.back() == '\0') fontName.pop_back();
+                std::string fontName = StringUtils::ToString(s_discoveredFontPaths[i]);
 
                 std::string displayName = fontName;
                 auto slashPos = displayName.find_last_of("/\\");

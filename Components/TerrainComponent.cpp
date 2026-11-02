@@ -679,18 +679,12 @@ void HEIN::TerrainComponent::DrawShadow(
 nlohmann::json HEIN::TerrainComponent::Serialize()
 {
 	nlohmann::json data = IComponent::Serialize();
-	std::string narrowPath(m_heightMapFilename.begin(), m_heightMapFilename.end());
-	data["HeightMapPath"] = narrowPath;
-	std::string texPath(m_textureFilename.begin(), m_textureFilename.end());
-	data["TexturePath"] = texPath;
-	std::string tex2Path(m_texture2Filename.begin(), m_texture2Filename.end());
-	data["Texture2Path"] = tex2Path;
-	std::string alphaPath(m_alphaMapFilename.begin(), m_alphaMapFilename.end());
-	data["AlphaMapPath"] = alphaPath;
-	std::string colorPath(m_colorMapFilename.begin(), m_colorMapFilename.end());
-	data["ColorMapPath"] = colorPath;
-	std::string normalPath(m_normalMapFilename.begin(), m_normalMapFilename.end());
-	data["NormalMapPath"] = normalPath;
+	data["HeightMapPath"] = StringUtils::ToString(m_heightMapFilename);
+	data["TexturePath"] = StringUtils::ToString(m_textureFilename);
+	data["Texture2Path"] = StringUtils::ToString(m_texture2Filename);
+	data["AlphaMapPath"] = StringUtils::ToString(m_alphaMapFilename);
+	data["ColorMapPath"] = StringUtils::ToString(m_colorMapFilename);
+	data["NormalMapPath"] = StringUtils::ToString(m_normalMapFilename);
 	data["HeightScale"] = m_heightScale;
 	data["isWiredFrame"] = m_isWireFrame;
 	data["TextureTiling"] = m_texutreTiling;
@@ -709,8 +703,7 @@ void HEIN::TerrainComponent::Deserialize(const nlohmann::json& data)
 	IComponent::Deserialize(data);
 	if (data.contains("HeightMapPath"))
 	{
-		std::string narrowPath = data["HeightMapPath"];
-		m_heightMapFilename = std::wstring(narrowPath.begin(), narrowPath.end());
+		m_heightMapFilename = StringUtils::ToWString(data["HeightMapPath"].get<std::string>());
 	}
 	else
 	{
@@ -718,8 +711,7 @@ void HEIN::TerrainComponent::Deserialize(const nlohmann::json& data)
 	}
 	if (data.contains("TexturePath"))
 	{
-		std::string texPath = data["TexturePath"];
-		m_textureFilename = std::wstring(texPath.begin(), texPath.end());
+		m_textureFilename = StringUtils::ToWString(data["TexturePath"].get<std::string>());
 	}
 	else
 	{
@@ -727,8 +719,7 @@ void HEIN::TerrainComponent::Deserialize(const nlohmann::json& data)
 	}
 	if (data.contains("Texture2Path"))
 	{
-		std::string tex2Path = data["Texture2Path"];
-		m_texture2Filename = std::wstring(tex2Path.begin(), tex2Path.end());
+		m_texture2Filename = StringUtils::ToWString(data["Texture2Path"].get<std::string>());
 	}
 	else
 	{
@@ -736,8 +727,7 @@ void HEIN::TerrainComponent::Deserialize(const nlohmann::json& data)
 	}
 	if (data.contains("AlphaMapPath"))
 	{
-		std::string alphaPath = data["AlphaMapPath"];
-		m_alphaMapFilename = std::wstring(alphaPath.begin(), alphaPath.end());
+		m_alphaMapFilename = StringUtils::ToWString(data["AlphaMapPath"].get<std::string>());
 	}
 	else
 	{
@@ -745,8 +735,7 @@ void HEIN::TerrainComponent::Deserialize(const nlohmann::json& data)
 	}
 	if (data.contains("ColorMapPath")) 
 	{
-		std::string colorPath = data["ColorMapPath"];
-		m_colorMapFilename = std::wstring(colorPath.begin(), colorPath.end());
+		m_colorMapFilename = StringUtils::ToWString(data["ColorMapPath"].get<std::string>());
 	}
 	else 
 	{
@@ -754,8 +743,7 @@ void HEIN::TerrainComponent::Deserialize(const nlohmann::json& data)
 	}
 	if (data.contains("NormalMapPath"))
 	{
-		std::string normalPath = data["NormalMapPath"];
-		m_normalMapFilename = std::wstring(normalPath.begin(), normalPath.end());
+		m_normalMapFilename = StringUtils::ToWString(data["NormalMapPath"].get<std::string>());
 	}
 	else
 	{
@@ -845,10 +833,10 @@ void HEIN::TerrainComponent::OnInspectorGUI(GameContext& gameContext)
 		
 		ImGui::Separator();
 
-		std::string pathStr = std::string(m_heightMapFilename.begin(), m_heightMapFilename.end());
+		std::string pathStr = StringUtils::ToString(m_heightMapFilename);
 		if (ImGui::InputText("HeightMap File", &pathStr, ImGuiInputTextFlags_EnterReturnsTrue))
 		{
-			m_heightMapFilename = std::wstring(pathStr.begin(), pathStr.end());
+			m_heightMapFilename = StringUtils::ToWString(pathStr);
 			Initialize(
 				gameContext,
 				m_heightMapFilename.c_str(),
@@ -885,10 +873,10 @@ void HEIN::TerrainComponent::OnInspectorGUI(GameContext& gameContext)
 
 		
 		ImGui::Separator();
-		std::string texPathStr = std::string(m_textureFilename.begin(), m_textureFilename.end());
+		std::string texPathStr = StringUtils::ToString(m_textureFilename);
 		if (ImGui::InputText("Texture File", &texPathStr, ImGuiInputTextFlags_EnterReturnsTrue))
 		{
-			m_textureFilename = std::wstring(texPathStr.begin(), texPathStr.end());
+			m_textureFilename = StringUtils::ToWString(texPathStr);
 			if (!m_textureFilename.empty())
 			{
 				DirectX::CreateDDSTextureFromFile(gameContext.deviceResources.GetD3DDevice(), m_textureFilename.c_str(), nullptr, m_texture.ReleaseAndGetAddressOf());
@@ -919,10 +907,10 @@ void HEIN::TerrainComponent::OnInspectorGUI(GameContext& gameContext)
 
 		ImGui::Separator();
 
-		std::string tex2PathStr = std::string(m_texture2Filename.begin(), m_texture2Filename.end());
+		std::string tex2PathStr = StringUtils::ToString(m_texture2Filename);
 		if (ImGui::InputText("Texture 2 File (Dirt)", &tex2PathStr, ImGuiInputTextFlags_EnterReturnsTrue))
 		{
-			m_texture2Filename = std::wstring(tex2PathStr.begin(), tex2PathStr.end());
+			m_texture2Filename = StringUtils::ToWString(tex2PathStr);
 			m_needsReload = true;
 		}
 		ImGui::Separator();
@@ -944,10 +932,10 @@ void HEIN::TerrainComponent::OnInspectorGUI(GameContext& gameContext)
 
 		ImGui::Separator();
 
-		std::string alphaPathStr = std::string(m_alphaMapFilename.begin(), m_alphaMapFilename.end());
+		std::string alphaPathStr = StringUtils::ToString(m_alphaMapFilename);
 		if (ImGui::InputText("Alpha Map (Splat)", &alphaPathStr, ImGuiInputTextFlags_EnterReturnsTrue))
 		{
-			m_alphaMapFilename = std::wstring(alphaPathStr.begin(), alphaPathStr.end());
+			m_alphaMapFilename = StringUtils::ToWString(alphaPathStr);
 			m_needsReload = true;
 		}
 		ImGui::Separator();
@@ -964,10 +952,10 @@ void HEIN::TerrainComponent::OnInspectorGUI(GameContext& gameContext)
 
 		ImGui::Separator();
 
-		std::string normalPathStr = std::string(m_normalMapFilename.begin(), m_normalMapFilename.end());
+		std::string normalPathStr = StringUtils::ToString(m_normalMapFilename);
 		if (ImGui::InputText("NormalMap File", &normalPathStr, ImGuiInputTextFlags_EnterReturnsTrue))
 		{
-			m_normalMapFilename = std::wstring(normalPathStr.begin(), normalPathStr.end());
+			m_normalMapFilename = StringUtils::ToWString(normalPathStr);
 			if (!m_normalMapFilename.empty())
 			{
 				DirectX::CreateDDSTextureFromFile(gameContext.deviceResources.GetD3DDevice(), m_normalMapFilename.c_str(), nullptr, m_normalTexture.ReleaseAndGetAddressOf());
@@ -996,10 +984,10 @@ void HEIN::TerrainComponent::OnInspectorGUI(GameContext& gameContext)
 		}
 
 		ImGui::Separator();
-		std::string colorPathStr = std::string(m_colorMapFilename.begin(), m_colorMapFilename.end());
+		std::string colorPathStr = StringUtils::ToString(m_colorMapFilename);
 		if (ImGui::InputText("ColorMap File", &colorPathStr, ImGuiInputTextFlags_EnterReturnsTrue))
 		{
-			m_colorMapFilename = std::wstring(colorPathStr.begin(), colorPathStr.end());
+			m_colorMapFilename = StringUtils::ToWString(colorPathStr);
 			m_needsReload = true;
 		}
 

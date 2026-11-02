@@ -67,6 +67,8 @@ nlohmann::json HEIN::RigidBodyComponent::Serialize()
     data["IsKinematic"] = m_isKinematic;
 	data["NeedsInitialSnap"] = m_needsInitialSnap;
 	data["AllowDistanceCulling"] = m_allowDistanceCulling;
+	data["GroundSnapOffset"] = m_groundSnapOffset;
+	data["GroundHoverOffset"] = m_groundHoverOffset;
     return data;
 }
 
@@ -78,6 +80,8 @@ void HEIN::RigidBodyComponent::Deserialize(const nlohmann::json& data)
     if (data.contains("IsKinematic")) m_isKinematic = data["IsKinematic"];
 	if (data.contains("NeedsInitialSnap")) m_needsInitialSnap = data["NeedsInitialSnap"];
 	if (data.contains("AllowDistanceCulling")) m_allowDistanceCulling = data["AllowDistanceCulling"];
+	if (data.contains("GroundSnapOffset")) m_groundSnapOffset = data["GroundSnapOffset"];
+	if (data.contains("GroundHoverOffset")) m_groundHoverOffset = data["GroundHoverOffset"];
 }
 
 #if HEIN_WITH_EDITOR
@@ -89,6 +93,8 @@ void HEIN::RigidBodyComponent::OnInspectorGUI(GameContext& /*gameContext*/)
 		ImGui::Checkbox("Use Gravity", &m_useGravity);
 		ImGui::Checkbox("Is Kinematic", &m_isKinematic);
 		ImGui::Checkbox("Allow Distance Culling", &m_allowDistanceCulling);
+		ImGui::DragFloat("Ground Snap Offset", &m_groundSnapOffset, 0.05f, 0.0f, 20.0f);
+		ImGui::DragFloat("Ground Hover Offset", &m_groundHoverOffset, 0.05f, 0.0f, 20.0f);
 		ImGui::Text("Terrain Tools");
 		ImGui::Checkbox("Snap To Ground on Play/Load", &m_needsInitialSnap);
 

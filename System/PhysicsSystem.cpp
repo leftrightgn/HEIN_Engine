@@ -1,18 +1,19 @@
 #include "pch.h"
 #include "PhysicsSystem.h"
+#include "Camera/CameraController.h"
 #include "Components/ColliderComponent/AABBColliderComponent.h"
 #include "Components/ColliderComponent/ColliderComponent.h"
 #include "Components/ColliderComponent/TerrainColliderComponent.h"
 #include "Components/RigidBodyComponent.h"
+#include "Components/SoundComponent.h"
 #include "Components/TransformComponent.h"
 #include "Entities/Actor.h"
 #include "Entities/ActorManager.h"
-
-
+#include <algorithm>
 
 namespace HEIN
 {
-void HEIN::PhysicsSystem::UpdateMovement(GameContext& /*gameContext*/, HEIN::ActorManager& actorManager, float deltaTime)
+void HEIN::PhysicsSystem::UpdateMovement(GameContext& gameContext, HEIN::ActorManager& actorManager, float deltaTime)
 {
     // Dynamic terrain collider lookup for ground alignment
     HEIN::TerrainColliderComponent* activeTerrain = nullptr;
@@ -22,23 +23,14 @@ void HEIN::PhysicsSystem::UpdateMovement(GameContext& /*gameContext*/, HEIN::Act
         if (activeTerrain) break;
     }
 
-    // Player position query for distance-based simulation culling (type-safe query)
-    DirectX::SimpleMath::Vector3 playerPos = DirectX::SimpleMath::Vector3::Zero;
-    HEIN::Actor* playerActor = actorManager.GetFirstActorByType(HEIN::ActorType::Player);
-    if (!playerActor)
+    // Active camera position query for distance-based simulation culling
+    DirectX::SimpleMath::Vector3 focusPos = DirectX::SimpleMath::Vector3::Zero;
+    bool hasFocusPos = false;
+    if (gameContext.mainCamera != nullptr)
     {
-        playerActor = actorManager.GetFirstActorByType(HEIN::ActorType::Ghost);
+        focusPos = gameContext.mainCamera->GetPosition();
+        hasFocusPos = true;
     }
-
-    if (playerActor != nullptr)
-    {
-        HEIN::TransformComponent* playerTrans = playerActor->GetComponent<HEIN::TransformComponent>();
-        if (playerTrans != nullptr)
-        {
-            playerPos = playerTrans->GetPosition();
-        }
-    }
-
     const float SIMULATION_RADIUS_SQ = 200.0f * 200.0f;
 
     // Traverse all active actors in the registry
@@ -50,6 +42,7 @@ void HEIN::PhysicsSystem::UpdateMovement(GameContext& /*gameContext*/, HEIN::Act
         HEIN::RigidBodyComponent* rb = actor->GetComponent<HEIN::RigidBodyComponent>();
         HEIN::TransformComponent* transform = actor->GetComponent<HEIN::TransformComponent>();
 
+        const bool wasGrounded = rb ? rb->m_isGrounded : false;
         if (rb) rb->m_isGrounded = false;
 
         std::vector<HEIN::ColliderComponent*> actorColliders = actor->GetComponents<HEIN::ColliderComponent>();
@@ -109,12 +102,11 @@ void HEIN::PhysicsSystem::UpdateMovement(GameContext& /*gameContext*/, HEIN::Act
 
             if (foundGround)
             {
-                // Align vertical elevation to contact surface with offset
-                float snapOffset = (actor->GetActorType() == HEIN::ActorType::Ghost) ? 3.5f : 0.5f;
+                // Align vertical elevation to contact surface using component-configured offset
+                float snapOffset = (rb->GetGroundHoverOffset() > 0.0f) ? rb->GetGroundHoverOffset() : rb->GetGroundSnapOffset();
                 pos.y = highestGround + snapOffset;
                 transform->SetPosition(pos);
             }
-
 
             // Deactivate initial snap flag after first successful alignment
             rb->SetNeedsInitialSnap(false);
@@ -122,11 +114,12 @@ void HEIN::PhysicsSystem::UpdateMovement(GameContext& /*gameContext*/, HEIN::Act
 
         // Distance-Based Simulation Culling (Hibernation)
         // Only cull dormant bodies that explicitly opt into distance culling and have no active velocity/acceleration
-        if (rb->AllowsDistanceCulling() &&
+        if (hasFocusPos &&
+            rb->AllowsDistanceCulling() &&
             rb->m_velocity.LengthSquared() <= 0.0001f &&
             rb->m_acceleration.LengthSquared() <= 0.0001f)
         {
-            float distSq = DirectX::SimpleMath::Vector3::DistanceSquared(playerPos, transform->GetPosition());
+            float distSq = DirectX::SimpleMath::Vector3::DistanceSquared(focusPos, transform->GetPosition());
 
             if (distSq > SIMULATION_RADIUS_SQ)
             {
@@ -145,7 +138,7 @@ void HEIN::PhysicsSystem::UpdateMovement(GameContext& /*gameContext*/, HEIN::Act
         // Numerical Integration (Semi-Implicit Euler: Acceleration -> Velocity -> Position)
         if (!rb->isKinematic())
         {
-            if (rb->UsesGravity() && !rb->m_isGrounded)
+            if (rb->UsesGravity() && !wasGrounded)
             {
                 DirectX::SimpleMath::Vector3 gravityForce(0.0f, rb->GRAVITY_FORCE, 0.0f);
                 rb->m_acceleration += gravityForce;
@@ -156,15 +149,16 @@ void HEIN::PhysicsSystem::UpdateMovement(GameContext& /*gameContext*/, HEIN::Act
             DirectX::SimpleMath::Vector3 currentPosition = transform->GetPosition();
             currentPosition += (rb->m_velocity * deltaTime);
 
-            // Terrain Surface Floor Constraint: Prevent Ghost or any character from sinking below terrain
+            // Terrain Surface Floor Constraint: Prevent actors from sinking below terrain plus hover offset
             if (activeTerrain != nullptr)
             {
                 float groundHeight = 0.0f;
                 DirectX::SimpleMath::Vector3 groundNormal;
                 if (activeTerrain->GetHeightAtPosition(currentPosition.x, currentPosition.z, groundHeight, groundNormal))
                 {
-                    float minHeight = (actor->GetActorType() == HEIN::ActorType::Ghost) ? (groundHeight + 3.5f) : groundHeight;
-                    if (currentPosition.y < minHeight)
+                    float minHeight = groundHeight + rb->GetGroundHoverOffset();
+                    float stickTolerance = (wasGrounded && rb->m_velocity.y <= 0.0f) ? 0.15f : 0.0f;
+                    if (currentPosition.y <= minHeight + stickTolerance)
                     {
                         currentPosition.y = minHeight;
                         rb->m_velocity.y = std::max(rb->m_velocity.y, 0.0f);
@@ -172,15 +166,13 @@ void HEIN::PhysicsSystem::UpdateMovement(GameContext& /*gameContext*/, HEIN::Act
                     }
                 }
             }
-
             transform->SetPosition(currentPosition);
 
             rb->m_acceleration = DirectX::SimpleMath::Vector3::Zero;
         }
     }
 }
-
-void HEIN::PhysicsSystem::UpdateCollisions(GameContext& gameContext, HEIN::ActorManager& actorManager, float /*deltaTime*/)
+void HEIN::PhysicsSystem::UpdateCollisions(GameContext& gameContext, HEIN::ActorManager& actorManager, float deltaTime)
 {
     std::vector<HEIN::ColliderComponent*> allColliders;
 
@@ -194,10 +186,13 @@ void HEIN::PhysicsSystem::UpdateCollisions(GameContext& gameContext, HEIN::Actor
         for (HEIN::ColliderComponent* col : actorColliders)
         {
             if (!col->IsEnabled()) continue;
+            col->TickContactSoundTimer(deltaTime);
             col->SyncColliderState();
             allColliders.push_back(col);
         }
     }
+
+    std::vector<std::pair<const HEIN::ColliderComponent*, const HEIN::ColliderComponent*>> currentContactSoundPairs;
 
     // Narrowphase collision pair detection and manifold resolution
     for (size_t i = 0; i < allColliders.size(); ++i)
@@ -211,36 +206,109 @@ void HEIN::PhysicsSystem::UpdateCollisions(GameContext& gameContext, HEIN::Actor
 
             bool aCanHitB = (colA->GetCollisionMask() & colB->GetCollisionLayer()) != 0;
             bool bCanHitA = (colB->GetCollisionMask() & colA->GetCollisionLayer()) != 0;
+            bool physicalOrTriggerPair = (aCanHitB && bCanHitA);
 
-            if (!aCanHitB || !bCanHitA) continue;
+            bool aWantsContactSoundWithB = !colA->GetContactSoundCue().empty() &&
+                                           ((colA->GetContactSoundLayerMask() & colB->GetCollisionLayer()) != 0);
+            bool bWantsContactSoundWithA = !colB->GetContactSoundCue().empty() &&
+                                           ((colB->GetContactSoundLayerMask() & colA->GetCollisionLayer()) != 0);
+            bool wantsContactSound = (aWantsContactSoundWithB || bWantsContactSoundWithA);
+
+            if (!physicalOrTriggerPair && !wantsContactSound) continue;
 
             HEIN::CollisionManifold mainfold = HEIN::CollisionDispatcher::CheckCollision(colA, colB);
             if (mainfold.isColliding)
             {
-                bool isATrigger = colA->IsTrigger();
-                bool isBTrigger = colB->IsTrigger();
-
-                colA->SetCollidingThisFrame(true);
-                colB->SetCollidingThisFrame(true);
-
-                // Separation of Solid Pushboxes from Trigger Hitboxes.
-                // Solid pushboxes block movement and resolve penetration via MTV.
-                // Trigger hitboxes pass through and dispatch damage events.
-                if (isATrigger == false && isBTrigger == false)
+                if (wantsContactSound)
                 {
-                    ResolvePhysicalOverlap(colA, colB, mainfold);
+                    auto pairKey = std::make_pair(
+                        std::min<const HEIN::ColliderComponent*>(colA, colB),
+                        std::max<const HEIN::ColliderComponent*>(colA, colB)
+                    );
+                    currentContactSoundPairs.push_back(pairKey);
+
+                    bool wasCollidingLastFrame = (std::find(
+                        m_previousContactSoundPairs.begin(),
+                        m_previousContactSoundPairs.end(),
+                        pairKey
+                    ) != m_previousContactSoundPairs.end());
+
+                    if (!wasCollidingLastFrame)
+                    {
+                        if (aWantsContactSoundWithB) TryTriggerContactSound(actorManager, colA, colB);
+                        if (bWantsContactSoundWithA) TryTriggerContactSound(actorManager, colB, colA);
+                    }
                 }
-                else
+
+                if (physicalOrTriggerPair)
                 {
-                    HEIN::TriggerEventPayLoad payload;
-                    payload.triggerA = colA;
-                    payload.triggerB = colB;
-                    payload.contactPoint = mainfold.contactPoint;
-                    payload.contactNormal = mainfold.normal;
-                    gameContext.eventManager->DispatchTriggerEvent(payload);
+                    bool isATrigger = colA->IsTrigger();
+                    bool isBTrigger = colB->IsTrigger();
+
+                    colA->SetCollidingThisFrame(true);
+                    colB->SetCollidingThisFrame(true);
+
+                    // Separation of Solid Pushboxes from Trigger Hitboxes.
+                    // Solid pushboxes block movement and resolve penetration via MTV.
+                    // Trigger hitboxes pass through and dispatch damage events.
+                    if (isATrigger == false && isBTrigger == false)
+                    {
+                        ResolvePhysicalOverlap(colA, colB, mainfold);
+                    }
+                    else
+                    {
+                        HEIN::TriggerEventPayLoad payload;
+                        payload.triggerA = colA;
+                        payload.triggerB = colB;
+                        payload.contactPoint = mainfold.contactPoint;
+                        payload.contactNormal = mainfold.normal;
+                        gameContext.eventManager->DispatchTriggerEvent(payload);
+                    }
                 }
             }
         }
+    }
+
+    m_previousContactSoundPairs = std::move(currentContactSoundPairs);
+}
+
+void HEIN::PhysicsSystem::TryTriggerContactSound(HEIN::ActorManager& actorManager, HEIN::ColliderComponent* sourceCol, HEIN::ColliderComponent* otherCol)
+{
+    if (!sourceCol || !otherCol) return;
+    if (sourceCol->GetContactSoundCue().empty()) return;
+    if ((sourceCol->GetContactSoundLayerMask() & otherCol->GetCollisionLayer()) == 0) return;
+    if (!sourceCol->IsContactSoundReady()) return;
+
+    HEIN::Actor* owner = sourceCol->GetOwner();
+    if (!owner) return;
+
+    HEIN::Actor* parentActor = (owner->GetParentID() != HEIN::INVALID_ACTOR_ID)
+        ? actorManager.GetActor(owner->GetParentID())
+        : nullptr;
+
+    if (sourceCol->RequiresOwnerMovementForContactSound())
+    {
+        HEIN::RigidBodyComponent* rb = owner->GetComponent<HEIN::RigidBodyComponent>();
+        if (!rb && parentActor)
+        {
+            rb = parentActor->GetComponent<HEIN::RigidBodyComponent>();
+        }
+        if (rb)
+        {
+            const DirectX::SimpleMath::Vector3 vel = rb->GetVelocity();
+            if (vel.LengthSquared() < 0.25f) return;
+        }
+    }
+
+    HEIN::SoundComponent* soundComp = owner->GetComponent<HEIN::SoundComponent>();
+    if (!soundComp && parentActor)
+    {
+        soundComp = parentActor->GetComponent<HEIN::SoundComponent>();
+    }
+    if (soundComp)
+    {
+        soundComp->PlayCue(sourceCol->GetContactSoundCue());
+        sourceCol->ResetContactSoundTimer();
     }
 }
 
@@ -257,9 +325,7 @@ void HEIN::PhysicsSystem::ResolvePhysicalOverlap(HEIN::ColliderComponent* colA, 
     bool aIsDynamic = (rbA != nullptr && !rbA->isKinematic() && transformA != nullptr);
     bool bIsDynamic = (rbB != nullptr && !rbB->isKinematic() && transformB != nullptr);
 
-    // ---------------------------------------------------------
-    // SCENARIO 1: BOTH ARE DYNAMIC (Player hitting Enemy)
-    // ---------------------------------------------------------
+    // Both Bodies Dynamic (Dynamic Actor vs Dynamic Actor)
     if (aIsDynamic && bIsDynamic)
     {
         // Character vs Character pushbox separation acts horizontally on the ground plane
@@ -297,9 +363,7 @@ void HEIN::PhysicsSystem::ResolvePhysicalOverlap(HEIN::ColliderComponent* colA, 
         posB -= (sepNormal * (manifold.penetrationDepth * ratioB));
         transformB->SetPosition(posB);
     }
-    // ---------------------------------------------------------
-    // SCENARIO 2: ONLY 'A' IS DYNAMIC (Player hitting a Wall)
-    // ---------------------------------------------------------
+    // Only Body A Dynamic (Dynamic Actor vs Static Collider)
     else if (aIsDynamic)
     {
         DirectX::SimpleMath::Vector3 currentPos = transformA->GetPosition();
@@ -316,9 +380,7 @@ void HEIN::PhysicsSystem::ResolvePhysicalOverlap(HEIN::ColliderComponent* colA, 
             if (manifold.normal.y > 0.5f) rbA->m_isGrounded = true;
         }
     }
-    // ---------------------------------------------------------
-    // SCENARIO 3: ONLY 'B' IS DYNAMIC (Enemy hitting a Wall)
-    // ---------------------------------------------------------
+    // Only Body B Dynamic (Static Collider vs Dynamic Actor)
     else if (bIsDynamic)
     {
         DirectX::SimpleMath::Vector3 flippedNormal = manifold.normal * -1.0f;

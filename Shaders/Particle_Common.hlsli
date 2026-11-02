@@ -5,11 +5,11 @@
 
 cbuffer cbParticleFrame : register(b0)
 {
-    row_major float4x4 ViewProj;
+    matrix ViewProj;
     float3 CameraRight;
     float  CurrentTime;
     float3 CameraUp;
-    float  FramePadding;
+    float  TargetSlotIndex;
     float3 CameraForward;
     float  GravityAccel;
     float4 ShaderParams; // x = EmissiveIntensity, y = NoiseScale, z = ErosionStrength, w = StyleIndex (0=Eroded, 1=Streak, 2=Wisp, 3=Ring)

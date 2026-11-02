@@ -281,8 +281,7 @@ void HEIN::MeshColliderComponent::Draw(
 nlohmann::json HEIN::MeshColliderComponent::Serialize()
 {
     nlohmann::json data = ColliderComponent::Serialize();
-    std::string pathStr(m_objPath.begin(), m_objPath.end());
-    data["ObjPath"] = pathStr;
+    data["ObjPath"] = StringUtils::ToString(m_objPath);
     return data;
 }
 
@@ -291,8 +290,7 @@ void HEIN::MeshColliderComponent::Deserialize(const nlohmann::json& data)
     ColliderComponent::Deserialize(data);
     if (data.contains("ObjPath"))
     {
-        std::string pathStr = data["ObjPath"];
-        m_objPath = std::wstring(pathStr.begin(), pathStr.end());
+        m_objPath = StringUtils::ToWString(data["ObjPath"].get<std::string>());
         if (!m_objPath.empty())
         {
             LoadFromObj(m_objPath.c_str());
@@ -308,13 +306,12 @@ void HEIN::MeshColliderComponent::OnInspectorGUI(GameContext& gameContext)
     {
         HWND windowHandle = gameContext.deviceResources.GetWindow();
 
-        std::string narrowPath(m_objPath.begin(), m_objPath.end());
+        std::string narrowPath = StringUtils::ToString(m_objPath);
         char bufferPath[512];
         strncpy_s(bufferPath, narrowPath.c_str(), sizeof(bufferPath));
         if (ImGui::InputText("Obj Path", bufferPath, sizeof(bufferPath), ImGuiInputTextFlags_EnterReturnsTrue))
         {
-            std::string newPath(bufferPath);
-            std::wstring newWPath(newPath.begin(), newPath.end());
+            std::wstring newWPath = StringUtils::ToWString(bufferPath);
             if (newWPath != m_objPath)
             {
                 m_objPath = newWPath;

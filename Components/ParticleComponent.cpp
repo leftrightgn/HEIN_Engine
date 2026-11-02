@@ -45,11 +45,7 @@ namespace HEIN
 
 	static std::wstring ToWideString(const std::string& str)
 	{
-		if (str.empty()) return std::wstring();
-		int len = MultiByteToWideChar(CP_UTF8, 0, str.c_str(), static_cast<int>(str.length()), nullptr, 0);
-		std::wstring result(len, L'\0');
-		MultiByteToWideChar(CP_UTF8, 0, str.c_str(), static_cast<int>(str.length()), &result[0], len);
-		return result;
+		return StringUtils::ToWString(str);
 	}
 
 	void ParticleComponent::EnsureSharedResources(ID3D11Device* device)
@@ -991,13 +987,13 @@ namespace HEIN
 			if (SUCCEEDED(context->Map(m_cbParticleFrame.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mappedCB)))
 			{
 				auto* cb = static_cast<CB_ParticleFrame*>(mappedCB.pData);
-				cb->ViewProj      = DirectX::XMMatrixTranspose(viewProj);
-				cb->CameraRight   = camRight;
-				cb->CurrentTime   = pool.simTime;
-				cb->CameraUp      = camUp;
-				cb->FramePadding  = 0.0f;
-				cb->CameraForward = camForward;
-				cb->GravityAccel  = slot.gravity;
+				cb->ViewProj        = DirectX::XMMatrixTranspose(viewProj);
+				cb->CameraRight     = camRight;
+				cb->CurrentTime     = pool.simTime;
+				cb->CameraUp        = camUp;
+				cb->TargetSlotIndex = static_cast<float>(slotIdx);
+				cb->CameraForward   = camForward;
+				cb->GravityAccel    = slot.gravity;
 				cb->ShaderParams  = DirectX::SimpleMath::Vector4(
 					slot.shaderParams.x,
 					slot.shaderParams.y,
