@@ -73,6 +73,12 @@
     <ClCompile Include="System\ShadowSystem.cpp">
       <Filter>System</Filter>
     </ClCompile>
+    <ClCompile Include="System\PostProcessSystem.cpp">
+      <Filter>System</Filter>
+    </ClCompile>
+    <ClCompile Include="Components\PostProcessVolumeComponent.cpp">
+      <Filter>Components</Filter>
+    </ClCompile>
     <ClCompile Include="ImGui\imnodes.cpp">
       <Filter>ImGui</Filter>
     </ClCompile>
@@ -166,6 +172,12 @@
     <ClInclude Include="System\ShadowSystem.h">
       <Filter>System</Filter>
     </ClInclude>
+    <ClInclude Include="System\PostProcessSystem.h">
+      <Filter>System</Filter>
+    </ClInclude>
+    <ClInclude Include="Components\PostProcessVolumeComponent.h">
+      <Filter>Components</Filter>
+    </ClInclude>
     <ClInclude Include="ImGui\imnodes.h">
       <Filter>ImGui</Filter>
     </ClInclude>
@@ -232,6 +244,15 @@
       <Filter>Shaders</Filter>
     </FxCompile>
     <FxCompile Include="Shaders\WeaponTrail_VS.hlsl">
+      <Filter>Shaders</Filter>
+    </FxCompile>
+    <FxCompile Include="Shaders\PostProcess_VS.hlsl">
+      <Filter>Shaders</Filter>
+    </FxCompile>
+    <FxCompile Include="Shaders\PostProcess_Bloom_PS.hlsl">
+      <Filter>Shaders</Filter>
+    </FxCompile>
+    <FxCompile Include="Shaders\PostProcess_Uber_PS.hlsl">
       <Filter>Shaders</Filter>
     </FxCompile>
   </ItemGroup>

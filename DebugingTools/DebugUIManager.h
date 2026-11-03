@@ -12,7 +12,8 @@ namespace HEIN
 	enum class RightPanelMode
 	{
 		Inspector,
-		SceneTransition
+		SceneTransition,
+		PostProcessStudio
 	};
 
 	enum class EditorAction

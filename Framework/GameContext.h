@@ -20,6 +20,7 @@ namespace HEIN {
 	class SceneManager;
 	class ShadowSystem;
 	class ActorManager;
+	class PostProcessSystem;
 }
 
 enum class EditorViewportLayout
@@ -77,10 +78,10 @@ struct GameContext
 
 	HEIN::ActorManager* actorManager = nullptr;
 	HEIN::ShadowSystem* shadowSystem = nullptr;
+	HEIN::PostProcessSystem* postProcessSystem = nullptr;
 
 	/// @brief Active game viewport (screen-space rect of the gameplay view)
 	D3D11_VIEWPORT gameViewport = {};
-
 	bool isEditorApplication = false;
 	bool isEditorMode = false;
 	bool showColliders = false;

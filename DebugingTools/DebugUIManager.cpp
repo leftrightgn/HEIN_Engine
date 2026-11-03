@@ -24,6 +24,8 @@
 #include <vector>
 #include <Components/TransformComponent.h>
 #include <Components/ParticleComponent.h>
+#include <Components/PostProcessVolumeComponent.h>
+#include <System/PostProcessSystem.h>
 #include <Camera/CameraController.h>
 
 namespace HEIN
@@ -625,6 +627,20 @@ namespace HEIN
 			if (ImGui::Button("SCENE CHANGER")) m_rightPanelMode = RightPanelMode::SceneTransition;
 		}
 
+		SameLineWrap(120.0f);
+		if (m_rightPanelMode == RightPanelMode::PostProcessStudio)
+		{
+			ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.55f, 0.25f, 0.85f, 1.0f));
+			if (ImGui::Button("COLOR STUDIO")) m_rightPanelMode = RightPanelMode::Inspector;
+			ImGui::PopStyleColor();
+		}
+		else
+		{
+			ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.32f, 0.18f, 0.52f, 1.0f));
+			if (ImGui::Button("COLOR STUDIO")) m_rightPanelMode = RightPanelMode::PostProcessStudio;
+			ImGui::PopStyleColor();
+		}
+
 		// Pause / Pin Scene Transition directly from the ToolBar
 		if (gameContext.sceneManager != nullptr)
 		{
@@ -751,6 +767,21 @@ namespace HEIN
 		if (ImGui::Button("+ Stage"))
 		{
 			currentAction = HEIN::EditorAction::CreateStagePressed;
+		}
+		ImGui::PopStyleColor(2);
+
+		SameLineWrap(115.0f);
+		ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.35f, 0.22f, 0.62f, 0.9f));
+		ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.48f, 0.32f, 0.78f, 1.0f));
+		if (ImGui::Button("+ PostProcess"))
+		{
+			HEIN::Actor* newActor = manager.CreateActor(L"PostProcessVolume");
+			newActor->AddComponent<HEIN::TransformComponent>();
+			auto* vol = newActor->AddComponent<HEIN::PostProcessVolumeComponent>();
+			vol->SetIsGlobal(true);
+			newActor->Start();
+			SelectActor(newActor);
+			m_rightPanelMode = RightPanelMode::Inspector;
 		}
 		ImGui::PopStyleColor(2);
 
@@ -1036,18 +1067,35 @@ namespace HEIN
 		m_isInspectorFloating = (mainVp != nullptr && ImGui::GetWindowViewport() != mainVp);
 		m_inspectorWidth = inspectorSize.x;
 
-		// Mode Tabs: [ Inspector ]  [ Scene Transition ]
+		// Mode Tabs: [ Inspector ]  [ Color Studio ]  [ Transition ]
+		float tabW = std::max(60.0f, (ImGui::GetContentRegionAvail().x - 8.0f) / 3.0f);
 		if (m_rightPanelMode == RightPanelMode::Inspector)
 		{
 			ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.2f, 0.5f, 0.85f, 1.0f));
-			ImGui::Button("Inspector", ImVec2(ImGui::GetContentRegionAvail().x * 0.5f - 2.0f, 26));
+			ImGui::Button("Inspector", ImVec2(tabW, 26));
 			ImGui::PopStyleColor();
 		}
 		else
 		{
-			if (ImGui::Button("Inspector", ImVec2(ImGui::GetContentRegionAvail().x * 0.5f - 2.0f, 26)))
+			if (ImGui::Button("Inspector", ImVec2(tabW, 26)))
 			{
 				m_rightPanelMode = RightPanelMode::Inspector;
+			}
+		}
+
+		ImGui::SameLine();
+
+		if (m_rightPanelMode == RightPanelMode::PostProcessStudio)
+		{
+			ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.55f, 0.25f, 0.85f, 1.0f));
+			ImGui::Button("Color Studio", ImVec2(tabW, 26));
+			ImGui::PopStyleColor();
+		}
+		else
+		{
+			if (ImGui::Button("Color Studio", ImVec2(tabW, 26)))
+			{
+				m_rightPanelMode = RightPanelMode::PostProcessStudio;
 			}
 		}
 
@@ -1056,12 +1104,12 @@ namespace HEIN
 		if (m_rightPanelMode == RightPanelMode::SceneTransition)
 		{
 			ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.85f, 0.45f, 0.15f, 1.0f));
-			ImGui::Button("Scene Transition", ImVec2(-1, 26));
+			ImGui::Button("Transition", ImVec2(-1, 26));
 			ImGui::PopStyleColor();
 		}
 		else
 		{
-			if (ImGui::Button("Scene Transition", ImVec2(-1, 26)))
+			if (ImGui::Button("Transition", ImVec2(-1, 26)))
 			{
 				m_rightPanelMode = RightPanelMode::SceneTransition;
 			}
@@ -1072,6 +1120,17 @@ namespace HEIN
 		if (m_rightPanelMode == RightPanelMode::SceneTransition)
 		{
 			RenderSceneTransitionPanel(gameContext);
+		}
+		else if (m_rightPanelMode == RightPanelMode::PostProcessStudio)
+		{
+			if (gameContext.postProcessSystem != nullptr)
+			{
+				gameContext.postProcessSystem->DrawStudioPanelGUI(gameContext, manager);
+			}
+			else
+			{
+				ImGui::TextDisabled("PostProcessSystem is not bound on GameContext.");
+			}
 		}
 		else
 		{

@@ -4,6 +4,7 @@
 #include "Framework/GameContext.h"
 #include "Common/InputManager.h"
 #include "System/ShadowSystem.h"
+#include "System/PostProcessSystem.h"
 #include "DebugDisplayController.h"
 #include <Camera/DebugCameraMode.h>
 #include <Camera/CameraController.h>
@@ -266,7 +267,21 @@ namespace HEIN
             int targetW = std::max(1, static_cast<int>(vp.Width));
             int targetH = std::max(1, static_cast<int>(vp.Height));
             m_sceneRenderTarget.Resize(device, targetW, targetH);
-            m_sceneRenderTarget.Begin(context, editorClearColor);
+
+            if (gameContext.postProcessSystem != nullptr)
+            {
+                gameContext.postProcessSystem->BeginHDRPass(
+                    device,
+                    context,
+                    gameContext.postProcessSystem->GetSceneHDRTarget(),
+                    targetW,
+                    targetH,
+                    editorClearColor);
+            }
+            else
+            {
+                m_sceneRenderTarget.Begin(context, editorClearColor);
+            }
 
             float aspectRatio = (vp.Height > 0.0f) ? (vp.Width / vp.Height) : 1.777f;
             float fov = (cameraComp != nullptr) ? cameraComp->GetFov() : (DirectX::XM_PI / 4.0f);
@@ -286,7 +301,24 @@ namespace HEIN
                 context->PSSetSamplers(1, 1, &shadowSampler);
             }
 
-            actorManager.DrawAll(gameContext, debugView, m_projMatrix);
+            actorManager.Draw3D(gameContext, debugView, m_projMatrix);
+
+            if (gameContext.postProcessSystem != nullptr)
+            {
+                gameContext.postProcessSystem->ExecutePostProcess(
+                    gameContext,
+                    gameContext.postProcessSystem->GetSceneHDRTarget(),
+                    m_sceneRenderTarget.GetRenderTargetView(),
+                    m_sceneRenderTarget.GetViewport(),
+                    debugView,
+                    m_projMatrix);
+
+                // Rebind Scene View LDR RTV + HDR Depth DSV so debug wireframes depth-test against 3D geometry
+                ID3D11RenderTargetView* sceneRTV = m_sceneRenderTarget.GetRenderTargetView();
+                ID3D11DepthStencilView* sceneDSV = gameContext.postProcessSystem->GetSceneHDRTarget().GetDepthStencilView();
+                context->OMSetRenderTargets(1, &sceneRTV, sceneDSV);
+                context->RSSetViewports(1, &m_sceneRenderTarget.GetViewport());
+            }
 
             // Draw frustum and wireframes in Scene View
             DirectX::BoundingFrustum mainCamFrustum(mainProj, false);
@@ -331,7 +363,21 @@ namespace HEIN
             int targetH = std::max(1, static_cast<int>(vp.Height));
             m_gameRenderTarget.Resize(device, targetW, targetH);
             const float gameClearColor[4] = { 0.10f, 0.10f, 0.12f, 1.0f };
-            m_gameRenderTarget.Begin(context, gameClearColor);
+
+            if (gameContext.postProcessSystem != nullptr)
+            {
+                gameContext.postProcessSystem->BeginHDRPass(
+                    device,
+                    context,
+                    gameContext.postProcessSystem->GetGameHDRTarget(),
+                    targetW,
+                    targetH,
+                    gameClearColor);
+            }
+            else
+            {
+                m_gameRenderTarget.Begin(context, gameClearColor);
+            }
 
             float aspectRatio = (vp.Height > 0.0f) ? (vp.Width / vp.Height) : 1.777f;
             float fov = (gameContext.mainCamera != nullptr) ? gameContext.mainCamera->GetFov() : (DirectX::XM_PI / 4.0f);
@@ -356,12 +402,31 @@ namespace HEIN
                 context->PSSetSamplers(1, 1, &shadowSampler);
             }
 
-            actorManager.DrawAll(gameContext, mainView, gameProj);
+            actorManager.Draw3D(gameContext, mainView, gameProj);
+
+            if (gameContext.postProcessSystem != nullptr)
+            {
+                gameContext.postProcessSystem->ExecutePostProcess(
+                    gameContext,
+                    gameContext.postProcessSystem->GetGameHDRTarget(),
+                    m_gameRenderTarget.GetRenderTargetView(),
+                    m_gameRenderTarget.GetViewport(),
+                    mainView,
+                    gameProj);
+
+                ID3D11RenderTargetView* gameRTV = m_gameRenderTarget.GetRenderTargetView();
+                ID3D11DepthStencilView* gameDSV = gameContext.postProcessSystem->GetGameHDRTarget().GetDepthStencilView();
+                context->OMSetRenderTargets(1, &gameRTV, gameDSV);
+                context->RSSetViewports(1, &m_gameRenderTarget.GetViewport());
+            }
 
             if (gameContext.debugCollisionRenderer != nullptr)
             {
                 gameContext.debugCollisionRenderer->RenderAndFlush(context, gameContext.commonStates, mainView, gameProj);
             }
+
+            // Draw crisp 2D UI on top of the post-processed Game View output
+            actorManager.Draw2DAll(gameContext);
 
             // Render transition overlay ONLY inside the Game View panel
             if (gameContext.sceneManager && gameContext.sceneManager->IsTransitioning())

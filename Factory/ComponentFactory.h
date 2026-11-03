@@ -29,6 +29,7 @@
 #include "Components/UIButtonComponent.h"
 #include "Components/ParticleComponent.h"
 #include "Components/SoundComponent.h"
+#include "Components/PostProcessVolumeComponent.h"
 #include <algorithm>
 #include <functional>
 #include <string>
@@ -131,6 +132,7 @@ namespace HEIN
 			RegisterComponent<GaugeComponent>("GaugeComponent");
 			RegisterComponent<ParticleComponent>("ParticleComponent");
 			RegisterComponent<SoundComponent>("SoundComponent");
+			RegisterComponent<PostProcessVolumeComponent>("PostProcessVolumeComponent");
 		}
 	};
 }

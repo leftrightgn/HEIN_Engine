@@ -127,8 +127,7 @@ void HEIN::ActorManager::UpdateAllHierarchies()
         }
     }
 }
-
-void HEIN::ActorManager::DrawAll(
+void HEIN::ActorManager::Draw3D(
     GameContext& gameContext,
     const DirectX::SimpleMath::Matrix& view, 
     const DirectX::SimpleMath::Matrix& proj
@@ -160,7 +159,10 @@ void HEIN::ActorManager::DrawAll(
             pair.second->DrawTransparent(gameContext, view, proj);
         }
     }
+}
 
+void HEIN::ActorManager::Draw2DAll(GameContext& gameContext)
+{
     // Draw all 2D UI components on top of 3D geometry
     if (gameContext.showUI)
     {
@@ -171,6 +173,15 @@ void HEIN::ActorManager::DrawAll(
     }
 }
 
+void HEIN::ActorManager::DrawAll(
+    GameContext& gameContext,
+    const DirectX::SimpleMath::Matrix& view, 
+    const DirectX::SimpleMath::Matrix& proj
+)
+{
+    Draw3D(gameContext, view, proj);
+    Draw2DAll(gameContext);
+}
 void HEIN::ActorManager::DrawAllShadows(GameContext& gameContext, const DirectX::SimpleMath::Matrix& lightViewProj)
 {
     for (auto& pair : m_actors)

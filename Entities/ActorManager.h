@@ -42,18 +42,26 @@ namespace HEIN
 		// Traverses the parent-child scene graph and recalculates world matrices.
 		// Formula: M_world = M_local * M_parent_world (if parent exists)
 		void UpdateAllHierarchies();
-
 		void DrawAll(
 			GameContext& gameContext,
 			const DirectX::SimpleMath::Matrix& view,
 			const DirectX::SimpleMath::Matrix& proj
 		);
 
+		void Draw3D(
+			GameContext& gameContext,
+			const DirectX::SimpleMath::Matrix& view,
+			const DirectX::SimpleMath::Matrix& proj
+		);
+
+		void Draw2DAll(
+			GameContext& gameContext
+		);
+
 		void DrawAllShadows(
 			GameContext& gameContext, 
 			const DirectX::SimpleMath::Matrix& lightViewProj
 		);
-
 		// Called at the end of the frame (Phase D) to safely delete all queued actors.
 		void CleanUpDestroyedActors();
 

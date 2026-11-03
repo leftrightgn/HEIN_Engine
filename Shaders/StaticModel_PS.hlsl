@@ -145,12 +145,18 @@ float4 main(VSOutput input) : SV_TARGET
         shadowFactor = CalculateShadow(input.LightSpacePos);
     }
 
+    // View direction and Blinn-Phong specular highlight
+    float3 viewDir = normalize(CameraPos - input.WorldPos);
+    float3 halfVec = normalize(L + viewDir);
+    float spec = pow(max(dot(norm, halfVec), 0.0f), 28.0f) * 0.28f * shadowFactor * attenuation;
+
+    // Hemisphere Sky/Ground Ambient so downward surfaces have natural shadow depth
+    float hemiFactor = norm.y * 0.5f + 0.5f;
+    float3 ambient = baseColor.rgb * lerp(float3(0.24f, 0.22f, 0.26f), float3(0.46f, 0.50f, 0.58f), hemiFactor);
+
     // Final Color Combination
     float3 finalColor = baseColor.rgb * LightColor.rgb * diff * LightIntensity * attenuation * shadowFactor;
-    
-    // Ambient light so shadows aren't pitch black
-    float3 ambient = baseColor.rgb * 0.4f;
-    finalColor += ambient;
+    finalColor += LightColor.rgb * spec * LightIntensity + ambient;
 
     // FOG CALCULATION (Distance-based linear fog)
     float dist = length(input.WorldPos - CameraPos);

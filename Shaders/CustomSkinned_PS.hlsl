@@ -138,9 +138,15 @@ float4 main(VSOutput input) : SV_TARGET
         shadowFactor = CalculateShadow(input.LightSpacePos, norm, L);
     }
 
+    float3 halfVec = normalize(L + viewDir);
+    float spec = pow(max(dot(norm, halfVec), 0.0f), 32.0f) * 0.35f * shadowFactor * attenuation;
+    float rim = pow(1.0f - saturate(dot(norm, viewDir)), 4.0f) * 0.12f;
+
+    float hemiFactor = norm.y * 0.5f + 0.5f;
+    float3 ambient = baseColor.rgb * lerp(float3(0.24f, 0.22f, 0.26f), float3(0.46f, 0.50f, 0.58f), hemiFactor);
+
     float3 finalColor = baseColor.rgb * LightColor.rgb * diff * LightIntensity * attenuation * shadowFactor;
-    float3 ambient = baseColor.rgb * 0.4f;
-    finalColor += ambient;
+    finalColor += LightColor.rgb * spec * LightIntensity + baseColor.rgb * rim + ambient;
 
     float dist = length(input.WorldPos - CameraPos);
     float fogFactor = saturate((dist - FogStart) / (FogEnd - FogStart));
