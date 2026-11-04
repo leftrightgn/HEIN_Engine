@@ -17,6 +17,8 @@ namespace HEIN
     private:
         LightType m_lightType = LightType::Directional;
         DirectX::SimpleMath::Vector4 m_color = DirectX::SimpleMath::Vector4(1.0f, 1.0f, 1.0f, 1.0f);
+        DirectX::SimpleMath::Vector4 m_groundAmbientColor = DirectX::SimpleMath::Vector4(0.24f, 0.22f, 0.26f, 1.0f);
+        DirectX::SimpleMath::Vector4 m_skyAmbientColor = DirectX::SimpleMath::Vector4(0.46f, 0.50f, 0.58f, 1.0f);
         float m_intensity = 1.0f;
 
         // Properties used specifically for Point and Spot lights
@@ -36,6 +38,10 @@ namespace HEIN
         // Getters for the Render System
         LightType GetLightType() const { return m_lightType; }
         DirectX::SimpleMath::Vector4 GetColor() const { return m_color; }
+        DirectX::SimpleMath::Vector4 GetGroundAmbientColor() const { return m_groundAmbientColor; }
+        DirectX::SimpleMath::Vector4 GetSkyAmbientColor() const { return m_skyAmbientColor; }
+        void SetGroundAmbientColor(const DirectX::SimpleMath::Vector4& c) { m_groundAmbientColor = c; }
+        void SetSkyAmbientColor(const DirectX::SimpleMath::Vector4& c) { m_skyAmbientColor = c; }
         float GetIntensity() const { return m_intensity; }
         float GetRange() const { return m_range; }
         float GetSpotAngle() const { return m_spotAngle; }

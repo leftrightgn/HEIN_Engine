@@ -15,6 +15,14 @@ namespace HEIN {
         DirectX::SimpleMath::Matrix GetLightViewProj() const { return m_lightViewProj; }
         ID3D11SamplerState* GetShadowSampler() const { return m_shadowSampler.Get(); }
 
+        DirectX::SimpleMath::Matrix CalculateCameraFittedLightViewProj(
+            const DirectX::SimpleMath::Vector3& lightDir,
+            const DirectX::SimpleMath::Matrix& cameraView,
+            float cameraFov,
+            float aspectRatio,
+            float maxShadowDistance = 750.0f
+        );
+
     private:
         Microsoft::WRL::ComPtr<ID3D11Texture2D> m_shadowMap;
         Microsoft::WRL::ComPtr<ID3D11DepthStencilView> m_shadowDSV;

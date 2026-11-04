@@ -11,6 +11,7 @@
 #include "Common/StepTimer.h"
 #include "DebugingTools/DebugCollisionRenderer.h"
 #include "DebugingTools/DebugRenderer.h"
+#include "MemoryProfiler.h"
 #include "Scene/SceneManager.h"
 #include <memory>
 #include <optional>
@@ -150,5 +151,8 @@ private:
     
     /// @brief Event manager
     HEIN::EventManager m_eventManager;
+
+    /// @brief Process memory profiler
+    HEIN::MemoryProfiler m_memoryProfiler;
 
 };

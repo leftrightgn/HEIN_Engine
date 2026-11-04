@@ -38,8 +38,9 @@ namespace DX
         void XM_CALLCONV SetProjection(DirectX::FXMMATRIX value) override;
         void XM_CALLCONV SetMatrices(DirectX::FXMMATRIX world, DirectX::CXMMATRIX view, DirectX::CXMMATRIX projection) override;
 
-        // Texture settings.
+        // Texture & Environment settings.
         void __cdecl SetTexture(_In_opt_ ID3D11ShaderResourceView* value);
+        void __cdecl SetSkyTint(const DirectX::SimpleMath::Vector4& tint);
 
     private:
         Microsoft::WRL::ComPtr<ID3D11VertexShader>  m_vs;
@@ -50,6 +51,7 @@ namespace DX
         DirectX::SimpleMath::Matrix m_view;
         DirectX::SimpleMath::Matrix m_proj;
         DirectX::SimpleMath::Matrix m_worldViewProj;
+        DirectX::SimpleMath::Vector4 m_skyTint = { 1.0f, 1.0f, 1.0f, 1.0f };
 
         Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>    m_texture;
         std::vector<uint8_t>                                m_vsBlob;
@@ -57,6 +59,7 @@ namespace DX
         XM_ALIGNED_STRUCT(16) SkyboxEffectConstants
         {
             DirectX::XMMATRIX worldViewProj;
+            DirectX::XMFLOAT4 skyTint;
         };
 
         DirectX::ConstantBuffer<SkyboxEffectConstants>      m_constantBuffer;

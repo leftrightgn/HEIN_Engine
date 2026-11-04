@@ -184,6 +184,7 @@
     <ClInclude Include="ImGui\imnodes_internal.h">
       <Filter>ImGui</Filter>
     </ClInclude>
+    <ClInclude Include="Common\StringUtils.h" />
   </ItemGroup>
   <ItemGroup>
     <None Include="packages.config" />
@@ -205,6 +206,8 @@
     <None Include="Shaders\SkyboxEffect_PS.hlsl">
       <Filter>Shaders</Filter>
     </None>
+    <None Include="Shaders\Particle_Common.hlsli" />
+    <None Include="Shaders\WeaponTrail_Common.hlsli" />
   </ItemGroup>
   <ItemGroup>
     <FxCompile Include="Shaders\Terrain_VS.hlsl">
@@ -255,6 +258,12 @@
     <FxCompile Include="Shaders\PostProcess_Uber_PS.hlsl">
       <Filter>Shaders</Filter>
     </FxCompile>
+    <FxCompile Include="Shaders\Particle_VS.hlsl" />
+    <FxCompile Include="Shaders\Particle_PS.hlsl" />
+    <FxCompile Include="Shaders\Particle_Ring_PS.hlsl" />
+    <FxCompile Include="Shaders\Particle_Streak_PS.hlsl" />
+    <FxCompile Include="Shaders\Particle_Wisp_PS.hlsl" />
+    <FxCompile Include="Shaders\Particle_Eroded_PS.hlsl" />
   </ItemGroup>
   <ItemGroup>
     <Filter Include="Common">

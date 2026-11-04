@@ -67,12 +67,26 @@ float4 main(PixelInputType input) : SV_Target
         shadowUV.x = shadowCoords.x * 0.5f + 0.5f;
         shadowUV.y = -shadowCoords.y * 0.5f + 0.5f; // Invert Y because V is down
         
+        // Slope-scaled bias prevents surface acne on sloped terrain
+        float cosTheta = saturate(dot(bumpNormal, -lightDirection));
+        float bias = max(0.002f * (1.0f - cosTheta), 0.0005f);
+
         // Hardware PCF using SampleCmpLevelZero. 
         // This is the only 100% hardware-compliant way to read a Depth Texture without driver bugs.
-        // It returns 1.0f if the depth in the texture is >= shadowCoords.z - 0.0005f (lit), and 0.0f if not (shadowed).
-        float shadowPercent = shadowMap.SampleCmpLevelZero(ShadowSampler, shadowUV, shadowCoords.z - 0.0005f).r;
+        // It returns 1.0f if the depth in the texture is >= shadowCoords.z - bias (lit), and 0.0f if not (shadowed).
+        float shadowPercent = shadowMap.SampleCmpLevelZero(ShadowSampler, shadowUV, shadowCoords.z - bias).r;
         
-        shadow = lerp(0.5f, 1.0f, shadowPercent);
+        float sampledShadow = lerp(0.5f, 1.0f, shadowPercent);
+
+        // 3D Frustum border feathering: smoothly blend out shadow towards all 6 frustum planes (X, Y, and Z near/far)
+        float edgeDistX = 1.0f - abs(shadowCoords.x);
+        float edgeDistY = 1.0f - abs(shadowCoords.y);
+        float edgeDistZ = min(shadowCoords.z, 1.0f - shadowCoords.z);
+        float minEdge = min(min(edgeDistX, edgeDistY), edgeDistZ);
+        float fadeMargin = 0.20f;
+        float edgeFactor = saturate(minEdge / fadeMargin);
+
+        shadow = lerp(1.0f, sampledShadow, edgeFactor);
     }
     
    // Invert light direction.
@@ -80,8 +94,9 @@ float4 main(PixelInputType input) : SV_Target
     
     lightIntensity = saturate(dot(bumpNormal, lightDir)) * shadow;
     
-    //ADD AMBIENT LIGHT (So shadows aren't 100% pitch black)
-    float4 ambientColor = float4(0.3f, 0.3f, 0.3f, 1.0f);
+    //ADD AMBIENT LIGHT (Dual-Tone Sky/Ground Hemispheric Ambient)
+    float hemiFactor = bumpNormal.y * 0.5f + 0.5f;
+    float4 ambientColor = lerp(groundAmbient, skyAmbient, hemiFactor);
     color = saturate((diffuseColor * lightIntensity) + ambientColor);
     
     // Force the alpha channel to 1.0f so it is fully opaque

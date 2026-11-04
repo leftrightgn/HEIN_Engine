@@ -45,7 +45,14 @@ float CalculateShadow(float4 lightSpacePos)
                 shadowSum += pcfResult;
             }
         }
-        shadow = shadowSum / 9.0f;
+        float sampledShadow = shadowSum / 9.0f;
+        float edgeDistX = min(projCoords.x, 1.0f - projCoords.x);
+        float edgeDistY = min(projCoords.y, 1.0f - projCoords.y);
+        float edgeDistZ = min(projCoords.z, 1.0f - projCoords.z);
+        float minEdge = min(min(edgeDistX, edgeDistY), edgeDistZ);
+        float fadeMarginUV = 0.10f;
+        float edgeFactor = saturate(minEdge / fadeMarginUV);
+        shadow = lerp(1.0f, sampledShadow, edgeFactor);
     }
     
     return shadow; // Returns 0.0 for shadow, 1.0 for light
@@ -152,7 +159,7 @@ float4 main(VSOutput input) : SV_TARGET
 
     // Hemisphere Sky/Ground Ambient so downward surfaces have natural shadow depth
     float hemiFactor = norm.y * 0.5f + 0.5f;
-    float3 ambient = baseColor.rgb * lerp(float3(0.24f, 0.22f, 0.26f), float3(0.46f, 0.50f, 0.58f), hemiFactor);
+    float3 ambient = baseColor.rgb * lerp(GroundAmbientColor.rgb, SkyAmbientColor.rgb, hemiFactor);
 
     // Final Color Combination
     float3 finalColor = baseColor.rgb * LightColor.rgb * diff * LightIntensity * attenuation * shadowFactor;

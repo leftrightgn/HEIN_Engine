@@ -88,8 +88,16 @@ float4 main(FoliagePixelInput input) : SV_Target
             shadowUV.x =  shadowCoords.x * 0.5f + 0.5f;
             shadowUV.y = -shadowCoords.y * 0.5f + 0.5f;
             float currentDepth = shadowCoords.z - 0.0015f; // bias
-            shadow = g_shadowMap.SampleCmpLevelZero(g_shadowSampler, shadowUV, currentDepth);
-            shadow = lerp(0.45f, 1.0f, shadow);
+            float shadowPercent = g_shadowMap.SampleCmpLevelZero(g_shadowSampler, shadowUV, currentDepth);
+            float sampledShadow = lerp(0.45f, 1.0f, shadowPercent);
+
+            float edgeDistX = 1.0f - abs(shadowCoords.x);
+            float edgeDistY = 1.0f - abs(shadowCoords.y);
+            float edgeDistZ = min(shadowCoords.z, 1.0f - shadowCoords.z);
+            float minEdge = min(min(edgeDistX, edgeDistY), edgeDistZ);
+            float fadeMargin = 0.20f;
+            float edgeFactor = saturate(minEdge / fadeMargin);
+            shadow = lerp(1.0f, sampledShadow, edgeFactor);
         }
     }
 

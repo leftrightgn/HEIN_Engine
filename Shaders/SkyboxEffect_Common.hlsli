@@ -4,7 +4,8 @@
 cbuffer SkyboxConstants : register(b0)
 {
     float4x4 WorldViewProj;
-}
+    float4   SkyTint; // (r, g, b, multiplier)
+};
 
 struct VSOutput
 {

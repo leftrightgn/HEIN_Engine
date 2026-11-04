@@ -55,6 +55,7 @@ Game::~Game()
 
     m_debugCollisionRenderer.ReleaseGPUResources();
     HEIN::AudioSystem::DestroyInstance();
+    m_memoryProfiler.Shutdown();
 #if HEIN_WITH_EDITOR
     ImGui_ImplDX11_Shutdown();
     ImGui_ImplWin32_Shutdown();
@@ -143,8 +144,8 @@ void Game::Update(DX::StepTimer const& timer)
 
     float elapsedTime = float(timer.GetElapsedSeconds());
 
-    // Per-frame game loop logic execution
-    elapsedTime;
+    // Update real-time process memory diagnostics and disk profiling
+    m_memoryProfiler.Update(elapsedTime);
 
     // キーボードトラッカーの更新
     auto keyboard = Keyboard::Get().GetState();

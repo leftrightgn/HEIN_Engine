@@ -1,5 +1,9 @@
 ﻿#include "pch.h"
 #include "Water.h"
+#include "Components/LightComponent.h"
+#include "Components/TransformComponent.h"
+#include "Entities/Actor.h"
+#include "Entities/ActorManager.h"
 #include <d3dcompiler.h>
 #include <vector>
 
@@ -174,8 +178,26 @@ void Water::Draw(GameContext& gameContext, const DirectX::SimpleMath::Matrix& vi
     context->UpdateSubresource(m_constantBuffer.Get(), 0, nullptr, &data, 0, 0);
 
     // Update Light Buffer
+    DirectX::SimpleMath::Vector3 activeLightDir(0.5f, -1.0f, 0.5f);
+    if (gameContext.actorManager != nullptr)
+    {
+        for (const auto& pair : gameContext.actorManager->GetAllActors())
+        {
+            if (auto* lc = pair.second->GetComponent<HEIN::LightComponent>())
+            {
+                if (auto* trans = pair.second->GetComponent<HEIN::TransformComponent>())
+                {
+                    activeLightDir = trans->GetWorldMatrix().Forward();
+                    if (activeLightDir.LengthSquared() < 0.0001f) activeLightDir = DirectX::SimpleMath::Vector3(0.5f, -1.0f, 0.5f);
+                }
+                break;
+            }
+        }
+    }
+    activeLightDir.Normalize();
+
     LightBuffer lightData;
-    lightData.lightDir = DirectX::SimpleMath::Vector3(0.5f, -1.0f, 0.5f); // Example light direction
+    lightData.lightDir = activeLightDir;
     lightData.time = m_totalTime;
     lightData.camPos = cameraPos;
     lightData.padding2 = 0.0f;

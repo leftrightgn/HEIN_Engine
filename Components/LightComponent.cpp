@@ -19,6 +19,8 @@ namespace HEIN
         nlohmann::json data = IComponent::Serialize();
         data["LightType"] = static_cast<int>(m_lightType);
         data["Color"] = { m_color.x, m_color.y, m_color.z, m_color.w };
+        data["GroundAmbient"] = { m_groundAmbientColor.x, m_groundAmbientColor.y, m_groundAmbientColor.z, m_groundAmbientColor.w };
+        data["SkyAmbient"] = { m_skyAmbientColor.x, m_skyAmbientColor.y, m_skyAmbientColor.z, m_skyAmbientColor.w };
         data["Intensity"] = m_intensity;
         data["Range"] = m_range;
         data["SpotAngle"] = m_spotAngle;
@@ -34,6 +36,16 @@ namespace HEIN
         if (data.contains("Color") && data["Color"].is_array() && data["Color"].size() == 4)
         {
             m_color = DirectX::SimpleMath::Vector4(data["Color"][0], data["Color"][1], data["Color"][2], data["Color"][3]);
+        }
+
+        if (data.contains("GroundAmbient") && data["GroundAmbient"].is_array() && data["GroundAmbient"].size() == 4)
+        {
+            m_groundAmbientColor = DirectX::SimpleMath::Vector4(data["GroundAmbient"][0], data["GroundAmbient"][1], data["GroundAmbient"][2], data["GroundAmbient"][3]);
+        }
+
+        if (data.contains("SkyAmbient") && data["SkyAmbient"].is_array() && data["SkyAmbient"].size() == 4)
+        {
+            m_skyAmbientColor = DirectX::SimpleMath::Vector4(data["SkyAmbient"][0], data["SkyAmbient"][1], data["SkyAmbient"][2], data["SkyAmbient"][3]);
         }
 
         if (data.contains("Intensity")) m_intensity = data["Intensity"];
@@ -55,6 +67,11 @@ namespace HEIN
             }
 
             ImGui::ColorEdit4("Color", &m_color.x);
+            if (m_lightType == LightType::Directional)
+            {
+                ImGui::ColorEdit3("Ground Ambient", &m_groundAmbientColor.x);
+                ImGui::ColorEdit3("Sky Ambient", &m_skyAmbientColor.x);
+            }
             ImGui::DragFloat("Intensity", &m_intensity, 0.1f, 0.0f, 100.0f);
 
             // Only show Range for Point and Spot lights

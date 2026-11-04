@@ -251,7 +251,14 @@ float SampleShadowVisibilityAtWorldPos(float3 worldPos)
     float result = 1.0f;
     if (shadowUV.x >= 0.0f && shadowUV.x <= 1.0f && shadowUV.y >= 0.0f && shadowUV.y <= 1.0f && projCoords.z >= 0.0f && projCoords.z <= 1.0f)
     {
-        result = ShadowMapTex.SampleCmpLevelZero(ShadowCmpSampler, shadowUV, projCoords.z - 0.0015f).r;
+        float sampled = ShadowMapTex.SampleCmpLevelZero(ShadowCmpSampler, shadowUV, projCoords.z - 0.0015f).r;
+        float edgeDistX = min(shadowUV.x, 1.0f - shadowUV.x);
+        float edgeDistY = min(shadowUV.y, 1.0f - shadowUV.y);
+        float edgeDistZ = min(projCoords.z, 1.0f - projCoords.z);
+        float minEdge = min(min(edgeDistX, edgeDistY), edgeDistZ);
+        float fadeMarginUV = 0.10f;
+        float edgeFactor = saturate(minEdge / fadeMarginUV);
+        result = lerp(1.0f, sampled, edgeFactor);
     }
 
     return result;

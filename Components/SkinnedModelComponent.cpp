@@ -808,6 +808,8 @@ namespace HEIN
 					cbLight->LightIntensity = activeLight->GetIntensity();
 					cbLight->LightRange = activeLight->GetRange();
 					cbLight->LightSpotAngle = DirectX::XMConvertToRadians(activeLight->GetSpotAngle());
+					cbLight->GroundAmbientColor = activeLight->GetGroundAmbientColor();
+					cbLight->SkyAmbientColor = activeLight->GetSkyAmbientColor();
 				}
 				else
 				{
@@ -819,6 +821,8 @@ namespace HEIN
 					cbLight->LightIntensity = 1.0f;
 					cbLight->LightRange = 100.0f;
 					cbLight->LightSpotAngle = 0.785f;
+					cbLight->GroundAmbientColor = DirectX::SimpleMath::Vector4(0.24f, 0.22f, 0.26f, 1.0f);
+					cbLight->SkyAmbientColor = DirectX::SimpleMath::Vector4(0.46f, 0.50f, 0.58f, 1.0f);
 				}
 
 				// Fill fog data from global FogComponent

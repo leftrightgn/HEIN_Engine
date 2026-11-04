@@ -2,6 +2,7 @@
 #include "FoliageComponent.h"
 #include "DDSTextureLoader.h"
 #include "FogComponent.h"
+#include "LightComponent.h"
 #include "StaticModelComponent.h"
 #include "WICTextureLoader.h"
 #include "Camera/CameraController.h"
@@ -890,11 +891,32 @@ namespace HEIN
 			cb->leafColor = m_leafColor;
 			cb->barkColor = m_barkColor;
 
-			DirectX::SimpleMath::Vector3 lightDir(-0.5f, -1.0f, 0.5f);
+			DirectX::SimpleMath::Vector3 lightDir(0.5f, -1.0f, 0.5f);
+			DirectX::SimpleMath::Vector4 lightColor(1.0f, 0.98f, 0.92f, 1.0f);
+			DirectX::SimpleMath::Vector4 ambientColor(0.35f, 0.38f, 0.40f, 1.0f);
+
+			if (gameContext.actorManager != nullptr)
+			{
+				for (const auto& pair : gameContext.actorManager->GetAllActors())
+				{
+					if (auto* lc = pair.second->GetComponent<HEIN::LightComponent>())
+					{
+						if (auto* trans = pair.second->GetComponent<HEIN::TransformComponent>())
+						{
+							lightDir = trans->GetWorldMatrix().Forward();
+							if (lightDir.LengthSquared() < 0.0001f) lightDir = DirectX::SimpleMath::Vector3(0.5f, -1.0f, 0.5f);
+						}
+						DirectX::SimpleMath::Vector4 c = lc->GetColor();
+						lightColor = c * lc->GetIntensity();
+						ambientColor = (lc->GetSkyAmbientColor() * 0.7f + lc->GetGroundAmbientColor() * 0.3f);
+						break;
+					}
+				}
+			}
 			lightDir.Normalize();
 			cb->lightDirection = DirectX::SimpleMath::Vector4(lightDir.x, lightDir.y, lightDir.z, 0.0f);
-			cb->lightColor = DirectX::SimpleMath::Vector4(1.0f, 0.98f, 0.92f, 1.0f);
-			cb->ambientColor = DirectX::SimpleMath::Vector4(0.35f, 0.38f, 0.40f, 1.0f);
+			cb->lightColor = lightColor;
+			cb->ambientColor = ambientColor;
 
 			float hasTex = (m_useTexture && (m_foliageSRV != nullptr || m_defaultAtlasSRV != nullptr)) ? 1.0f : 0.0f;
 			float hasColorMap = (m_useColorMap && m_colorMapSRV != nullptr) ? 1.0f : 0.0f;

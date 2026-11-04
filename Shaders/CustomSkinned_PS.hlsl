@@ -42,7 +42,14 @@ float CalculateShadow(float4 lightSpacePos, float3 normal, float3 lightDir)
                 shadowSum += ShadowMap.SampleCmpLevelZero(ShadowSampler, uv, currentDepth - bias).r;
             }
         }
-        shadow = shadowSum / 9.0f;
+        float sampledShadow = shadowSum / 9.0f;
+        float edgeDistX = min(projCoords.x, 1.0f - projCoords.x);
+        float edgeDistY = min(projCoords.y, 1.0f - projCoords.y);
+        float edgeDistZ = min(projCoords.z, 1.0f - projCoords.z);
+        float minEdge = min(min(edgeDistX, edgeDistY), edgeDistZ);
+        float fadeMarginUV = 0.10f;
+        float edgeFactor = saturate(minEdge / fadeMarginUV);
+        shadow = lerp(1.0f, sampledShadow, edgeFactor);
     }
     return shadow;
 }
@@ -143,7 +150,7 @@ float4 main(VSOutput input) : SV_TARGET
     float rim = pow(1.0f - saturate(dot(norm, viewDir)), 4.0f) * 0.12f;
 
     float hemiFactor = norm.y * 0.5f + 0.5f;
-    float3 ambient = baseColor.rgb * lerp(float3(0.24f, 0.22f, 0.26f), float3(0.46f, 0.50f, 0.58f), hemiFactor);
+    float3 ambient = baseColor.rgb * lerp(GroundAmbientColor.rgb, SkyAmbientColor.rgb, hemiFactor);
 
     float3 finalColor = baseColor.rgb * LightColor.rgb * diff * LightIntensity * attenuation * shadowFactor;
     finalColor += LightColor.rgb * spec * LightIntensity + baseColor.rgb * rim + ambient;

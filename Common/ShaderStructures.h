@@ -57,5 +57,11 @@ namespace HEIN
 
         // 16 bytes: Hit flash tint (r, g, b, strength 0..1). strength = 0 means no flash.
         DirectX::SimpleMath::Vector4 HitFlashColor;
+
+        // 16 bytes: Hemispheric Ground Ambient Color (r, g, b, 1.0)
+        DirectX::SimpleMath::Vector4 GroundAmbientColor;
+
+        // 16 bytes: Hemispheric Sky Ambient Color (r, g, b, 1.0)
+        DirectX::SimpleMath::Vector4 SkyAmbientColor;
     };
 }

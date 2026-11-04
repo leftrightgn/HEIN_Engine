@@ -25,6 +25,8 @@ cbuffer lightBuffer : register(b1)
     float padding1;
     float padding2;
     float4 fogColor;
+    float4 groundAmbient;
+    float4 skyAmbient;
 }
 
 //  Struct (Data format for moving vertices through pipeline)

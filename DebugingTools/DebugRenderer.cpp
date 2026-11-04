@@ -49,15 +49,15 @@ namespace HEIN
 		DirectX::FXMVECTOR color
 	)
 	{
-
 		DirectX::VertexPositionColor vertex[2] =
 		{
-			{DirectX::SimpleMath::Vector3(startPos.x, startPos.y , startPos.z), color},
-			{DirectX::SimpleMath::Vector3(startPos.x + endPos.x, startPos.y + endPos.y, startPos.z + endPos.z), color}
+			{ startPos, color },
+			{ endPos, color }
 		};
 
 		m_primitiveBatch->DrawLine(vertex[0], vertex[1]);
 	}
+
 	void DebugRenderer::DrawVector(
 		const DirectX::SimpleMath::Vector3& position, 
 		const DirectX::SimpleMath::Vector3& vector,
@@ -68,9 +68,7 @@ namespace HEIN
 		const float sinTheta = sinf(DirectX::XMConvertToRadians(20.0f));
 
 		DirectX::SimpleMath::Vector3 arrow = -vector;
-
 		arrow.Normalize();
-
 		arrow *= 3.0f;
 
 		DirectX::SimpleMath::Vector3 arrowR =
@@ -87,10 +85,9 @@ namespace HEIN
 			   -arrow.x * sinTheta + arrow.z * cosTheta
 			);
 
-		DrawLine(position, vector, color);
-		DrawLine(position + vector, arrowR, color);
-		DrawLine(position + vector, arrowL, color);
-	     
+		DrawLine(position, position + vector, color);
+		DrawLine(position + vector, position + vector + arrowR, color);
+		DrawLine(position + vector, position + vector + arrowL, color);
 	}
 	void DebugRenderer::DrawSphere(const DirectX::BoundingSphere& sphere, DirectX::FXMVECTOR color)
 	{

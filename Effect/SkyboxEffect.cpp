@@ -62,6 +62,7 @@ void SkyboxEffect::Apply(_In_ ID3D11DeviceContext* deviceContext)
     {
         SkyboxEffectConstants constants;
         constants.worldViewProj = XMMatrixTranspose(m_worldViewProj);
+        constants.skyTint = m_skyTint;
         m_constantBuffer.SetData(deviceContext, constants);
 
         m_dirtyFlags &= ~DirtyConstantBuffer;
@@ -69,6 +70,7 @@ void SkyboxEffect::Apply(_In_ ID3D11DeviceContext* deviceContext)
 
     auto cb = m_constantBuffer.GetBuffer();
     deviceContext->VSSetConstantBuffers(0, 1, &cb);
+    deviceContext->PSSetConstantBuffers(0, 1, &cb);
     deviceContext->PSSetShaderResources(0, 1, m_texture.GetAddressOf());
 
     deviceContext->VSSetShader(m_vs.Get(), nullptr, 0);
@@ -114,4 +116,10 @@ void SkyboxEffect::SetMatrices(FXMMATRIX /*world*/, CXMMATRIX view, CXMMATRIX pr
 void SkyboxEffect::SetTexture(_In_opt_ ID3D11ShaderResourceView* value)
 {
     m_texture = value;
+}
+
+void SkyboxEffect::SetSkyTint(const DirectX::SimpleMath::Vector4& tint)
+{
+    m_skyTint = tint;
+    m_dirtyFlags |= DirtyConstantBuffer;
 }

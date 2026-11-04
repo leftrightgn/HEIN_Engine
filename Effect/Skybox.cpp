@@ -1,6 +1,9 @@
 #include "pch.h"
 #include "Skybox.h"
+#include "Components/LightComponent.h"
 #include "Components/StaticModelComponent.h"
+#include "Entities/Actor.h"
+#include "Entities/ActorManager.h"
 #include <Windows.h>
 
 
@@ -55,6 +58,28 @@ void HEIN::Skybox::Draw(GameContext& gameContext, const DirectX::SimpleMath::Mat
 
     m_effect->SetView(view);
     m_effect->SetProjection(proj);
+
+    DirectX::SimpleMath::Vector4 tint(1.0f, 1.0f, 1.0f, 1.0f);
+    if (m_useCustomTint)
+    {
+        tint = m_customTint;
+    }
+    else if (gameContext.actorManager != nullptr)
+    {
+        for (const auto& pair : gameContext.actorManager->GetAllActors())
+        {
+            if (auto* lc = pair.second->GetComponent<HEIN::LightComponent>())
+            {
+                if (lc->GetLightType() == HEIN::LightType::Directional)
+                {
+                    DirectX::SimpleMath::Vector4 skyAmbient = lc->GetSkyAmbientColor();
+                    tint = DirectX::SimpleMath::Vector4(skyAmbient.x * 2.0f, skyAmbient.y * 2.0f, skyAmbient.z * 2.0f, 1.0f);
+                    break;
+                }
+            }
+        }
+    }
+    m_effect->SetSkyTint(tint);
 
     // Turn OFF depth writing so the skybox stays in the background
     context->OMSetDepthStencilState(gameContext.commonStates.DepthRead(), 0);

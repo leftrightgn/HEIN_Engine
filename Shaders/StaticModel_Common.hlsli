@@ -41,6 +41,9 @@ cbuffer cbLighting : register(b1)
     float GhostRimPower;        // Fresnel power (e.g. 3.0)
     float GhostRimIntensity;    // Glow intensity (e.g. 2.0)
     float GhostTime;            // Elapsed time for subtle aura breathing
+    float4 HitFlashColor;       // (r, g, b, strength 0..1) - damage flash tint
+    float4 GroundAmbientColor;  // Hemispheric Ground Ambient (r, g, b, 1.0)
+    float4 SkyAmbientColor;     // Hemispheric Sky Ambient (r, g, b, 1.0)
 };
 
 // ==============================================================================

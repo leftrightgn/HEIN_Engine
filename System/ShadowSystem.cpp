@@ -75,4 +75,84 @@ namespace HEIN
     void ShadowSystem::UnbindShadowMap(ID3D11DeviceContext* context) {
         context->OMSetRenderTargets(0, nullptr, nullptr);
     }
+
+    DirectX::SimpleMath::Matrix ShadowSystem::CalculateCameraFittedLightViewProj(
+        const DirectX::SimpleMath::Vector3& lightDir,
+        const DirectX::SimpleMath::Matrix& cameraView,
+        float cameraFov,
+        float aspectRatio,
+        float maxShadowDistance
+    )
+    {
+        using namespace DirectX::SimpleMath;
+
+        float shadowDist = (maxShadowDistance > 10.0f) ? maxShadowDistance : 750.0f;
+        float fov = (cameraFov > 0.01f) ? cameraFov : (DirectX::XM_PI / 4.0f);
+        float aspect = (aspectRatio > 0.01f) ? aspectRatio : (16.0f / 9.0f);
+
+        // Build temporary clamped camera projection
+        Matrix camProjClamped = Matrix::CreatePerspectiveFieldOfView(fov, aspect, 0.1f, shadowDist);
+
+        // Invert view-projection to unproject 8 NDC frustum corners
+        Matrix invCamViewProj = (cameraView * camProjClamped).Invert();
+
+        const Vector3 frustumCornersNDC[8] = {
+            Vector3(-1.0f,  1.0f, 0.0f), Vector3( 1.0f,  1.0f, 0.0f),
+            Vector3( 1.0f, -1.0f, 0.0f), Vector3(-1.0f, -1.0f, 0.0f),
+            Vector3(-1.0f,  1.0f, 1.0f), Vector3( 1.0f,  1.0f, 1.0f),
+            Vector3( 1.0f, -1.0f, 1.0f), Vector3(-1.0f, -1.0f, 1.0f),
+        };
+
+        Vector3 frustumCenter = Vector3::Zero;
+        Vector3 cornersWorld[8];
+        for (int i = 0; i < 8; ++i)
+        {
+            cornersWorld[i] = Vector3::Transform(frustumCornersNDC[i], invCamViewProj);
+            frustumCenter += cornersWorld[i];
+        }
+        frustumCenter *= (1.0f / 8.0f);
+
+        // Compute rotational-invariant bounding sphere radius
+        float sphereRadius = 0.0f;
+        for (int i = 0; i < 8; ++i)
+        {
+            float dist = Vector3::Distance(cornersWorld[i], frustumCenter);
+            sphereRadius = (std::max)(sphereRadius, dist);
+        }
+        // Stabilize sphere radius to discrete multiples of 16 units to avoid continuous breathing
+        sphereRadius = std::ceil(sphereRadius / 16.0f) * 16.0f;
+
+        Vector3 normLightDir = lightDir;
+        normLightDir.Normalize();
+
+        Vector3 up = Vector3::Up;
+        if (std::abs(normLightDir.Dot(up)) > 0.999f)
+        {
+            up = Vector3::Right;
+        }
+
+        // Texel snapping in light view space
+        Matrix lightViewOrigin = Matrix::CreateLookAt(Vector3::Zero, normLightDir * 1000.0f, up);
+        float shadowRes = (m_width > 0) ? static_cast<float>(m_width) : 2048.0f;
+        float boxSize = 2.0f * sphereRadius;
+        float worldUnitsPerTexel = boxSize / shadowRes;
+
+        Vector3 centerInLight = Vector3::Transform(frustumCenter, lightViewOrigin);
+        centerInLight.x = std::floor(centerInLight.x / worldUnitsPerTexel) * worldUnitsPerTexel;
+        centerInLight.y = std::floor(centerInLight.y / worldUnitsPerTexel) * worldUnitsPerTexel;
+
+        Matrix invLightView = lightViewOrigin.Invert();
+        Vector3 snappedCenter = Vector3::Transform(centerInLight, invLightView);
+
+        // Extrude backward to capture potential shadow casters outside view frustum
+        float casterMargin = 1000.0f;
+        Vector3 eyePos = snappedCenter - normLightDir * (sphereRadius + casterMargin);
+        Vector3 targetPos = snappedCenter;
+
+        Matrix viewMat = Matrix::CreateLookAt(eyePos, targetPos, up);
+        float totalDepth = 2.0f * (sphereRadius + casterMargin);
+        Matrix projMat = Matrix::CreateOrthographic(boxSize, boxSize, 0.1f, totalDepth);
+
+        return viewMat * projMat;
+    }
 }

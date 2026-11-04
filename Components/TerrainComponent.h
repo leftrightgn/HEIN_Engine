@@ -31,6 +31,8 @@ namespace HEIN
 			float padding1;
 			float padding2;
 			DirectX::SimpleMath::Vector4 fogColor;
+			DirectX::SimpleMath::Vector4 groundAmbient;
+			DirectX::SimpleMath::Vector4 skyAmbient;
 		};
 
 	public:

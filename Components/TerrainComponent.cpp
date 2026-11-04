@@ -417,18 +417,24 @@ void HEIN::TerrainComponent::Draw(
 
 		DirectX::SimpleMath::Vector3 safeLightDir = m_lightDirection;
 		DirectX::SimpleMath::Vector4 safeDiffuseColor = DirectX::SimpleMath::Vector4(m_diffuseColor.x, m_diffuseColor.y, m_diffuseColor.z, 1.0f);
+		DirectX::SimpleMath::Vector4 groundAmbient(0.24f, 0.22f, 0.26f, 1.0f);
+		DirectX::SimpleMath::Vector4 skyAmbient(0.46f, 0.50f, 0.58f, 1.0f);
 
 		if (activeLight)
 		{
 			safeLightDir = activeLight->GetOwner()->GetComponent<HEIN::TransformComponent>()->GetForward();
 			DirectX::SimpleMath::Vector4 c = activeLight->GetColor();
 			safeDiffuseColor = DirectX::SimpleMath::Vector4(c.x, c.y, c.z, 1.0f) * activeLight->GetIntensity();
+			groundAmbient = activeLight->GetGroundAmbientColor();
+			skyAmbient = activeLight->GetSkyAmbientColor();
 		}
 		
 		safeLightDir.Normalize();
 
 		dataPtr->diffuseColor = safeDiffuseColor;
 		dataPtr->lightDirection = safeLightDir;
+		dataPtr->groundAmbient = groundAmbient;
+		dataPtr->skyAmbient = skyAmbient;
 		dataPtr->hasTexture = m_texture ? 1.0f : 0.0f;
 		dataPtr->textureTiling = m_texutreTiling;
 		dataPtr->hasNormalMap = m_normalTexture ? 1.0f : 0.0f;
