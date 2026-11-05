@@ -1,6 +1,10 @@
 #pragma once
+#include <memory>
+#include <wrl/client.h>
 #include "SimpleMath.h"
 #include "Components/IComponent.h"
+#include "GeometricPrimitive.h"
+#include "Effects.h"
 
 namespace HEIN
 {
@@ -27,6 +31,15 @@ namespace HEIN
 
         bool m_castShadows = true;
 
+        // Self-luminous visible bloom light sphere for dark rooms / torches / lanterns
+        bool m_showBloomSphere = false;
+        float m_sphereRadius = 0.5f;
+        float m_sphereEmissive = 3.5f;
+
+        std::unique_ptr<DirectX::GeometricPrimitive> m_bloomSphereMesh;
+        std::unique_ptr<DirectX::BasicEffect> m_bloomSphereEffect;
+        Microsoft::WRL::ComPtr<ID3D11InputLayout> m_bloomSphereInputLayout;
+
     public:
         LightComponent(Actor* owner);
         ~LightComponent() override = default;
@@ -46,6 +59,22 @@ namespace HEIN
         float GetRange() const { return m_range; }
         float GetSpotAngle() const { return m_spotAngle; }
         bool CastsShadows() const { return m_castShadows; }
+
+        // Setters for dynamic runtime configuration
+        void SetLightType(LightType type) { m_lightType = type; }
+        void SetColor(const DirectX::SimpleMath::Vector4& c) { m_color = c; }
+        void SetIntensity(float intensity) { m_intensity = intensity; }
+        void SetRange(float range) { m_range = range; }
+        void SetSpotAngle(float angle) { m_spotAngle = angle; }
+        void SetCastShadows(bool cast) { m_castShadows = cast; }
+
+        // Bloom Light Sphere Controls
+        bool GetShowBloomSphere() const { return m_showBloomSphere; }
+        void SetShowBloomSphere(bool show) { m_showBloomSphere = show; }
+        float GetSphereRadius() const { return m_sphereRadius; }
+        void SetSphereRadius(float r) { m_sphereRadius = r; }
+        float GetSphereEmissive() const { return m_sphereEmissive; }
+        void SetSphereEmissive(float e) { m_sphereEmissive = e; }
 
         // Core Engine Integrations
         std::string GetComponentName() const override { return "LightComponent"; }

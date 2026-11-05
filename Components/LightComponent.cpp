@@ -25,6 +25,9 @@ namespace HEIN
         data["Range"] = m_range;
         data["SpotAngle"] = m_spotAngle;
         data["CastShadows"] = m_castShadows;
+        data["ShowBloomSphere"] = m_showBloomSphere;
+        data["SphereRadius"] = m_sphereRadius;
+        data["SphereEmissive"] = m_sphereEmissive;
         return data;
     }
 
@@ -52,6 +55,9 @@ namespace HEIN
         if (data.contains("Range")) m_range = data["Range"];
         if (data.contains("SpotAngle")) m_spotAngle = data["SpotAngle"];
         if (data.contains("CastShadows")) m_castShadows = data["CastShadows"];
+        if (data.contains("ShowBloomSphere")) m_showBloomSphere = data["ShowBloomSphere"];
+        if (data.contains("SphereRadius")) m_sphereRadius = data["SphereRadius"];
+        if (data.contains("SphereEmissive")) m_sphereEmissive = data["SphereEmissive"];
     }
 #if HEIN_WITH_EDITOR
 
@@ -87,6 +93,15 @@ namespace HEIN
             }
 
             ImGui::Checkbox("Cast Shadows", &m_castShadows);
+
+            ImGui::Separator();
+            ImGui::Text("Bloom Light Sphere");
+            ImGui::Checkbox("Show Bloom Sphere", &m_showBloomSphere);
+            if (m_showBloomSphere)
+            {
+                ImGui::DragFloat("Sphere Radius", &m_sphereRadius, 0.05f, 0.01f, 50.0f, "%.2f m");
+                ImGui::DragFloat("Sphere Glow (Emissive)", &m_sphereEmissive, 0.1f, 0.1f, 50.0f, "%.2f");
+            }
         }
     }
 #else
@@ -95,13 +110,52 @@ void LightComponent::OnInspectorGUI(GameContext& /*gameContext*/) {}
 
     void LightComponent::Draw(GameContext& gameContext, const DirectX::SimpleMath::Matrix& /*world*/, const DirectX::SimpleMath::Matrix& view, const DirectX::SimpleMath::Matrix& proj)
     {
+        if (!m_owner) return;
+        auto* trans = m_owner->GetComponent<TransformComponent>();
+        if (!trans) return;
+
+        DirectX::SimpleMath::Vector3 pos = trans->GetWorldMatrix().Translation();
+
+        // 1. Render Physical Self-Luminous HDR Light Sphere into scene HDR target (visible in both game and editor)
+        if (m_showBloomSphere)
+        {
+            ID3D11Device* device = gameContext.deviceResources.GetD3DDevice();
+            ID3D11DeviceContext* context = gameContext.deviceResources.GetD3DDeviceContext();
+
+            if (!m_bloomSphereMesh && context && device)
+            {
+                m_bloomSphereMesh = DirectX::GeometricPrimitive::CreateSphere(context, 1.0f, 16);
+                m_bloomSphereEffect = std::make_unique<DirectX::BasicEffect>(device);
+                m_bloomSphereEffect->SetLightingEnabled(false);
+                m_bloomSphereEffect->SetTextureEnabled(false);
+                m_bloomSphereEffect->SetVertexColorEnabled(false);
+                m_bloomSphereMesh->CreateInputLayout(m_bloomSphereEffect.get(), m_bloomSphereInputLayout.ReleaseAndGetAddressOf());
+            }
+
+            if (m_bloomSphereMesh && m_bloomSphereEffect)
+            {
+                float diameter = m_sphereRadius * 2.0f;
+                DirectX::SimpleMath::Matrix sphereWorld = DirectX::SimpleMath::Matrix::CreateScale(diameter) * DirectX::SimpleMath::Matrix::CreateTranslation(pos);
+
+                m_bloomSphereEffect->SetWorld(sphereWorld);
+                m_bloomSphereEffect->SetView(view);
+                m_bloomSphereEffect->SetProjection(proj);
+
+                DirectX::SimpleMath::Vector4 hdrColor = m_color * m_intensity * m_sphereEmissive;
+                hdrColor.w = 1.0f;
+                m_bloomSphereEffect->SetDiffuseColor(hdrColor);
+
+                m_bloomSphereMesh->Draw(m_bloomSphereEffect.get(), m_bloomSphereInputLayout.Get());
+            }
+        }
+
+        // 2. Editor-Only Debug Wireframe Rendering
         if (!gameContext.isEditorMode) return;
 
         if (gameContext.debugRenderer)
         {
             gameContext.debugRenderer->Begin(view, proj);
 
-            DirectX::SimpleMath::Vector3 pos = m_owner->GetComponent<TransformComponent>()->GetPosition();
             DirectX::SimpleMath::Vector4 debugColor = m_color * m_intensity;
             DirectX::XMVECTOR vColor = DirectX::XMVectorSet(debugColor.x, debugColor.y, debugColor.z, 1.0f);
 
@@ -112,21 +166,21 @@ void LightComponent::OnInspectorGUI(GameContext& /*gameContext*/) {}
             }
             else if (m_lightType == LightType::Spot)
             {
-                DirectX::SimpleMath::Vector3 dir = m_owner->GetComponent<TransformComponent>()->GetForward();
+                DirectX::SimpleMath::Vector3 dir = trans->GetForward();
                 // Just draw a line to indicate direction and range
                 gameContext.debugRenderer->DrawLine(pos, pos + dir * m_range, vColor);
 
                 // Draw a simple ring at the end to indicate the cone
                 float radius = m_range * tanf(DirectX::XMConvertToRadians(m_spotAngle / 2.0f));
-                DirectX::SimpleMath::Vector3 right = m_owner->GetComponent<TransformComponent>()->GetRight();
-                DirectX::SimpleMath::Vector3 up = m_owner->GetComponent<TransformComponent>()->GetUp();
+                DirectX::SimpleMath::Vector3 right = trans->GetRight();
+                DirectX::SimpleMath::Vector3 up = trans->GetUp();
                 gameContext.debugRenderer->DrawRing(pos + dir * m_range, right * radius, up * radius, vColor);
             }
             else if (m_lightType == LightType::Directional)
             {
-                DirectX::SimpleMath::Vector3 dir = m_owner->GetComponent<TransformComponent>()->GetForward();
-                DirectX::SimpleMath::Vector3 right = m_owner->GetComponent<TransformComponent>()->GetRight();
-                DirectX::SimpleMath::Vector3 up = m_owner->GetComponent<TransformComponent>()->GetUp();
+                DirectX::SimpleMath::Vector3 dir = trans->GetForward();
+                DirectX::SimpleMath::Vector3 right = trans->GetRight();
+                DirectX::SimpleMath::Vector3 up = trans->GetUp();
                 
                 // Draw a circle at the source to represent the directional light
                 float radius = 2.0f;

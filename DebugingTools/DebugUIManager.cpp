@@ -25,6 +25,7 @@
 #include <Components/TransformComponent.h>
 #include <Components/ParticleComponent.h>
 #include <Components/PostProcessVolumeComponent.h>
+#include <Components/LightComponent.h>
 #include <System/PostProcessSystem.h>
 #include <Camera/CameraController.h>
 
@@ -779,6 +780,27 @@ namespace HEIN
 			newActor->AddComponent<HEIN::TransformComponent>();
 			auto* vol = newActor->AddComponent<HEIN::PostProcessVolumeComponent>();
 			vol->SetIsGlobal(true);
+			newActor->Start();
+			SelectActor(newActor);
+			m_rightPanelMode = RightPanelMode::Inspector;
+		}
+		ImGui::PopStyleColor(2);
+
+		SameLineWrap(100.0f);
+		ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.72f, 0.45f, 0.15f, 0.9f));
+		ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.88f, 0.58f, 0.22f, 1.0f));
+		if (ImGui::Button("+ Light Orb"))
+		{
+			HEIN::Actor* newActor = manager.CreateActor(L"LightOrb");
+			newActor->AddComponent<HEIN::TransformComponent>();
+			auto* light = newActor->AddComponent<HEIN::LightComponent>();
+			light->SetLightType(HEIN::LightType::Point);
+			light->SetShowBloomSphere(true);
+			light->SetSphereRadius(0.5f);
+			light->SetSphereEmissive(3.5f);
+			light->SetRange(30.0f);
+			light->SetIntensity(2.0f);
+			light->SetColor(DirectX::SimpleMath::Vector4(1.0f, 0.85f, 0.65f, 1.0f)); // Warm lantern glow
 			newActor->Start();
 			SelectActor(newActor);
 			m_rightPanelMode = RightPanelMode::Inspector;
