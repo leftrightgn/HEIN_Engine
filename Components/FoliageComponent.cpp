@@ -899,8 +899,12 @@ namespace HEIN
 			{
 				for (const auto& pair : gameContext.actorManager->GetAllActors())
 				{
+					if (!pair.second || !pair.second->IsActive()) continue;
+
 					if (auto* lc = pair.second->GetComponent<HEIN::LightComponent>())
 					{
+						if (lc->GetLightType() != HEIN::LightType::Directional) continue;
+
 						if (auto* trans = pair.second->GetComponent<HEIN::TransformComponent>())
 						{
 							lightDir = trans->GetWorldMatrix().Forward();

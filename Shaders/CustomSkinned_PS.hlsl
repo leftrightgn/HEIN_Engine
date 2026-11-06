@@ -155,6 +155,30 @@ float4 main(VSOutput input) : SV_TARGET
     float3 finalColor = baseColor.rgb * LightColor.rgb * diff * LightIntensity * attenuation * shadowFactor;
     finalColor += LightColor.rgb * spec * LightIntensity + baseColor.rgb * rim + ambient;
 
+    // Accumulate active Forward Point Lights (e.g. glowing LightOrb, lanterns, torches)
+    [loop]
+    for (int ptIdx = 0; ptIdx < PointLightCount; ++ptIdx)
+    {
+        float3 toPtLight = PointLights[ptIdx].Position - input.WorldPos;
+        float ptDist = length(toPtLight);
+        float ptRange = PointLights[ptIdx].Range;
+        if (ptDist < ptRange && ptRange > 0.001f)
+        {
+            float3 ptL = toPtLight / max(ptDist, 0.0001f);
+            float ptAtten = saturate(1.0f - (ptDist / ptRange));
+            ptAtten *= ptAtten;
+
+            float ptDiff = max(dot(norm, ptL), 0.0f);
+            float3 ptHalf = normalize(ptL + viewDir);
+            float ptSpec = pow(max(dot(norm, ptHalf), 0.0f), 28.0f) * 0.28f;
+
+            float3 ptColor = PointLights[ptIdx].ColorAndIntensity.rgb;
+            float ptIntensity = PointLights[ptIdx].ColorAndIntensity.a;
+
+            finalColor += (baseColor.rgb * ptDiff + ptSpec) * ptColor * ptIntensity * ptAtten;
+        }
+    }
+
     float dist = length(input.WorldPos - CameraPos);
     float fogFactor = saturate((dist - FogStart) / (FogEnd - FogStart));
     finalColor = lerp(finalColor, FogColor.rgb, fogFactor);

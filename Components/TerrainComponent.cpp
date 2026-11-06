@@ -409,20 +409,45 @@ void HEIN::TerrainComponent::Draw(
 		LightBufferType* dataPtr = (LightBufferType*)mappedResource.pData;
 
 		HEIN::LightComponent* activeLight = nullptr;
+		int ptCount = 0;
+		memset(dataPtr->pointLights, 0, sizeof(dataPtr->pointLights));
+
 		for (auto& pair : gameContext.actorManager->GetAllActors())
 		{
-			activeLight = pair.second->GetComponent<HEIN::LightComponent>();
-			if (activeLight) break;
-		}
+			if (!pair.second || !pair.second->IsActive()) continue;
 
-		DirectX::SimpleMath::Vector3 safeLightDir = m_lightDirection;
-		DirectX::SimpleMath::Vector4 safeDiffuseColor = DirectX::SimpleMath::Vector4(m_diffuseColor.x, m_diffuseColor.y, m_diffuseColor.z, 1.0f);
-		DirectX::SimpleMath::Vector4 groundAmbient(0.24f, 0.22f, 0.26f, 1.0f);
-		DirectX::SimpleMath::Vector4 skyAmbient(0.46f, 0.50f, 0.58f, 1.0f);
+			if (auto* lc = pair.second->GetComponent<HEIN::LightComponent>())
+			{
+				if (lc->GetLightType() == HEIN::LightType::Directional && !activeLight)
+				{
+					activeLight = lc;
+				}
+				else if (lc->GetLightType() == HEIN::LightType::Point && ptCount < 8)
+				{
+					auto* trans = pair.second->GetComponent<HEIN::TransformComponent>();
+					if (trans)
+					{
+						dataPtr->pointLights[ptCount].Position = trans->GetWorldMatrix().Translation();
+						dataPtr->pointLights[ptCount].Range = lc->GetRange();
+						dataPtr->pointLights[ptCount].ColorAndIntensity = DirectX::SimpleMath::Vector4(
+							lc->GetColor().x, lc->GetColor().y, lc->GetColor().z, lc->GetIntensity()
+						);
+						ptCount++;
+					}
+				}
+			}
+		}
+		dataPtr->pointLightCount = ptCount;
+
+		DirectX::SimpleMath::Vector3 safeLightDir(0.0f, -1.0f, 0.0f);
+		DirectX::SimpleMath::Vector4 safeDiffuseColor(0.0f, 0.0f, 0.0f, 1.0f);
+		DirectX::SimpleMath::Vector4 groundAmbient(0.0f, 0.0f, 0.0f, 1.0f);
+		DirectX::SimpleMath::Vector4 skyAmbient(0.0f, 0.0f, 0.0f, 1.0f);
 
 		if (activeLight)
 		{
-			safeLightDir = activeLight->GetOwner()->GetComponent<HEIN::TransformComponent>()->GetForward();
+			auto* trans = activeLight->GetOwner()->GetComponent<HEIN::TransformComponent>();
+			safeLightDir = trans ? trans->GetForward() : DirectX::SimpleMath::Vector3(0.0f, -1.0f, 0.0f);
 			DirectX::SimpleMath::Vector4 c = activeLight->GetColor();
 			safeDiffuseColor = DirectX::SimpleMath::Vector4(c.x, c.y, c.z, 1.0f) * activeLight->GetIntensity();
 			groundAmbient = activeLight->GetGroundAmbientColor();

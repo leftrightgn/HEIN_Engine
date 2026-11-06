@@ -156,8 +156,10 @@ void LightComponent::OnInspectorGUI(GameContext& /*gameContext*/) {}
         {
             gameContext.debugRenderer->Begin(view, proj);
 
-            DirectX::SimpleMath::Vector4 debugColor = m_color * m_intensity;
-            DirectX::XMVECTOR vColor = DirectX::XMVectorSet(debugColor.x, debugColor.y, debugColor.z, 1.0f);
+            // Editor debug wireframe color: normalized to non-HDR brightness (<= 0.4f) so debug wireframes never bloom
+            DirectX::SimpleMath::Vector3 normColor(m_color.x, m_color.y, m_color.z);
+            if (normColor.LengthSquared() > 0.0001f) normColor.Normalize();
+            DirectX::XMVECTOR vColor = DirectX::XMVectorSet(normColor.x * 0.40f, normColor.y * 0.40f, normColor.z * 0.40f, 1.0f);
 
             if (m_lightType == LightType::Point)
             {

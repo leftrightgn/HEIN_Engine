@@ -28,6 +28,7 @@ PixelInputType main(VertexInputType input)
     
     float4 worldPosition = mul(input.position, worldMatrix);
     output.shadowPos = mul(worldPosition, lightViewProj);
+    output.worldPos = worldPosition.xyz;
     
     
     return output;

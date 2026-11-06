@@ -20,6 +20,13 @@ namespace HEIN
         DirectX::SimpleMath::Matrix LightViewProj; // Used to project vertices into the shadow map
     };
 
+    struct PointLightData
+    {
+        DirectX::SimpleMath::Vector3 Position;
+        float Range;
+        DirectX::SimpleMath::Vector4 ColorAndIntensity; // rgb = Color, a = Intensity
+    };
+
     __declspec(align(16)) struct CB_Lighting
     {
         // 16 bytes: Vector3 (12 bytes) + int (4 bytes)
@@ -63,5 +70,12 @@ namespace HEIN
 
         // 16 bytes: Hemispheric Sky Ambient Color (r, g, b, 1.0)
         DirectX::SimpleMath::Vector4 SkyAmbientColor;
+
+        // 16 bytes: Point light count (4 bytes) + padding (12 bytes)
+        int PointLightCount;
+        float PointLightPad[3];
+
+        // 32 bytes x 8 = 256 bytes: Forward Point Light array
+        PointLightData PointLights[8];
     };
 }

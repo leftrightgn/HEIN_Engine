@@ -9,6 +9,13 @@ cbuffer MatrixBuffer : register(b0)
     matrix lightViewProj;
 }
 
+struct TerrainPointLightData
+{
+    float3 Position;
+    float Range;
+    float4 ColorAndIntensity;   // rgb = Color, a = Intensity
+};
+
 cbuffer lightBuffer : register(b1)
 {
     float4 diffuseColor;   // the color of the sunlight (RGBA) 16bytes
@@ -27,6 +34,10 @@ cbuffer lightBuffer : register(b1)
     float4 fogColor;
     float4 groundAmbient;
     float4 skyAmbient;
+
+    int pointLightCount;
+    float3 pointLightPad;
+    TerrainPointLightData pointLights[8];
 }
 
 //  Struct (Data format for moving vertices through pipeline)
@@ -51,4 +62,5 @@ struct PixelInputType
     float3 binormal : BINORMAL;
     float4 color    : COLOR;
     float4 shadowPos : TEXCOORD2;
+    float3 worldPos : TEXCOORD3;
 };

@@ -101,6 +101,27 @@ float4 main(PixelInputType input) : SV_Target
     
     // Force the alpha channel to 1.0f so it is fully opaque
     color = color * textureColor * input.color;
+
+    // Accumulate active Forward Point Lights on Terrain
+    [loop]
+    for (int ptIdx = 0; ptIdx < pointLightCount; ++ptIdx)
+    {
+        float3 toPtLight = pointLights[ptIdx].Position - input.worldPos;
+        float ptDist = length(toPtLight);
+        float ptRange = pointLights[ptIdx].Range;
+        if (ptDist < ptRange && ptRange > 0.001f)
+        {
+            float3 ptL = toPtLight / max(ptDist, 0.0001f);
+            float ptAtten = saturate(1.0f - (ptDist / ptRange));
+            ptAtten *= ptAtten;
+
+            float ptDiff = saturate(dot(bumpNormal, ptL));
+            float3 ptColor = pointLights[ptIdx].ColorAndIntensity.rgb;
+            float ptIntensity = pointLights[ptIdx].ColorAndIntensity.a;
+
+            color.rgb += textureColor.rgb * ptColor * ptDiff * ptIntensity * ptAtten;
+        }
+    }
     
     // FOG CALCULATION
     float fogFactor = saturate((input.viewZ - fogStart) / (fogEnd - fogStart));

@@ -59,7 +59,7 @@ void HEIN::Skybox::Draw(GameContext& gameContext, const DirectX::SimpleMath::Mat
     m_effect->SetView(view);
     m_effect->SetProjection(proj);
 
-    DirectX::SimpleMath::Vector4 tint(1.0f, 1.0f, 1.0f, 1.0f);
+    DirectX::SimpleMath::Vector4 tint(0.0f, 0.0f, 0.0f, 1.0f);
     if (m_useCustomTint)
     {
         tint = m_customTint;
@@ -68,6 +68,8 @@ void HEIN::Skybox::Draw(GameContext& gameContext, const DirectX::SimpleMath::Mat
     {
         for (const auto& pair : gameContext.actorManager->GetAllActors())
         {
+            if (!pair.second || !pair.second->IsActive()) continue;
+
             if (auto* lc = pair.second->GetComponent<HEIN::LightComponent>())
             {
                 if (lc->GetLightType() == HEIN::LightType::Directional)

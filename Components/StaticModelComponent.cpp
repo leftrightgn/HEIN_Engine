@@ -733,16 +733,6 @@ void HEIN::StaticModelComponent::Draw(
         return;
     }
 
-    // Find active LightComponent and FogComponent
-    HEIN::LightComponent* activeLight = nullptr;
-    HEIN::FogComponent* fogComp = nullptr;
-    for (auto& pair : gameContext.actorManager->GetAllActors())
-    {
-        if (!activeLight) activeLight = pair.second->GetComponent<HEIN::LightComponent>();
-        if (!fogComp) fogComp = pair.second->GetComponent<HEIN::FogComponent>();
-        if (activeLight && fogComp) break;
-    }
-
     // Update Lighting & Fog Constant Buffer (b1)
     if (m_cbLighting)
     {
@@ -750,14 +740,49 @@ void HEIN::StaticModelComponent::Draw(
         if (SUCCEEDED(context->Map(m_cbLighting.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
         {
             CB_Lighting* cbLight = (CB_Lighting*)mapped.pData;
+            memset(cbLight->PointLights, 0, sizeof(cbLight->PointLights));
+
+            HEIN::LightComponent* activeLight = nullptr;
+            HEIN::FogComponent* fogComp = nullptr;
+            int ptCount = 0;
+
+            for (const auto& pair : gameContext.actorManager->GetAllActors())
+            {
+                if (!pair.second || !pair.second->IsActive()) continue;
+
+                if (!fogComp) fogComp = pair.second->GetComponent<HEIN::FogComponent>();
+
+                if (auto* lc = pair.second->GetComponent<HEIN::LightComponent>())
+                {
+                    if (lc->GetLightType() == HEIN::LightType::Directional && !activeLight)
+                    {
+                        activeLight = lc;
+                    }
+                    else if (lc->GetLightType() == HEIN::LightType::Point && ptCount < 8)
+                    {
+                        auto* trans = pair.second->GetComponent<HEIN::TransformComponent>();
+                        if (trans)
+                        {
+                            cbLight->PointLights[ptCount].Position = trans->GetWorldMatrix().Translation();
+                            cbLight->PointLights[ptCount].Range = lc->GetRange();
+                            cbLight->PointLights[ptCount].ColorAndIntensity = DirectX::SimpleMath::Vector4(
+                                lc->GetColor().x, lc->GetColor().y, lc->GetColor().z, lc->GetIntensity()
+                            );
+                            ptCount++;
+                        }
+                    }
+                }
+            }
+            cbLight->PointLightCount = ptCount;
+
             if (activeLight)
             {
                 HEIN::TransformComponent* lightTrans = activeLight->GetOwner()->GetComponent<HEIN::TransformComponent>();
-                cbLight->LightPos = lightTrans->GetPosition();
-                cbLight->LightDir = lightTrans->GetWorldMatrix().Forward();
+                cbLight->LightPos = lightTrans ? lightTrans->GetWorldMatrix().Translation() : DirectX::SimpleMath::Vector3::Zero;
+                cbLight->LightDir = lightTrans ? lightTrans->GetWorldMatrix().Forward() : DirectX::SimpleMath::Vector3(0, -1, 0);
                 if (cbLight->LightDir.LengthSquared() < 0.0001f) cbLight->LightDir = DirectX::SimpleMath::Vector3(0, -1, 0);
 
-                cbLight->LightType = static_cast<int>(activeLight->GetLightType());
+                cbLight->LightType = 0; // Directional
                 cbLight->LightColor = activeLight->GetColor();
                 cbLight->LightIntensity = activeLight->GetIntensity();
                 cbLight->LightRange = activeLight->GetRange();
@@ -767,15 +792,16 @@ void HEIN::StaticModelComponent::Draw(
             }
             else
             {
+                // Pure black darkness when no directional light is active
                 cbLight->LightPos = DirectX::SimpleMath::Vector3(0, 10, 0);
-                cbLight->LightDir = DirectX::SimpleMath::Vector3(0, -1, 1);
-                cbLight->LightType = 0; // Directional
-                cbLight->LightColor = DirectX::SimpleMath::Color(1, 1, 1, 1);
-                cbLight->LightIntensity = 1.0f;
-                cbLight->LightRange = 100.0f;
-                cbLight->LightSpotAngle = 0.785f;
-                cbLight->GroundAmbientColor = DirectX::SimpleMath::Vector4(0.24f, 0.22f, 0.26f, 1.0f);
-                cbLight->SkyAmbientColor = DirectX::SimpleMath::Vector4(0.46f, 0.50f, 0.58f, 1.0f);
+                cbLight->LightDir = DirectX::SimpleMath::Vector3(0, -1, 0);
+                cbLight->LightType = 0;
+                cbLight->LightColor = DirectX::SimpleMath::Vector4(0.0f, 0.0f, 0.0f, 1.0f);
+                cbLight->LightIntensity = 0.0f;
+                cbLight->LightRange = 0.0f;
+                cbLight->LightSpotAngle = 0.0f;
+                cbLight->GroundAmbientColor = DirectX::SimpleMath::Vector4(0.0f, 0.0f, 0.0f, 1.0f);
+                cbLight->SkyAmbientColor = DirectX::SimpleMath::Vector4(0.0f, 0.0f, 0.0f, 1.0f);
             }
 
             if (fogComp)

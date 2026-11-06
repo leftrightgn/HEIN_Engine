@@ -17,6 +17,13 @@ namespace HEIN
 			DirectX::XMMATRIX lightViewProj;
 		};
 
+		struct TerrainPointLightData
+		{
+			DirectX::SimpleMath::Vector3 Position;
+			float Range;
+			DirectX::SimpleMath::Vector4 ColorAndIntensity;
+		};
+
 		struct LightBufferType
 		{
 			DirectX::SimpleMath::Vector4 diffuseColor;
@@ -33,6 +40,9 @@ namespace HEIN
 			DirectX::SimpleMath::Vector4 fogColor;
 			DirectX::SimpleMath::Vector4 groundAmbient;
 			DirectX::SimpleMath::Vector4 skyAmbient;
+			int pointLightCount;
+			float pointLightPad[3];
+			TerrainPointLightData pointLights[8];
 		};
 
 	public:

@@ -17,6 +17,13 @@ cbuffer cbMatrices : register(b0)
     matrix BoneTransforms[256]; // Animation bone matrices
 };
 
+struct PointLightData
+{
+    float3 Position;
+    float Range;
+    float4 ColorAndIntensity;   // rgb = Color, a = Intensity
+};
+
 cbuffer cbLighting : register(b1)
 {
     float3 LightPos;
@@ -46,6 +53,10 @@ cbuffer cbLighting : register(b1)
     float4 HitFlashColor;       // (r, g, b, strength 0..1) - damage flash tint
     float4 GroundAmbientColor;  // Hemispheric Ground Ambient (r, g, b, 1.0)
     float4 SkyAmbientColor;     // Hemispheric Sky Ambient (r, g, b, 1.0)
+
+    int PointLightCount;
+    float3 PointLightPad;
+    PointLightData PointLights[8];
 };
 
 // ==============================================================================
