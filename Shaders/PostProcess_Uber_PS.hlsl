@@ -242,13 +242,15 @@ float EvalHenyeyGreenstein(float cosTheta, float g)
     return (1.0f - g2) / (4.0f * 3.14159265f * pow(denom, 1.5f));
 }
 
-float SampleShadowVisibilityAtWorldPos(float3 worldPos)
+float SampleShadowVisibilityAtWorldPos(float3 worldPos, float3 cameraPos, float maxShadowDist)
 {
+    float camDist = length(worldPos - cameraPos);
+    float shadowDistFade = 1.0f - smoothstep(maxShadowDist * 0.70f, maxShadowDist, camDist);
     float4 lightClip = mul(float4(worldPos, 1.0f), LightViewProj);
     float3 projCoords = lightClip.xyz / max(lightClip.w, 0.0001f);
     float2 shadowUV = float2(projCoords.x * 0.5f + 0.5f, -projCoords.y * 0.5f + 0.5f);
 
-    float result = 1.0f;
+    float result = 0.0f;
     if (shadowUV.x >= 0.0f && shadowUV.x <= 1.0f && shadowUV.y >= 0.0f && shadowUV.y <= 1.0f && projCoords.z >= 0.0f && projCoords.z <= 1.0f)
     {
         float sampled = ShadowMapTex.SampleCmpLevelZero(ShadowCmpSampler, shadowUV, projCoords.z - 0.0015f).r;
@@ -258,7 +260,7 @@ float SampleShadowVisibilityAtWorldPos(float3 worldPos)
         float minEdge = min(min(edgeDistX, edgeDistY), edgeDistZ);
         float fadeMarginUV = 0.10f;
         float edgeFactor = saturate(minEdge / fadeMarginUV);
-        result = lerp(1.0f, sampled, edgeFactor);
+        result = lerp(0.0f, sampled, edgeFactor) * shadowDistFade;
     }
 
     return result;
@@ -285,9 +287,7 @@ void EvalAtmosphereAndVolumetricFog(
     float  rayDist  = length(toPixel);
     float3 rayDir   = toPixel / max(rayDist, 0.0001f);
 
-    // Cap sky pixels to FogMaxDistance so horizon mist blends naturally into the skybox
-    bool isSky = (zNdc >= 0.9998f);
-    float marchEndDist = isSky ? (FogMaxDistance * 0.65f) : min(rayDist, FogMaxDistance);
+    float marchEndDist = min(rayDist, FogMaxDistance);
     float marchStartDist = min(FogStartDistance, marchEndDist);
     float totalMarchLen = max(0.0f, marchEndDist - marchStartDist);
 
@@ -300,7 +300,6 @@ void EvalAtmosphereAndVolumetricFog(
     float  cosTheta = dot(rayDir, sunDir);
     float  phase = EvalHenyeyGreenstein(cosTheta, clamp(FogAnisotropy, -0.88f, 0.88f));
 
-    // Mode A: Fast Analytical Exponential Height Fog (1-Tap Closed-Form Integral)
     if (EnableVolumetricFog == 0)
     {
         float avgHeight = max(0.0f, ((CameraPos.y + worldPos.y) * 0.5f) - FogBaseHeight);
@@ -314,7 +313,6 @@ void EvalAtmosphereAndVolumetricFog(
         return;
     }
 
-    // Mode B: Raymarched 3D Volumetric Fog with Shadow-Map God Rays & Wind Turbulence
     int steps = clamp(FogRaymarchSteps, 8, 32);
     float stepSize = totalMarchLen / (float)steps;
     float jitter = InterleavedGradientNoise(pixelPos);
@@ -329,11 +327,9 @@ void EvalAtmosphereAndVolumetricFog(
         float t = marchStartDist + ((float)i + jitter) * stepSize;
         float3 samplePos = CameraPos + rayDir * t;
 
-        // Exponential Height Density
         float heightAboveBase = max(0.0f, samplePos.y - FogBaseHeight);
         float localDensity = FogDensity * exp(-FogHeightFalloff * heightAboveBase);
 
-        // 3D Wind Turbulence Modulation
         if (FogNoiseAmount > 0.001f)
         {
             float n = EvalNoise3D(samplePos * FogNoiseScale + windOffset);
@@ -342,8 +338,9 @@ void EvalAtmosphereAndVolumetricFog(
 
         if (localDensity > 0.00001f)
         {
-            float shadowVis = SampleShadowVisibilityAtWorldPos(samplePos);
-            float3 stepLight = FogColor + (FogInscatterColor * LightColor * shadowVis * phase * FogLightShaftIntensity);
+            float shadowVis = SampleShadowVisibilityAtWorldPos(samplePos, CameraPos, 500.0f);
+            float3 godRayLight = FogInscatterColor * LightColor * (shadowVis * phase * FogLightShaftIntensity);
+            float3 stepLight = FogColor + godRayLight;
 
             float stepTransmittance = exp(-localDensity * stepSize);
             accumScatter += transmittance * (1.0f - stepTransmittance) * stepLight;

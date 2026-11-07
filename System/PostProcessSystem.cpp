@@ -576,6 +576,8 @@ namespace HEIN
 				if (!actor || !actor->IsActive()) continue;
 				if (auto* lc = actor->GetComponent<LightComponent>())
 				{
+					if (lc->GetLightType() != LightType::Directional) continue;
+
 					if (auto* lt = actor->GetComponent<TransformComponent>())
 					{
 						lightDir = lt->GetWorldMatrix().Forward();
