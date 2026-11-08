@@ -98,6 +98,7 @@ void Game::Initialize(HWND window, int width, int height)
     m_gameContext->debugCollisionRenderer = &m_debugCollisionRenderer;
     m_gameContext->eventManager = &m_eventManager;
     m_gameContext->sceneManager = &m_sceneManager;
+    m_gameContext->memoryProfiler = &m_memoryProfiler;
 
     HEIN::AudioSystem::GetInstance()->Initialize();
 

@@ -28,6 +28,9 @@ namespace HEIN
         data["ShowBloomSphere"] = m_showBloomSphere;
         data["SphereRadius"] = m_sphereRadius;
         data["SphereEmissive"] = m_sphereEmissive;
+        data["IndirectBounceIntensity"] = m_indirectBounceIntensity;
+        data["SpecularOcclusion"] = m_specularOcclusion;
+        data["WrapDiffuse"] = m_wrapDiffuse;
         return data;
     }
 
@@ -58,6 +61,9 @@ namespace HEIN
         if (data.contains("ShowBloomSphere")) m_showBloomSphere = data["ShowBloomSphere"];
         if (data.contains("SphereRadius")) m_sphereRadius = data["SphereRadius"];
         if (data.contains("SphereEmissive")) m_sphereEmissive = data["SphereEmissive"];
+        if (data.contains("IndirectBounceIntensity")) m_indirectBounceIntensity = data["IndirectBounceIntensity"];
+        if (data.contains("SpecularOcclusion")) m_specularOcclusion = data["SpecularOcclusion"];
+        if (data.contains("WrapDiffuse")) m_wrapDiffuse = data["WrapDiffuse"];
     }
 #if HEIN_WITH_EDITOR
 
@@ -77,6 +83,9 @@ namespace HEIN
             {
                 ImGui::ColorEdit3("Ground Ambient", &m_groundAmbientColor.x);
                 ImGui::ColorEdit3("Sky Ambient", &m_skyAmbientColor.x);
+                ImGui::DragFloat("Indirect Bounce Intensity", &m_indirectBounceIntensity, 0.05f, 0.0f, 10.0f);
+                ImGui::DragFloat("Specular Occlusion", &m_specularOcclusion, 0.05f, 0.0f, 1.0f);
+                ImGui::DragFloat("Wrap Diffuse", &m_wrapDiffuse, 0.02f, 0.0f, 1.0f);
             }
             ImGui::DragFloat("Intensity", &m_intensity, 0.1f, 0.0f, 100.0f);
 
@@ -200,5 +209,27 @@ void LightComponent::OnInspectorGUI(GameContext& /*gameContext*/) {}
 
             gameContext.debugRenderer->End();
         }
+    }
+
+    DirectX::BoundingSphere LightComponent::GetBoundingSphere() const
+    {
+        auto* trans = m_owner ? m_owner->GetComponent<TransformComponent>() : nullptr;
+        DirectX::SimpleMath::Vector3 pos = trans ? trans->GetWorldMatrix().Translation() : DirectX::SimpleMath::Vector3::Zero;
+
+        if (m_lightType == LightType::Spot)
+        {
+            float halfAngle = DirectX::XMConvertToRadians(m_spotAngle * 0.5f);
+            float baseRadius = m_range * std::tan(halfAngle);
+            DirectX::SimpleMath::Vector3 forward = trans ? trans->GetForward() : DirectX::SimpleMath::Vector3::Forward;
+            DirectX::SimpleMath::Vector3 center = pos + forward * (m_range * 0.5f);
+            return DirectX::BoundingSphere(center, m_range * 0.5f + baseRadius);
+        }
+        return DirectX::BoundingSphere(pos, m_range);
+    }
+
+    bool LightComponent::IntersectsFrustum(const DirectX::BoundingFrustum& frustum) const
+    {
+        if (m_lightType == LightType::Directional) return true;
+        return frustum.Intersects(GetBoundingSphere());
     }
 }

@@ -12,12 +12,9 @@ VSOutput main(VSInput input)
 {
     VSOutput output;
 
-    // Normalize weights just in case the model exporter left them unnormalized
+    // Normalize weights branchlessly just in case the model exporter left them unnormalized
     float totalWeight = input.BoneWeights.x + input.BoneWeights.y + input.BoneWeights.z + input.BoneWeights.w;
-    if (totalWeight > 0.0f)
-    {
-        input.BoneWeights /= totalWeight;
-    }
+    input.BoneWeights /= max(totalWeight, 0.0001f);
 
     // Apply Skinning directly to Position and Normal
     float4 inPos = float4(input.Pos, 1.0f);

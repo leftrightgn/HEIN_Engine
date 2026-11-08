@@ -35,10 +35,18 @@ namespace HEIN
 	 */
 	enum class ParticleProceduralStyle : int
 	{
-		ErodedDroplet = 0, ///< Organic Noise-Eroded Droplet & Mist (Blood, Mud, Debris, Poison)
-		StreakSpark   = 1, ///< Anisotropic Incandescent Streak / Spark (Sword Clashes, Sparks, Lightning)
-		SoftWisp      = 2, ///< Ethereal Soft Wisp & Plasma (Fire, Souls, Smoke, Floating Embers)
-		ShockRing     = 3  ///< Expanding Shock & Pulse Ring (Parry Rings, Blast Waves, Guard Break)
+		ErodedDroplet  = 0,  ///< Organic Noise-Eroded Droplet & Mist (Blood, Mud, Debris, Poison)
+		StreakSpark    = 1,  ///< Anisotropic Incandescent Streak / Spark (Sword Clashes, Sparks, Lightning)
+		SoftWisp       = 2,  ///< Ethereal Soft Wisp & Plasma (Fire, Souls, Smoke, Floating Embers)
+		ShockRing      = 3,  ///< Expanding Shock & Pulse Ring (Parry Rings, Blast Waves, Guard Break)
+		Square         = 4,  ///< Expanding Square (CyberPunk / Tech Pulse)
+		TexturedSprite = 5,  ///< Full RGBA Textured Sprite (Custom Texture bound to t0)
+   		Diamond        = 6,  ///< Diamond Shape 
+		Octagon        = 7,  ///< Octagon Shape (8-Sided Shockwave / Seal)
+		FourPointStar  = 8,  ///< 4-Point Parry Star / Hit Spark
+		Cross          = 9,  ///< Expanding Cross / Plus Sign
+		Hexagon        = 10, ///< Expanding Hexagon (6-Sided Sci-Fi / Magic Barrier Shield)
+		Triangle       = 11  ///< Expanding Triangle (3-Sided Rune / Sigil / Warning Pulse)
 	};
 
 	/**
@@ -248,10 +256,11 @@ namespace HEIN
 		struct GPUParticlePool
 		{
 			std::array<GPUParticleSeed, kMaxParticles> cpuSeeds{};
-			size_t                                     nextCursor   = 0;
-			float                                      simTime      = 0.0f;
-			bool                                       gpuDirty     = true;
-			size_t                                     activeCount  = 0;
+			size_t                                     nextCursor     = 0;
+			float                                      simTime        = 0.0f;
+			bool                                       gpuDirty       = true;
+			size_t                                     activeCount    = 0;
+			size_t                                     highWaterCount = 0;
 
 			Microsoft::WRL::ComPtr<ID3D11Buffer>             structuredBuffer;
 			Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> structuredSRV;
@@ -343,7 +352,8 @@ bool                                 m_alwaysEmitPreview = false;
 			size_t slotIndex,
 			const DirectX::SimpleMath::Vector3& worldPos,
 			const DirectX::SimpleMath::Vector3& dir,
-			float intensityMultiplier
+			float intensityMultiplier,
+			int overrideCount = -1
 		);
 
 		void DrawParticlePool(

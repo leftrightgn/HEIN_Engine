@@ -46,6 +46,7 @@ namespace HEIN
 		std::wstring m_modelPath;
 		std::wstring m_textureDir;
 		bool m_castShadows = true;
+		bool m_enableDepthPrepass = true;
 
 		StaticModelComponent(Actor* owner);
 		static void PruneModelCache();
@@ -68,6 +69,13 @@ namespace HEIN
 		void DrawShadow(
 			GameContext& gameContext,
 			const DirectX::SimpleMath::Matrix& lightViewProj
+		) override;
+
+		void DrawDepthOnly(
+			GameContext& gameContext,
+			const DirectX::SimpleMath::Matrix& world,
+			const DirectX::SimpleMath::Matrix& view,
+			const DirectX::SimpleMath::Matrix& proj
 		) override;
 
 		std::string GetComponentName() const override { return "StaticModelComponent"; }

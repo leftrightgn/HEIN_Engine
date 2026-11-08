@@ -11,8 +11,7 @@ struct VSOutput
 {
     float3 TexCoord : TEXCOORD0;
     float4 PositionPS : SV_Position;
-    
-
+   
 };
 
 #endif

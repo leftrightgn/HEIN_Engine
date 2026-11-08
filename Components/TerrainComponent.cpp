@@ -408,36 +408,32 @@ void HEIN::TerrainComponent::Draw(
 	{
 		LightBufferType* dataPtr = (LightBufferType*)mappedResource.pData;
 
-		HEIN::LightComponent* activeLight = nullptr;
-		int ptCount = 0;
-		memset(dataPtr->pointLights, 0, sizeof(dataPtr->pointLights));
+		const HEIN::CachedLightingEnvironment* cachedEnv = gameContext.actorManager ? &gameContext.actorManager->GetCachedLighting() : nullptr;
+		HEIN::LightComponent* activeLight = cachedEnv ? cachedEnv->directionalLight : nullptr;
 
-		for (auto& pair : gameContext.actorManager->GetAllActors())
+		if (cachedEnv)
 		{
-			if (!pair.second || !pair.second->IsActive()) continue;
-
-			if (auto* lc = pair.second->GetComponent<HEIN::LightComponent>())
+			dataPtr->pointLightCount = cachedEnv->pointLightCount;
+			for (int i = 0; i < 8; ++i)
 			{
-				if (lc->GetLightType() == HEIN::LightType::Directional && !activeLight)
-				{
-					activeLight = lc;
-				}
-				else if (lc->GetLightType() == HEIN::LightType::Point && ptCount < 8)
-				{
-					auto* trans = pair.second->GetComponent<HEIN::TransformComponent>();
-					if (trans)
-					{
-						dataPtr->pointLights[ptCount].Position = trans->GetWorldMatrix().Translation();
-						dataPtr->pointLights[ptCount].Range = lc->GetRange();
-						dataPtr->pointLights[ptCount].ColorAndIntensity = DirectX::SimpleMath::Vector4(
-							lc->GetColor().x, lc->GetColor().y, lc->GetColor().z, lc->GetIntensity()
-						);
-						ptCount++;
-					}
-				}
+				dataPtr->pointLights[i].Position = cachedEnv->pointLights[i].Position;
+				dataPtr->pointLights[i].Range = cachedEnv->pointLights[i].Range;
+				dataPtr->pointLights[i].ColorAndIntensity = cachedEnv->pointLights[i].ColorAndIntensity;
 			}
+			dataPtr->SH_Ar = cachedEnv->SH_Ar;
+			dataPtr->SH_Ag = cachedEnv->SH_Ag;
+			dataPtr->SH_Ab = cachedEnv->SH_Ab;
+			dataPtr->indirectParams = cachedEnv->indirectParams;
 		}
-		dataPtr->pointLightCount = ptCount;
+		else
+		{
+			dataPtr->pointLightCount = 0;
+			memset(dataPtr->pointLights, 0, sizeof(dataPtr->pointLights));
+			dataPtr->SH_Ar = DirectX::SimpleMath::Vector4(0.0f, 0.0f, 0.0f, 0.0f);
+			dataPtr->SH_Ag = DirectX::SimpleMath::Vector4(0.0f, 0.0f, 0.0f, 0.0f);
+			dataPtr->SH_Ab = DirectX::SimpleMath::Vector4(0.0f, 0.0f, 0.0f, 0.0f);
+			dataPtr->indirectParams = DirectX::SimpleMath::Vector4(1.0f, 1.0f, 0.2f, 0.0f);
+		}
 
 		DirectX::SimpleMath::Vector3 safeLightDir(0.0f, -1.0f, 0.0f);
 		DirectX::SimpleMath::Vector4 safeDiffuseColor(0.0f, 0.0f, 0.0f, 1.0f);
@@ -701,6 +697,64 @@ void HEIN::TerrainComponent::DrawShadow(
 				}
 			}
 			if (culled) continue;
+		}
+
+		cell->Draw(context);
+	}
+}
+
+void HEIN::TerrainComponent::DrawDepthOnly(
+	GameContext& gameContext,
+	const DirectX::SimpleMath::Matrix& world,
+	const DirectX::SimpleMath::Matrix& view,
+	const DirectX::SimpleMath::Matrix& proj
+)
+{
+	if (!m_isVisible || m_cells.empty() || !m_vertexShader || !m_matrixBuffer) return;
+
+	ID3D11DeviceContext* context = gameContext.deviceResources.GetD3DDeviceContext();
+	if (!context) return;
+
+	DirectX::SimpleMath::Matrix finalworld = world;
+	if (TransformComponent* transform = m_owner->GetComponent<HEIN::TransformComponent>())
+	{
+		finalworld = transform->GetWorldMatrix();
+	}
+
+	D3D11_MAPPED_SUBRESOURCE mappedResource;
+	if (SUCCEEDED(context->Map(m_matrixBuffer.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mappedResource)))
+	{
+		MatrixBufferType* dataPtr = (MatrixBufferType*)mappedResource.pData;
+		dataPtr->world = finalworld.Transpose();
+		dataPtr->view = view.Transpose();
+		dataPtr->projection = proj.Transpose();
+		dataPtr->lightViewProj = DirectX::XMMatrixIdentity();
+		context->Unmap(m_matrixBuffer.Get(), 0);
+	}
+
+	context->IASetInputLayout(m_inputLayout.Get());
+	context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+	context->VSSetShader(m_vertexShader.Get(), nullptr, 0);
+	context->VSSetConstantBuffers(0, 1, m_matrixBuffer.GetAddressOf());
+	context->PSSetShader(nullptr, nullptr, 0);
+
+	DirectX::BoundingFrustum worldFrustum;
+	DirectX::BoundingFrustum localFrustum(proj, true);
+	DirectX::SimpleMath::Matrix camWorld = (std::abs(view.Determinant()) < MATRIX_DETERMINANT_EPSILON)
+		? DirectX::SimpleMath::Matrix::Identity
+		: view.Invert();
+	localFrustum.Transform(worldFrustum, camWorld);
+
+	for (const auto& cell : m_cells)
+	{
+		if (m_enableFrustumCulling)
+		{
+			DirectX::BoundingOrientedBox localOBB;
+			DirectX::BoundingOrientedBox::CreateFromBoundingBox(localOBB, cell->GetBoundingBox());
+			DirectX::BoundingOrientedBox worldOBB;
+			localOBB.Transform(worldOBB, finalworld);
+
+			if (!worldFrustum.Intersects(worldOBB)) continue;
 		}
 
 		cell->Draw(context);

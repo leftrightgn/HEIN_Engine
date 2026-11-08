@@ -264,6 +264,13 @@
     <FxCompile Include="Shaders\Particle_Streak_PS.hlsl" />
     <FxCompile Include="Shaders\Particle_Wisp_PS.hlsl" />
     <FxCompile Include="Shaders\Particle_Eroded_PS.hlsl" />
+    <FxCompile Include="Shaders\Particle_Square_PS.hlsl" />
+    <FxCompile Include="Shaders\Particle_Diamond_PS.hlsl" />
+    <FxCompile Include="Shaders\Particle_Octagon_PS.hlsl" />
+    <FxCompile Include="Shaders\Particle_FourPointStar_PS.hlsl" />
+    <FxCompile Include="Shaders\Particle_Cross_PS.hlsl" />
+    <FxCompile Include="Shaders\Particle_Hexagon_PS.hlsl" />
+    <FxCompile Include="Shaders\Particle_Triangle_PS.hlsl" />
   </ItemGroup>
   <ItemGroup>
     <Filter Include="Common">

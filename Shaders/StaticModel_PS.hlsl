@@ -61,11 +61,13 @@ float CalculateShadow(float4 lightSpacePos)
 // ==============================================================================
 // PIXEL SHADER
 // ==============================================================================
+[earlydepthstencil]
 float4 main(VSOutput input) : SV_TARGET
 {
     float4 baseColor = DiffuseMap.Sample(LinearSampler, input.TexCoord);
     
     // Ghost Form Transparency & Ethereal Rim Glow
+    [branch]
     if (IsGhost != 0)
     {
         // Fallback color if model has missing or black texture
@@ -77,12 +79,7 @@ float4 main(VSOutput input) : SV_TARGET
         float3 norm = normalize(input.Normal);
         float3 viewDir = normalize(CameraPos - input.WorldPos);
 
-        // Invert normal for backfaces so Fresnel glow works from all angles (CullNone)
-        if (dot(norm, viewDir) < 0.0f)
-        {
-            norm = -norm;
-        }
-
+norm = (dot(norm, viewDir) < 0.0f) ? -norm : norm;
         // Fresnel Rim calculation (edges glow, center is see-through)
         float NdotV = saturate(dot(norm, viewDir));
         float rim = pow(1.0f - NdotV, max(GhostRimPower, 0.1f));
@@ -139,14 +136,12 @@ float4 main(VSOutput input) : SV_TARGET
     {
         float theta = dot(L, normalize(-LightDir));
         float cosHalfAngle = cos(LightSpotAngle * 0.5f);
-        if (theta < cosHalfAngle)
-            attenuation = 0.0f;
-        else
-            attenuation *= smoothstep(cosHalfAngle, cosHalfAngle + 0.05f, theta);
+        attenuation *= smoothstep(cosHalfAngle, cosHalfAngle + 0.05f, theta);
     }
 
     // Shadow Mapping (Only calculate shadows for directional light if lit)
     float shadowFactor = 1.0f;
+    [branch]
     if (attenuation > 0.0f && LightType == 0)
     {
         shadowFactor = CalculateShadow(input.LightSpacePos);
@@ -157,27 +152,36 @@ float4 main(VSOutput input) : SV_TARGET
     float3 halfVec = normalize(L + viewDir);
     float spec = pow(max(dot(norm, halfVec), 0.0f), 28.0f) * 0.28f * shadowFactor * attenuation;
 
-    // Hemisphere Sky/Ground Ambient so downward surfaces have natural shadow depth
-    float hemiFactor = norm.y * 0.5f + 0.5f;
-    float3 ambient = baseColor.rgb * lerp(GroundAmbientColor.rgb, SkyAmbientColor.rgb, hemiFactor);
+    // Order-1 Spherical Harmonics (L1 SH2) Indirect Lighting Probe
+    float3 shIrradiance = EvaluateSH2Irradiance(norm);
+    float3 ambient = baseColor.rgb * shIrradiance;
 
     // Final Color Combination
     float3 finalColor = baseColor.rgb * LightColor.rgb * diff * LightIntensity * attenuation * shadowFactor;
     finalColor += LightColor.rgb * spec * LightIntensity + ambient;
 
     // Accumulate active Forward Point Lights (e.g. glowing LightOrb, lanterns, torches)
-    [loop]
-    for (int ptIdx = 0; ptIdx < PointLightCount; ++ptIdx)
+    [branch]
+    if (PointLightCount > 0)
     {
-        float3 toPtLight = PointLights[ptIdx].Position - input.WorldPos;
-        float ptDist = length(toPtLight);
-        float ptRange = PointLights[ptIdx].Range;
-        if (ptDist < ptRange && ptRange > 0.001f)
+        [unroll]
+        for (int ptIdx = 0; ptIdx < 8; ++ptIdx)
         {
-            float3 ptL = toPtLight / max(ptDist, 0.0001f);
-            float ptAtten = saturate(1.0f - (ptDist / ptRange));
+            if (ptIdx >= PointLightCount) break;
+
+            float3 toPtLight = PointLights[ptIdx].Position - input.WorldPos;
+            float ptDistSq = dot(toPtLight, toPtLight);
+            float ptRange = PointLights[ptIdx].Range;
+            float ptRangeSq = ptRange * ptRange;
+
+            // Immediate early rejection: skips square root, specular pow, and vector math for distant meshes
+            if (ptDistSq >= ptRangeSq || ptRangeSq <= 0.0001f) continue;
+
+            float ptDist = sqrt(ptDistSq);
+            float ptAtten = 1.0f - (ptDist / ptRange);
             ptAtten *= ptAtten;
 
+            float3 ptL = toPtLight / max(ptDist, 0.0001f);
             float ptDiff = max(dot(norm, ptL), 0.0f);
             float3 ptHalf = normalize(ptL + viewDir);
             float ptSpec = pow(max(dot(norm, ptHalf), 0.0f), 28.0f) * 0.28f;

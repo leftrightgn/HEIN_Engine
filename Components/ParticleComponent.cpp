@@ -26,6 +26,7 @@
 #if HEIN_WITH_EDITOR
 #include <ImGui/imgui.h>
 #include <ImGui/imgui_internal.h>
+#include "DebugingTools/EditorUtils.h"
 #endif
 
 namespace HEIN
@@ -328,17 +329,30 @@ namespace HEIN
 	{
 		EnsureSharedResources(device);
 
+		std::string stem = shaderName;
+		size_t lastSlash = stem.find_last_of("/\\");
+		if (lastSlash != std::string::npos) stem = stem.substr(lastSlash + 1);
+		size_t dotPos = stem.find_last_of('.');
+		if (dotPos != std::string::npos) stem = stem.substr(0, dotPos);
+
 		// - Procedural styles and all standard particle shaders route directly to the multi-style procedural shader
-		if (shaderName.empty() ||
-			shaderName == "Particle_PS" ||
-			shaderName == "Default" ||
-			shaderName == "HitEffect_PS" ||
-			shaderName == "Particle_Eroded_PS" ||
-			shaderName == "Particle_Streak_PS" ||
-			shaderName == "Particle_Wisp_PS" ||
-			shaderName == "Particle_Ring_PS" ||
-			shaderName == "ParticleBlood_PS" ||
-			shaderName == "ParticleSparks_PS")
+		if (stem.empty() ||
+			stem == "Particle_PS" ||
+			stem == "Default" ||
+			stem == "HitEffect_PS" ||
+			stem == "Particle_Eroded_PS" ||
+			stem == "Particle_Streak_PS" ||
+			stem == "Particle_Wisp_PS" ||
+			stem == "Particle_Ring_PS" ||
+			stem == "Particle_Square_PS" ||
+			stem == "Particle_Diamond_PS" ||
+			stem == "Particle_Octagon_PS" ||
+			stem == "Particle_FourPointStar_PS" ||
+			stem == "Particle_Cross_PS" ||
+			stem == "Particle_Hexagon_PS" ||
+			stem == "Particle_Triangle_PS" ||
+			stem == "ParticleBlood_PS" ||
+			stem == "ParticleSparks_PS")
 		{
 			return s_multiStyleParticlePS.Get();
 		}
@@ -348,12 +362,6 @@ namespace HEIN
 		{
 			return it->second ? it->second.Get() : s_multiStyleParticlePS.Get();
 		}
-
-		std::string stem = shaderName;
-		size_t lastSlash = stem.find_last_of("/\\");
-		if (lastSlash != std::string::npos) stem = stem.substr(lastSlash + 1);
-		size_t dotPos = stem.find_last_of('.');
-		if (dotPos != std::string::npos) stem = stem.substr(0, dotPos);
 
 		std::vector<std::wstring> csoCandidates = {
 			L"Resources/Shaders/" + ToWideString(stem) + L".cso",
@@ -422,7 +430,14 @@ namespace HEIN
 		Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> srv;
 		if (FAILED(DirectX::CreateDDSTextureFromFile(device, wpath.c_str(), nullptr, srv.GetAddressOf())))
 		{
-			DirectX::CreateWICTextureFromFile(device, wpath.c_str(), nullptr, srv.GetAddressOf());
+			if (FAILED(DirectX::CreateWICTextureFromFile(device, wpath.c_str(), nullptr, srv.GetAddressOf())))
+			{
+				std::wstring altPath = L"Dual/" + wpath;
+				if (FAILED(DirectX::CreateDDSTextureFromFile(device, altPath.c_str(), nullptr, srv.GetAddressOf())))
+				{
+					DirectX::CreateWICTextureFromFile(device, altPath.c_str(), nullptr, srv.GetAddressOf());
+				}
+			}
 		}
 
 		if (srv)
@@ -514,7 +529,7 @@ namespace HEIN
 
 		ActorID listenID = INVALID_ACTOR_ID;
 
-		// - 1. Socket attachment owner (wielder actor holding the weapon)
+		// - Socket attachment owner (wielder actor holding the weapon)
 		if (auto* socketAttach = m_owner->GetComponent<SocketAttachmentComponent>())
 		{
 			listenID = socketAttach->GetSocketOwnerActorID();
@@ -524,7 +539,7 @@ namespace HEIN
 			}
 		}
 
-		// - 2. Hierarchy parent actor
+		// - Hierarchy parent actor
 		if (listenID == INVALID_ACTOR_ID && m_owner->GetParentID() != INVALID_ACTOR_ID)
 		{
 			listenID = m_owner->GetParentID();
@@ -534,7 +549,7 @@ namespace HEIN
 			}
 		}
 
-		// - 3. Explicit owner ID (must not be the weapon itself)
+		// - Explicit owner ID (must not be the weapon itself)
 		if (listenID == INVALID_ACTOR_ID && m_owner->GetOwnerID() != INVALID_ACTOR_ID && m_owner->GetOwnerID() != m_owner->GetID())
 		{
 			listenID = m_owner->GetOwnerID();
@@ -544,7 +559,7 @@ namespace HEIN
 			}
 		}
 
-		// - 4. Fallback: Player actor if not an enemy weapon
+		// - Fallback: Player actor if not an enemy weapon
 		if (listenID == INVALID_ACTOR_ID && m_actorManager != nullptr && m_owner->GetActorType() != ActorType::Enemy)
 		{
 			if (Actor* player = m_actorManager->GetFirstActorByType(ActorType::Player))
@@ -601,9 +616,10 @@ namespace HEIN
 			s.lifetime  = 0.0f;
 			s.spawnTime = -1000.0f;
 		}
-		m_gameplayPool.nextCursor  = 0;
-		m_gameplayPool.activeCount = 0;
-		m_gameplayPool.gpuDirty    = true;
+		m_gameplayPool.nextCursor     = 0;
+		m_gameplayPool.activeCount    = 0;
+		m_gameplayPool.highWaterCount = 0;
+		m_gameplayPool.gpuDirty       = true;
 		m_gameplayTrail.Clear();
 
 #if HEIN_WITH_EDITOR
@@ -612,9 +628,10 @@ namespace HEIN
 			s.lifetime  = 0.0f;
 			s.spawnTime = -1000.0f;
 		}
-		m_previewPool.nextCursor  = 0;
-		m_previewPool.activeCount = 0;
-		m_previewPool.gpuDirty    = true;
+		m_previewPool.nextCursor     = 0;
+		m_previewPool.activeCount    = 0;
+		m_previewPool.highWaterCount = 0;
+		m_previewPool.gpuDirty       = true;
 		m_previewTrail.Clear();
 #endif
 	}
@@ -662,10 +679,7 @@ namespace HEIN
 				}
 				worldPos.y += m_impactHeightOffset;
 
-				for (int s = 0; s < toSpawn; ++s)
-				{
-					SpawnSlotIntoPool(m_gameplayPool, i, worldPos, DirectX::SimpleMath::Vector3::UnitY, 1.0f);
-				}
+				SpawnSlotIntoPool(m_gameplayPool, i, worldPos, DirectX::SimpleMath::Vector3::UnitY, 1.0f, toSpawn);
 			}
 		}
 	}
@@ -776,7 +790,8 @@ namespace HEIN
 		size_t slotIndex,
 		const DirectX::SimpleMath::Vector3& worldPos,
 		const DirectX::SimpleMath::Vector3& dir,
-		float intensityMultiplier)
+		float intensityMultiplier,
+		int overrideCount)
 	{
 		if (slotIndex >= m_emitters.size()) return;
 		const auto& slot = m_emitters[slotIndex];
@@ -790,7 +805,7 @@ namespace HEIN
 		}
 		baseDir.Normalize();
 
-		int spawnCount = static_cast<int>(std::round(slot.burstCount * clampedIntensity));
+		int spawnCount = (overrideCount > 0) ? overrideCount : static_cast<int>(std::round(slot.burstCount * clampedIntensity));
 		spawnCount = std::clamp(spawnCount, 1, static_cast<int>(kMaxParticles / 4));
 
 		float speedScale = std::sqrt(clampedIntensity);
@@ -863,6 +878,7 @@ namespace HEIN
 			seed.seedPadding   = 0.0f;
 
 			pool.cpuSeeds[pool.nextCursor] = seed;
+			pool.highWaterCount = (std::min)(kMaxParticles, (std::max)(pool.highWaterCount, pool.nextCursor + 1));
 			pool.nextCursor = (pool.nextCursor + 1) % kMaxParticles;
 		}
 
@@ -908,6 +924,7 @@ namespace HEIN
 		int soloSlotIndex)
 	{
 		if (m_emitters.empty()) return;
+		if (pool.activeCount == 0 && !pool.gpuDirty) return;
 
 		EnsurePoolGPUResources(device, pool);
 		if (!s_universalParticleVS || !pool.structuredBuffer || !pool.structuredSRV || !m_cbParticleFrame)
@@ -920,11 +937,16 @@ namespace HEIN
 			D3D11_MAPPED_SUBRESOURCE mappedSB = {};
 			if (SUCCEEDED(context->Map(pool.structuredBuffer.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mappedSB)))
 			{
-				std::memcpy(mappedSB.pData, pool.cpuSeeds.data(), sizeof(GPUParticleSeed) * kMaxParticles);
+				if (pool.highWaterCount > 0)
+				{
+					std::memcpy(mappedSB.pData, pool.cpuSeeds.data(), sizeof(GPUParticleSeed) * pool.highWaterCount);
+				}
 				context->Unmap(pool.structuredBuffer.Get(), 0);
 			}
 			pool.gpuDirty = false;
 		}
+
+		if (pool.activeCount == 0) return;
 
 		// - Extract camera basis vectors for billboarding
 		DirectX::SimpleMath::Matrix invView = view.Invert();
@@ -993,7 +1015,7 @@ namespace HEIN
 				cb->CameraUp        = camUp;
 				cb->TargetSlotIndex = static_cast<float>(slotIdx);
 				cb->CameraForward   = camForward;
-				cb->GravityAccel    = slot.gravity;
+				cb->GravityAccel    = 9.8f;
 				cb->ShaderParams  = DirectX::SimpleMath::Vector4(
 					slot.shaderParams.x,
 					slot.shaderParams.y,
@@ -1002,7 +1024,10 @@ namespace HEIN
 				);
 				context->Unmap(m_cbParticleFrame.Get(), 0);
 			}
-			context->Draw(static_cast<UINT>(kMaxParticles * 6), 0);
+			if (pool.highWaterCount > 0)
+			{
+				context->Draw(static_cast<UINT>(pool.highWaterCount * 6), 0);
+			}
 		}
 
 		ID3D11ShaderResourceView* nullSRV = nullptr;
@@ -1648,7 +1673,7 @@ void ParticleComponent::ApplyDefaultCombatPreset()
 		}
 	}
 
-	void ParticleComponent::OnInspectorGUI(GameContext& /*gameContext*/)
+	void ParticleComponent::OnInspectorGUI(GameContext& gameContext)
 	{
 #if HEIN_WITH_EDITOR
 		ImGui::PushID(this);
@@ -1661,6 +1686,20 @@ void ParticleComponent::ApplyDefaultCombatPreset()
 		if (ImGui::InputText("VFX Asset Path", assetPathBuf, sizeof(assetPathBuf)))
 		{
 			m_assetPath = assetPathBuf;
+		}
+		ImGui::SameLine();
+		if (ImGui::Button("Browse##AssetPath"))
+		{
+			HWND windowHandle = gameContext.deviceResources.GetWindow();
+			std::wstring file = HEIN::EditorUtils::OpenFileDialog(
+				L"JSON Files\0*.json\0All Files\0*.*\0", windowHandle);
+			if (!file.empty())
+			{
+				std::wstring rel = HEIN::EditorUtils::MakeRelativePath(file);
+				std::string relStr = StringUtils::ToString(rel);
+				std::replace(relStr.begin(), relStr.end(), '\\', '/');
+				m_assetPath = relStr;
+			}
 		}
 		if (ImGui::Button("Load VFX Asset"))
 		{
@@ -1762,13 +1801,19 @@ void ParticleComponent::ApplyDefaultCombatPreset()
 						slot.shaderName = shaderBuf;
 					}
 					ImGui::SameLine();
-					if (ImGui::BeginCombo("##ShaderQuickPick", "Select..."))
+					if (ImGui::Button("Browse##Shader"))
 					{
-						if (ImGui::Selectable("Particle_Eroded_PS")) slot.shaderName = "Particle_Eroded_PS";
-						if (ImGui::Selectable("Particle_Streak_PS")) slot.shaderName = "Particle_Streak_PS";
-						if (ImGui::Selectable("Particle_Wisp_PS"))   slot.shaderName = "Particle_Wisp_PS";
-						if (ImGui::Selectable("Particle_Ring_PS"))   slot.shaderName = "Particle_Ring_PS";
-						ImGui::EndCombo();
+						HWND windowHandle = gameContext.deviceResources.GetWindow();
+						std::wstring file = HEIN::EditorUtils::OpenFileDialog(
+							L"Shader Files\0*.cso;*.hlsl\0All Files\0*.*\0", windowHandle);
+						if (!file.empty())
+						{
+							std::wstring rel = HEIN::EditorUtils::MakeRelativePath(file);
+							std::string relStr = StringUtils::ToString(rel);
+							std::replace(relStr.begin(), relStr.end(), '\\', '/');
+							size_t lastSlash = relStr.find_last_of("/\\");
+							slot.shaderName = (lastSlash != std::string::npos) ? relStr.substr(lastSlash + 1) : relStr;
+						}
 					}
 
 					int styleIdx = static_cast<int>(slot.proceduralStyle);
@@ -1776,11 +1821,130 @@ void ParticleComponent::ApplyDefaultCombatPreset()
 						"Eroded Droplet (Blood / Mud / Debris)",
 						"Streak Spark (Sparks / Clash / Lightning)",
 						"Soft Wisp (Fire / Souls / Embers)",
-						"Shock Ring (Parry / Blast Wave)"
+						"Shock Ring (Parry / Blast Wave)",
+						"Square (CyberPunk vibe)",
+						"Textured Sprite (Custom RGBA)",
+						"Diamond Shape",
+						"Octagon (8-Sided Shockwave / Seal)",
+						"4-Point Parry Star / Hit Spark",
+						"Expanding Cross / Plus Sign",
+						"Hexagon (6-Sided Sci-Fi / Magic Barrier Shield)",
+						"Triangle (3-Sided Rune / Sigil / Warning Pulse)"
 					};
 					if (ImGui::Combo("Procedural Style", &styleIdx, styleNames, IM_ARRAYSIZE(styleNames)))
 					{
 						slot.proceduralStyle = static_cast<ParticleProceduralStyle>(styleIdx);
+					}
+
+					// Dynamic Texture Section based on chosen style
+					if (slot.proceduralStyle == ParticleProceduralStyle::TexturedSprite)
+					{
+						ImGui::Spacing();
+						ImGui::TextColored(ImVec4(0.35f, 0.9f, 1.0f, 1.0f), "Sprite Texture File (.png / .dds / .jpg):");
+						char texBuf[256];
+						strncpy_s(texBuf, slot.customTexturePath.c_str(), sizeof(texBuf) - 1);
+						ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 145.0f);
+						if (ImGui::InputText("##CustomSpriteTex", texBuf, sizeof(texBuf)))
+						{
+							slot.customTexturePath = texBuf;
+							std::replace(slot.customTexturePath.begin(), slot.customTexturePath.end(), '\\', '/');
+							ID3D11Device* device = gameContext.deviceResources.GetD3DDevice();
+							if (device && !slot.customTexturePath.empty())
+							{
+								ResolveTextureSRV(device, slot.customTexturePath);
+							}
+						}
+						ImGui::SameLine();
+						if (ImGui::Button("Browse##SpriteTex"))
+						{
+							HWND windowHandle = gameContext.deviceResources.GetWindow();
+							std::wstring file = HEIN::EditorUtils::OpenFileDialog(
+								L"Texture Files\0*.png;*.dds;*.jpg;*.jpeg;*.bmp;*.tga\0All Files\0*.*\0", windowHandle);
+							if (!file.empty())
+							{
+								std::wstring rel = HEIN::EditorUtils::MakeRelativePath(file);
+								std::string relStr = StringUtils::ToString(rel);
+								std::replace(relStr.begin(), relStr.end(), '\\', '/');
+								slot.customTexturePath = relStr;
+
+								ID3D11Device* device = gameContext.deviceResources.GetD3DDevice();
+								if (device)
+								{
+									ResolveTextureSRV(device, slot.customTexturePath);
+								}
+							}
+						}
+						if (!slot.customTexturePath.empty())
+						{
+							ImGui::SameLine();
+							if (ImGui::Button("Clear##SpriteTex"))
+							{
+								slot.customTexturePath.clear();
+							}
+
+							ID3D11Device* device = gameContext.deviceResources.GetD3DDevice();
+							if (device)
+							{
+								ID3D11ShaderResourceView* srv = ResolveTextureSRV(device, slot.customTexturePath);
+								if (srv)
+								{
+									ImGui::SameLine();
+									ImGui::Image(reinterpret_cast<ImTextureID>(srv), ImVec2(20.0f, 20.0f));
+								}
+							}
+						}
+						else
+						{
+							ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.35f, 1.0f), "No texture selected. Click Browse to pick a sprite.");
+						}
+						ImGui::Spacing();
+					}
+					else
+					{
+						if (ImGui::TreeNode("Optional: Custom Noise Texture Override"))
+						{
+							char texBuf[256];
+							strncpy_s(texBuf, slot.customTexturePath.c_str(), sizeof(texBuf) - 1);
+							if (ImGui::InputText("Noise Texture", texBuf, sizeof(texBuf)))
+							{
+								slot.customTexturePath = texBuf;
+								std::replace(slot.customTexturePath.begin(), slot.customTexturePath.end(), '\\', '/');
+								ID3D11Device* device = gameContext.deviceResources.GetD3DDevice();
+								if (device && !slot.customTexturePath.empty())
+								{
+									ResolveTextureSRV(device, slot.customTexturePath);
+								}
+							}
+							ImGui::SameLine();
+							if (ImGui::Button("Browse##CustomNoiseTex"))
+							{
+								HWND windowHandle = gameContext.deviceResources.GetWindow();
+								std::wstring file = HEIN::EditorUtils::OpenFileDialog(
+									L"Texture Files\0*.png;*.dds;*.jpg;*.jpeg;*.bmp;*.tga\0All Files\0*.*\0", windowHandle);
+								if (!file.empty())
+								{
+									std::wstring rel = HEIN::EditorUtils::MakeRelativePath(file);
+									std::string relStr = StringUtils::ToString(rel);
+									std::replace(relStr.begin(), relStr.end(), '\\', '/');
+									slot.customTexturePath = relStr;
+
+									ID3D11Device* device = gameContext.deviceResources.GetD3DDevice();
+									if (device)
+									{
+										ResolveTextureSRV(device, slot.customTexturePath);
+									}
+								}
+							}
+							if (!slot.customTexturePath.empty())
+							{
+								ImGui::SameLine();
+								if (ImGui::Button("Clear##CustomNoiseTex"))
+								{
+									slot.customTexturePath.clear();
+								}
+							}
+							ImGui::TreePop();
+						}
 					}
 
 					int blendIdx = static_cast<int>(slot.blendMode);
@@ -1817,8 +1981,27 @@ void ParticleComponent::ApplyDefaultCombatPreset()
 					ImGui::ColorEdit4("Start Color", &slot.startColor.x, ImGuiColorEditFlags_Float);
 					ImGui::ColorEdit4("End Color", &slot.endColor.x, ImGuiColorEditFlags_Float);
 					ImGui::DragFloat("Emissive Intensity", &slot.shaderParams.x, 0.1f, 0.1f, 10.0f, "%.1f");
-					ImGui::DragFloat("Noise Scale", &slot.shaderParams.y, 0.05f, 0.1f, 10.0f, "%.2f");
-					ImGui::DragFloat("Erosion / Ring Sharpness", &slot.shaderParams.z, 0.05f, 0.0f, 5.0f, "%.2f");
+					if (slot.proceduralStyle == ParticleProceduralStyle::TexturedSprite)
+					{
+						ImGui::TextColored(ImVec4(0.4f, 0.85f, 0.4f, 1.0f), "Sprite Modulation: Start/End Color modulates texture RGBA");
+					}
+					else if (slot.proceduralStyle == ParticleProceduralStyle::Square ||
+						slot.proceduralStyle == ParticleProceduralStyle::ShockRing ||
+						slot.proceduralStyle == ParticleProceduralStyle::Diamond ||
+						slot.proceduralStyle == ParticleProceduralStyle::FourPointStar ||
+						slot.proceduralStyle == ParticleProceduralStyle::Octagon ||
+						slot.proceduralStyle == ParticleProceduralStyle::Cross ||
+						slot.proceduralStyle == ParticleProceduralStyle::Hexagon ||
+						slot.proceduralStyle == ParticleProceduralStyle::Triangle )
+					{
+						ImGui::DragFloat("Noise Scale", &slot.shaderParams.y, 0.05f, 0.1f, 10.0f, "%.2f");
+						ImGui::SliderFloat("Shape Fill (0=Hollow, 1=Solid)", &slot.shaderParams.z, 0.0f, 1.0f, "%.2f");
+					}
+					else
+					{
+						ImGui::DragFloat("Noise Scale", &slot.shaderParams.y, 0.05f, 0.1f, 10.0f, "%.2f");
+						ImGui::DragFloat("Erosion / Ring Sharpness", &slot.shaderParams.z, 0.05f, 0.0f, 5.0f, "%.2f");
+					}
 
 					if (ImGui::Button("Test Emit This Slot"))
 					{
@@ -1887,6 +2070,28 @@ void ParticleComponent::ApplyDefaultCombatPreset()
 				if (ImGui::Combo("Trail Blend Mode", &trailBlendIdx, trailBlendNames, 2))
 				{
 					m_trail.blendMode = static_cast<ParticleBlendMode>(trailBlendIdx);
+				}
+
+				char trailShaderBuf[64];
+				strncpy_s(trailShaderBuf, m_trail.shaderName.c_str(), sizeof(trailShaderBuf) - 1);
+				if (ImGui::InputText("Trail Pixel Shader", trailShaderBuf, sizeof(trailShaderBuf)))
+				{
+					m_trail.shaderName = trailShaderBuf;
+				}
+				ImGui::SameLine();
+				if (ImGui::Button("Browse##TrailShader"))
+				{
+					HWND windowHandle = gameContext.deviceResources.GetWindow();
+					std::wstring file = HEIN::EditorUtils::OpenFileDialog(
+						L"Shader Files\0*.cso;*.hlsl\0All Files\0*.*\0", windowHandle);
+					if (!file.empty())
+					{
+						std::wstring rel = HEIN::EditorUtils::MakeRelativePath(file);
+						std::string relStr = StringUtils::ToString(rel);
+						std::replace(relStr.begin(), relStr.end(), '\\', '/');
+						size_t lastSlash = relStr.find_last_of("/\\");
+						m_trail.shaderName = (lastSlash != std::string::npos) ? relStr.substr(lastSlash + 1) : relStr;
+					}
 				}
 
 				ImGui::DragFloat("Trail Lifetime", &m_trail.lifetime, 0.01f, 0.05f, 1.5f, "%.2f s");
@@ -1977,6 +2182,19 @@ void ParticleComponent::ApplyDefaultCombatPreset()
 	{
 		float dt = unscaledDeltaTime * m_previewTimeScale;
 		m_previewPool.simTime += dt;
+
+		// - Count Active Preview Billboard Particles
+		size_t activeCount = 0;
+		for (size_t i = 0; i < kMaxParticles; ++i)
+		{
+			const auto& seed = m_previewPool.cpuSeeds[i];
+			float age = m_previewPool.simTime - seed.spawnTime;
+			if (seed.lifetime > 0.001f && age >= 0.0f && age < seed.lifetime)
+			{
+				++activeCount;
+			}
+		}
+		m_previewPool.activeCount = activeCount;
 
 		// - Auto-looping burst timer
 		if (m_previewAutoLoop)

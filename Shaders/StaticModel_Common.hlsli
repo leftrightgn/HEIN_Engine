@@ -55,7 +55,23 @@ cbuffer cbLighting : register(b1)
     int PointLightCount;
     float3 PointLightPad;
     PointLightData PointLights[8];
+
+    // L1 Spherical Harmonics Indirect Irradiance (Red, Green, Blue)
+    float4 SH_Ar;
+    float4 SH_Ag;
+    float4 SH_Ab;
+    float4 IndirectParams;
 };
+
+float3 EvaluateSH2Irradiance(float3 N)
+{
+    float4 normalSH = float4(N, 1.0f);
+    float3 shLight;
+    shLight.r = dot(SH_Ar, normalSH);
+    shLight.g = dot(SH_Ag, normalSH);
+    shLight.b = dot(SH_Ab, normalSH);
+    return max(0.0f, shLight);
+}
 
 // ==============================================================================
 // STRUCTURES

@@ -33,12 +33,12 @@ namespace HEIN
         ActorManager* m_actorManager = nullptr;
         SkinnedModelComponent* m_skinnedModel = nullptr;
         TerrainColliderComponent* m_terrain = nullptr;
-        std::vector<MeshColliderComponent*> m_meshColliders; // Updated line
+        std::vector<MeshColliderComponent*> m_meshColliders;
         std::vector<AABBColliderComponent*> m_environmentAABBs;
 
         bool m_enabled = true;
         float m_globalIKWeight = 1.0f;
-        float m_pelvisOffset = 0.0f; // Added line
+        float m_pelvisOffset = 0.0f;
 
         std::vector<IKChain> m_ikChains;
 
@@ -75,6 +75,6 @@ namespace HEIN
             int rootIdx, int midIdx, int effectorIdx, int toeIdx,
             const DirectX::SimpleMath::Matrix& worldMatrix,
             float weight, float heightOffset, bool alignToTerrain,
-            float deltaTime, float& currentOffset, DirectX::SimpleMath::Vector3& currentNormal, DirectX::SimpleMath::Vector3& lastHingeAxis); // Updated line
+            float deltaTime, float& currentOffset, DirectX::SimpleMath::Vector3& currentNormal, DirectX::SimpleMath::Vector3& lastHingeAxis);
     };
 }

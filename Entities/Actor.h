@@ -77,6 +77,12 @@ namespace HEIN
 			const DirectX::SimpleMath::Matrix& proj
 		);
 
+		void DrawDepthOnly(
+			GameContext& gameContext,
+			const DirectX::SimpleMath::Matrix& view,
+			const DirectX::SimpleMath::Matrix& proj
+		);
+
 		void DrawTransparent(
 			GameContext& gameContext,
 			const DirectX::SimpleMath::Matrix& view,

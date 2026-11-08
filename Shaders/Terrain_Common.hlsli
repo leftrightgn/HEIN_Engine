@@ -38,6 +38,22 @@ cbuffer lightBuffer : register(b1)
     int pointLightCount;
     float3 pointLightPad;
     TerrainPointLightData pointLights[8];
+
+    // L1 Spherical Harmonics Indirect Irradiance (Red, Green, Blue)
+    float4 SH_Ar;
+    float4 SH_Ag;
+    float4 SH_Ab;
+    float4 indirectParams;
+}
+
+float3 EvaluateSH2Irradiance(float3 N)
+{
+    float4 normalSH = float4(N, 1.0f);
+    float3 shLight;
+    shLight.r = dot(SH_Ar, normalSH);
+    shLight.g = dot(SH_Ag, normalSH);
+    shLight.b = dot(SH_Ab, normalSH);
+    return max(0.0f, shLight);
 }
 
 //  Struct (Data format for moving vertices through pipeline)
@@ -54,13 +70,13 @@ struct VertexInputType
 
 struct PixelInputType
 {
-    float4 position : SV_POSITION;
-    float2 tex      : TEXCOORD0;
-    float  viewZ    : TEXCOORD1;
-    float3 normal   : NORMAL;
-    float3 tangent  : TANGENT;
-    float3 binormal : BINORMAL;
-    float4 color    : COLOR;
+    float4 position  : SV_POSITION;
+    float2 tex       : TEXCOORD0;
+    float  viewZ     : TEXCOORD1;
+    float3 normal    : NORMAL;
+    float3 tangent   : TANGENT;
+    float3 binormal  : BINORMAL;
+    float4 color     : COLOR;
     float4 shadowPos : TEXCOORD2;
-    float3 worldPos : TEXCOORD3;
+    float3 worldPos  : TEXCOORD3;
 };

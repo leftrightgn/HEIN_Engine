@@ -188,10 +188,13 @@ float3 ReconstructWorldPos(float2 uv, float zNdc)
 float EvalDepthSSAO(float2 uv, float centerZ, float2 pixelPos)
 {
     float result = 1.0f;
-    float centerLinearZ = LinearizeDepth(centerZ);
 
-    if (EnableSSAO != 0 && centerZ < 0.9998f && SSAOIntensity > 0.001f && centerLinearZ <= 600.0f)
+    [branch]
+    if (EnableSSAO != 0 && SSAOIntensity > 0.001f)
     {
+        float centerLinearZ = LinearizeDepth(centerZ);
+        float skyOrFarMask = (centerZ < 0.9998f && centerLinearZ <= 600.0f) ? 1.0f : 0.0f;
+
         float angle = InterleavedGradientNoise(pixelPos) * 6.2831853f;
         float s = sin(angle);
         float c = cos(angle);
@@ -228,7 +231,7 @@ float EvalDepthSSAO(float2 uv, float centerZ, float2 pixelPos)
 
         occlusion = (occlusion / 8.0f) * SSAOIntensity;
         float distanceFade = 1.0f - smoothstep(250.0f, 550.0f, centerLinearZ);
-        result = saturate(1.0f - occlusion * distanceFade);
+        result = saturate(1.0f - occlusion * distanceFade * skyOrFarMask);
     }
 
     return result;
@@ -287,7 +290,9 @@ void EvalAtmosphereAndVolumetricFog(
     float  rayDist  = length(toPixel);
     float3 rayDir   = toPixel / max(rayDist, 0.0001f);
 
-    float marchEndDist = min(rayDist, FogMaxDistance);
+    // Clamp volumetric raymarch to the active shadow cascade domain
+    float volumetricMaxDist = min(FogMaxDistance, 350.0f);
+    float marchEndDist = min(rayDist, volumetricMaxDist);
     float marchStartDist = min(FogStartDistance, marchEndDist);
     float totalMarchLen = max(0.0f, marchEndDist - marchStartDist);
 
@@ -313,8 +318,9 @@ void EvalAtmosphereAndVolumetricFog(
         return;
     }
 
-    int steps = clamp(FogRaymarchSteps, 8, 32);
-    float stepSize = totalMarchLen / (float)steps;
+    // Steps can be configured between 8 and 24 to match or exceed 32 linear steps
+    int steps = clamp(FogRaymarchSteps, 8, 24);
+    float invSteps = 1.0f / (float)steps;
     float jitter = InterleavedGradientNoise(pixelPos);
 
     float  transmittance = 1.0f;
@@ -324,11 +330,24 @@ void EvalAtmosphereAndVolumetricFog(
     [loop]
     for (int i = 0; i < steps; ++i)
     {
-        float t = marchStartDist + ((float)i + jitter) * stepSize;
+        // Quadratic distribution clusters samples near camera to eliminate banding
+        float normStep = ((float)i + jitter) * invSteps;
+        float normStepNext = ((float)i + 1.0f + jitter) * invSteps;
+        float t = marchStartDist + totalMarchLen * (normStep * normStep);
+        float tNext = marchStartDist + totalMarchLen * min(normStepNext * normStepNext, 1.0f);
+        float stepSize = max(tNext - t, 0.05f);
+
         float3 samplePos = CameraPos + rayDir * t;
 
+        // Altitude density calculated first
         float heightAboveBase = max(0.0f, samplePos.y - FogBaseHeight);
         float localDensity = FogDensity * exp(-FogHeightFalloff * heightAboveBase);
+
+        // Pre-prune: skip noise and shadow taps if sample is above fog ceiling
+        if (localDensity <= 0.00001f)
+        {
+            continue;
+        }
 
         if (FogNoiseAmount > 0.001f)
         {
@@ -336,21 +355,31 @@ void EvalAtmosphereAndVolumetricFog(
             localDensity *= lerp(1.0f, n * 1.65f, saturate(FogNoiseAmount));
         }
 
-        if (localDensity > 0.00001f)
+        float shadowVis = SampleShadowVisibilityAtWorldPos(samplePos, CameraPos, 350.0f);
+        float3 godRayLight = FogInscatterColor * LightColor * (shadowVis * phase * FogLightShaftIntensity);
+        float3 stepLight = FogColor + godRayLight;
+
+        float stepTransmittance = exp(-localDensity * stepSize);
+        accumScatter += transmittance * (1.0f - stepTransmittance) * stepLight;
+        transmittance *= stepTransmittance;
+
+        if (transmittance < 0.01f)
         {
-            float shadowVis = SampleShadowVisibilityAtWorldPos(samplePos, CameraPos, 500.0f);
-            float3 godRayLight = FogInscatterColor * LightColor * (shadowVis * phase * FogLightShaftIntensity);
-            float3 stepLight = FogColor + godRayLight;
-
-            float stepTransmittance = exp(-localDensity * stepSize);
-            accumScatter += transmittance * (1.0f - stepTransmittance) * stepLight;
-            transmittance *= stepTransmittance;
-
-            if (transmittance < 0.01f)
-            {
-                break;
-            }
+            break;
         }
+    }
+
+    // Analytical atmospheric tail for distant geometry beyond shadow cascade limit
+    if (rayDist > volumetricMaxDist && FogMaxDistance > volumetricMaxDist)
+    {
+        float tailEndDist = min(rayDist, FogMaxDistance);
+        float tailLen = max(0.0f, tailEndDist - volumetricMaxDist);
+        float avgHeight = max(0.0f, ((CameraPos.y + worldPos.y) * 0.5f) - FogBaseHeight);
+        float tailDensity = FogDensity * exp(-FogHeightFalloff * avgHeight);
+        float tailTransmittance = exp(-tailDensity * tailLen);
+
+        accumScatter += transmittance * (1.0f - tailTransmittance) * FogColor;
+        transmittance *= tailTransmittance;
     }
 
     outInscatter     = accumScatter;
@@ -503,11 +532,15 @@ float3 TonemapFilmicPunchy(float3 color)
 
 float3 ApplyTonemapper(float3 hdrColor, int mode)
 {
-    if (mode == 0)      return TonemapACES(hdrColor);
-    else if (mode == 1) return TonemapPBRNeutral(hdrColor);
-    else if (mode == 2) return TonemapFilmicPunchy(hdrColor);
-    else if (mode == 3) return saturate(hdrColor / (1.0f + hdrColor));
-    else                return saturate(hdrColor);
+    [branch]
+    switch (mode)
+    {
+        case 0: return TonemapACES(hdrColor);
+        case 1: return TonemapPBRNeutral(hdrColor);
+        case 2: return TonemapFilmicPunchy(hdrColor);
+        case 3: return saturate(hdrColor / (1.0f + hdrColor));
+        default: return saturate(hdrColor);
+    }
 }
 
 // Luminance Heat-Map False Color Visualizer for Exposure Debugging
@@ -518,9 +551,10 @@ float3 EvalExposureHeatMap(float lum)
     float3 c1 = float3(0.15f, 0.75f, 0.35f); // Proper mid-gray green
     float3 c2 = float3(0.95f, 0.85f, 0.15f); // Bright highlight yellow
     float3 c3 = float3(0.98f, 0.15f, 0.15f); // Clipped HDR red
-    if (t < 0.33f)      return lerp(c0, c1, t / 0.33f);
-    else if (t < 0.66f) return lerp(c1, c2, (t - 0.33f) / 0.33f);
-    else                return lerp(c2, c3, (t - 0.66f) / 0.34f);
+    float3 col01 = lerp(c0, c1, saturate(t / 0.33f));
+    float3 col12 = lerp(c1, c2, saturate((t - 0.33f) / 0.33f));
+    float3 col23 = lerp(c2, c3, saturate((t - 0.66f) / 0.34f));
+    return (t < 0.33f) ? col01 : ((t < 0.66f) ? col12 : col23);
 }
 
 float4 main(VSOutput input) : SV_TARGET
@@ -532,6 +566,20 @@ float4 main(VSOutput input) : SV_TARGET
     float3 rawSceneHDR = SceneColorTex.SampleLevel(LinearClampSampler, uv, 0).rgb;
     float  zNdc        = SceneDepthTex.SampleLevel(PointClampSampler, uv, 0).r;
 
+    // Fast-path early returns for raw buffers to avoid executing entire post-processing pipeline
+    [branch]
+    if (DebugViewMode == 1) // Raw Scene HDR (Clamped)
+    {
+        return float4(saturate(rawSceneHDR), 1.0f);
+    }
+    [branch]
+    if (DebugViewMode == 2) // Linear Depth
+    {
+        float linD = saturate(LinearizeDepth(zNdc) / max(FogMaxDistance, 100.0f));
+        return float4(linD.xxx, 1.0f);
+    }
+
+    [branch]
     if (EnablePostProcess == 0)
     {
         return float4(saturate(rawSceneHDR), 1.0f);
@@ -540,6 +588,7 @@ float4 main(VSOutput input) : SV_TARGET
     // Sample Scene Color with optional Chromatic Aberration & Radial Impact Blur
     float3 workingHDR = rawSceneHDR;
 
+    [branch]
     if (EnableChromaticAberration != 0 && ChromaticAberration > 0.0001f)
     {
         float2 centerOffset = uv - float2(0.5f, 0.5f);
@@ -549,6 +598,7 @@ float4 main(VSOutput input) : SV_TARGET
         workingHDR.b = SceneColorTex.SampleLevel(LinearClampSampler, saturate(uv - caOffset), 0).b;
     }
 
+    [branch]
     if (EnableRadialBlur != 0 && RadialBlurStrength > 0.0001f)
     {
         float2 blurVec = (RadialBlurCenter - uv) * RadialBlurStrength;
@@ -562,6 +612,7 @@ float4 main(VSOutput input) : SV_TARGET
     }
 
     // Contrast-Adaptive Sharpening (CAS 4-Tap Neighbor Filter)
+    [branch]
     if (EnableSharpen != 0 && SharpenStrength > 0.001f)
     {
         float3 n = SceneColorTex.SampleLevel(LinearClampSampler, uv + float2(0.0f, -InvViewportSize.y), 0).rgb;
@@ -584,6 +635,7 @@ float4 main(VSOutput input) : SV_TARGET
 
     // Composite Dual-Filter 4-Mip HDR Bloom
     float3 bloomContribution = float3(0.0f, 0.0f, 0.0f);
+    [branch]
     if (EnableBloom != 0 && BloomIntensity > 0.0001f)
     {
         bloomContribution = BloomTex.SampleLevel(LinearClampSampler, uv, 0).rgb * BloomTint * BloomIntensity;
@@ -591,12 +643,14 @@ float4 main(VSOutput input) : SV_TARGET
     }
 
     // White Balance (Temperature & Tint)
+    [branch]
     if (EnableWhiteBalance != 0 && (abs(Temperature) > 0.01f || abs(Tint) > 0.01f))
     {
         workingHDR = ApplyWhiteBalance(workingHDR, Temperature, Tint);
     }
 
     // Global Color Adjustments (Exposure, Color Filter, Contrast, Hue Shift, Saturation)
+    [branch]
     if (EnableColorGrading != 0)
     {
         workingHDR *= exp2(PostExposure);
@@ -614,12 +668,14 @@ float4 main(VSOutput input) : SV_TARGET
     }
 
     // DaVinci 3-Way Color Grading Wheels (Lift / Gamma / Gain)
+    [branch]
     if (EnableLiftGammaGain != 0)
     {
         workingHDR = ApplyLiftGammaGain(workingHDR, Lift, Gamma, Gain);
     }
 
     // Split Toning
+    [branch]
     if (EnableSplitToning != 0)
     {
         workingHDR = ApplySplitToning(workingHDR, ShadowTint, HighlightTint, SplitBalance);
@@ -629,6 +685,7 @@ float4 main(VSOutput input) : SV_TARGET
     float3 gradedLDR = ApplyTonemapper(workingHDR, TonemapMode);
 
     // Vignette
+    [branch]
     if (EnableVignette != 0 && VignetteIntensity > 0.001f)
     {
         float2 centered = (uv - float2(0.5f, 0.5f)) * float2(ViewportSize.x / max(ViewportSize.y, 1.0f), 1.0f);
@@ -638,6 +695,7 @@ float4 main(VSOutput input) : SV_TARGET
     }
 
     // Cinematic Film Grain
+    [branch]
     if (EnableFilmGrain != 0 && FilmGrainIntensity > 0.0001f)
     {
         float grain = InterleavedGradientNoise(pixelPos + frac(Time * 60.0f) * 100.0f) * 2.0f - 1.0f;
@@ -647,16 +705,8 @@ float4 main(VSOutput input) : SV_TARGET
     // ------------------------------------------------------------------
     // VIEWPORT BUFFER VISUALIZATION & INTERACTIVE SPLIT-SCREEN WIPE
     // ------------------------------------------------------------------
-    if (DebugViewMode == 1) // Raw Scene HDR (Clamped)
-    {
-        return float4(saturate(rawSceneHDR), 1.0f);
-    }
-    else if (DebugViewMode == 2) // Linear Depth
-    {
-        float linD = saturate(LinearizeDepth(zNdc) / max(FogMaxDistance, 100.0f));
-        return float4(linD.xxx, 1.0f);
-    }
-    else if (DebugViewMode == 3) // SSAO Contact Occlusion Mask
+    [branch]
+    if (DebugViewMode == 3) // SSAO Contact Occlusion Mask
     {
         return float4(ssaoMask.xxx, 1.0f);
     }

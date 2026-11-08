@@ -3,6 +3,9 @@
 #include "Components/ColliderComponent/ColliderComponent.h"
 #include "Components/SocketAttachmentComponent.h"
 #include "Components/TransformComponent.h"
+#include "Components/LightComponent.h"
+#include "Components/FogComponent.h"
+#include "Camera/CameraController.h"
 #include "Framework/GameContext.h"
 
 
@@ -127,12 +130,150 @@ void HEIN::ActorManager::UpdateAllHierarchies()
         }
     }
 }
+void HEIN::ActorManager::RefreshLightingCache(const DirectX::BoundingFrustum* cameraFrustum)
+{
+    m_cachedLighting.directionalLight = nullptr;
+    m_cachedLighting.pointLightCount = 0;
+    m_cachedLighting.fog = nullptr;
+    memset(m_cachedLighting.pointLights, 0, sizeof(m_cachedLighting.pointLights));
+
+    for (const auto& pair : m_actors)
+    {
+        if (!pair.second || !pair.second->IsActive()) continue;
+
+        if (!m_cachedLighting.fog)
+        {
+            m_cachedLighting.fog = pair.second->GetComponent<HEIN::FogComponent>();
+        }
+
+        if (auto* lc = pair.second->GetComponent<HEIN::LightComponent>())
+        {
+            if (lc->GetLightType() == HEIN::LightType::Directional && !m_cachedLighting.directionalLight)
+            {
+                m_cachedLighting.directionalLight = lc;
+            }
+            else if (lc->GetLightType() == HEIN::LightType::Point && m_cachedLighting.pointLightCount < 8)
+            {
+                // Frustum cull point light if camera frustum is provided
+                if (cameraFrustum != nullptr && !lc->IntersectsFrustum(*cameraFrustum))
+                {
+                    continue;
+                }
+
+                auto* trans = pair.second->GetComponent<HEIN::TransformComponent>();
+                if (trans)
+                {
+                    int idx = m_cachedLighting.pointLightCount;
+                    m_cachedLighting.pointLights[idx].Position = trans->GetWorldMatrix().Translation();
+                    m_cachedLighting.pointLights[idx].Range = lc->GetRange();
+                    m_cachedLighting.pointLights[idx].ColorAndIntensity = DirectX::SimpleMath::Vector4(
+                        lc->GetColor().x, lc->GetColor().y, lc->GetColor().z, lc->GetIntensity()
+                    );
+                    m_cachedLighting.pointLightCount++;
+                }
+            }
+        }
+    }
+
+    // Compute Order-1 Spherical Harmonics (L1 SH2) Indirect Lighting Probe
+    DirectX::SimpleMath::Vector3 skyColor(0.46f, 0.50f, 0.58f);
+    DirectX::SimpleMath::Vector3 groundColor(0.24f, 0.22f, 0.26f);
+    DirectX::SimpleMath::Vector3 dirLightDir(0.0f, -1.0f, 0.0f);
+    DirectX::SimpleMath::Vector3 dirLightColor(1.0f, 1.0f, 1.0f);
+    float dirLightIntensity = 1.0f;
+    float bounceIntensity = 1.0f;
+    float specOcclusion = 1.0f;
+    float wrapDiffuse = 0.2f;
+
+    if (m_cachedLighting.directionalLight)
+    {
+        auto sky = m_cachedLighting.directionalLight->GetSkyAmbientColor();
+        auto ground = m_cachedLighting.directionalLight->GetGroundAmbientColor();
+        auto color = m_cachedLighting.directionalLight->GetColor();
+        skyColor = DirectX::SimpleMath::Vector3(sky.x, sky.y, sky.z);
+        groundColor = DirectX::SimpleMath::Vector3(ground.x, ground.y, ground.z);
+        dirLightColor = DirectX::SimpleMath::Vector3(color.x, color.y, color.z);
+        dirLightIntensity = m_cachedLighting.directionalLight->GetIntensity();
+        bounceIntensity = m_cachedLighting.directionalLight->GetIndirectBounceIntensity();
+        specOcclusion = m_cachedLighting.directionalLight->GetSpecularOcclusion();
+        wrapDiffuse = m_cachedLighting.directionalLight->GetWrapDiffuse();
+
+        if (auto* owner = m_cachedLighting.directionalLight->GetOwner())
+        {
+            if (auto* trans = owner->GetComponent<HEIN::TransformComponent>())
+            {
+                dirLightDir = trans->GetWorldMatrix().Forward();
+                dirLightDir.Normalize();
+            }
+        }
+    }
+
+    // Direction opposite to sunlight receives indirect bounce off stage surfaces
+    DirectX::SimpleMath::Vector3 bounceDir = -dirLightDir;
+    DirectX::SimpleMath::Vector3 sunBounce = dirLightColor * (dirLightIntensity * bounceIntensity * 0.25f);
+
+    // Sum ambient contribution from visible point lights into probe DC term
+    DirectX::SimpleMath::Vector3 pointLightAmbient(0.0f, 0.0f, 0.0f);
+    for (int i = 0; i < m_cachedLighting.pointLightCount; ++i)
+    {
+        DirectX::SimpleMath::Vector3 ptColor(
+            m_cachedLighting.pointLights[i].ColorAndIntensity.x,
+            m_cachedLighting.pointLights[i].ColorAndIntensity.y,
+            m_cachedLighting.pointLights[i].ColorAndIntensity.z
+        );
+        float ptIntensity = m_cachedLighting.pointLights[i].ColorAndIntensity.w;
+        pointLightAmbient += ptColor * (ptIntensity * 0.05f);
+    }
+
+    DirectX::SimpleMath::Vector3 dc = (skyColor + groundColor) * 0.5f + sunBounce * 0.25f + pointLightAmbient;
+    DirectX::SimpleMath::Vector3 gy = (skyColor - groundColor) * 0.5f;
+    DirectX::SimpleMath::Vector3 gBounce = sunBounce * 0.5f;
+
+    m_cachedLighting.SH_Ar = DirectX::SimpleMath::Vector4(gBounce.x * bounceDir.x, gy.x + gBounce.x * bounceDir.y, gBounce.x * bounceDir.z, dc.x);
+    m_cachedLighting.SH_Ag = DirectX::SimpleMath::Vector4(gBounce.y * bounceDir.x, gy.y + gBounce.y * bounceDir.y, gBounce.y * bounceDir.z, dc.y);
+    m_cachedLighting.SH_Ab = DirectX::SimpleMath::Vector4(gBounce.z * bounceDir.x, gy.z + gBounce.z * bounceDir.y, gBounce.z * bounceDir.z, dc.z);
+    m_cachedLighting.indirectParams = DirectX::SimpleMath::Vector4(bounceIntensity, specOcclusion, wrapDiffuse, 0.0f);
+}
+
 void HEIN::ActorManager::Draw3D(
     GameContext& gameContext,
     const DirectX::SimpleMath::Matrix& view, 
     const DirectX::SimpleMath::Matrix& proj
 )
 {
+    // Build camera frustum for culling active point lights and actors
+    DirectX::SimpleMath::Matrix cullingView = view;
+    DirectX::SimpleMath::Matrix cullingProj = proj;
+
+    if (gameContext.mainCamera != nullptr)
+    {
+        cullingView = gameContext.mainCamera->GetView();
+
+        D3D11_VIEWPORT vp = gameContext.deviceResources.GetScreenViewport();
+        float aspect = (vp.Height > 0.0f) ? (vp.Width / vp.Height) : (1280.0f / 720.0f);
+        float fov = gameContext.mainCamera->GetFov();
+        if (fov <= 0.0f) fov = DirectX::XM_PI / 4.0f;
+
+        cullingProj = DirectX::SimpleMath::Matrix::CreatePerspectiveFieldOfView(
+            fov, aspect, 0.1f, 5000.0f
+        );
+    }
+
+    DirectX::BoundingFrustum worldFrustum(cullingProj, true);
+    DirectX::SimpleMath::Matrix camWorld;
+    if (std::abs(cullingView.Determinant()) < 1e-6f)
+        camWorld = DirectX::SimpleMath::Matrix::Identity;
+    else
+        camWorld = cullingView.Invert();
+
+    worldFrustum.Transform(worldFrustum, camWorld);
+    DirectX::XMVECTOR q = DirectX::XMLoadFloat4(&worldFrustum.Orientation);
+    q = DirectX::XMQuaternionNormalize(q);
+    DirectX::XMStoreFloat4(&worldFrustum.Orientation, q);
+
+    // Cache active lighting environment once for all 3D mesh and terrain components
+    RefreshLightingCache(gameContext.enableFrustumCulling ? &worldFrustum : nullptr);
+
     // Draw all opaque 3D components for non-ghost actors
     for (std::pair<const HEIN::ActorID, std::unique_ptr<HEIN::Actor>>& pair : m_actors)
     {
@@ -157,6 +298,22 @@ void HEIN::ActorManager::Draw3D(
         if (pair.second)
         {
             pair.second->DrawTransparent(gameContext, view, proj);
+        }
+    }
+}
+
+void HEIN::ActorManager::DrawDepthPrePass(
+    GameContext& gameContext,
+    const DirectX::SimpleMath::Matrix& view,
+    const DirectX::SimpleMath::Matrix& proj
+)
+{
+    // Draw depth-only for all active opaque actors
+    for (const auto& pair : m_actors)
+    {
+        if (pair.second && pair.second->IsActive() && pair.second->IsVisible() && pair.second->GetActorType() != HEIN::ActorType::Ghost)
+        {
+            pair.second->DrawDepthOnly(gameContext, view, proj);
         }
     }
 }

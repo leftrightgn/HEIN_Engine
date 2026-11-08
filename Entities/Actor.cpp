@@ -3,6 +3,7 @@
 #include "ActorManager.h"
 #include "Camera/CameraController.h"
 #include "Components/ColliderComponent/ColliderComponent.h"
+#include "Components/LightComponent.h"
 #include "Components/IComponent.h"
 #include "Components/SkinnedModelComponent.h"
 #include "Components/TransformComponent.h"
@@ -64,12 +65,14 @@ void HEIN::Actor::Draw(GameContext& gameContext, const DirectX::SimpleMath::Matr
 	TransformComponent* transform = GetComponent<TransformComponent>();
 	if (!transform) return;
 
-	// Collider-based Frustum Culling
+	// Frustum Culling (Colliders, or LightComponent if no colliders attached)
 	bool isPlayer = (m_type == ActorType::Player || m_type == ActorType::Ghost);
 	if (!isPlayer && gameContext.enableFrustumCulling && m_enableFrustumCulling)
 	{
 		std::vector<ColliderComponent*> colliders = GetComponents<ColliderComponent>();
-		if (!colliders.empty())
+		LightComponent* lightComp = GetComponent<LightComponent>();
+
+		if (!colliders.empty() || lightComp != nullptr)
 		{
 			DirectX::SimpleMath::Matrix cullingView = view;
 			DirectX::SimpleMath::Matrix cullingProj = proj;
@@ -102,18 +105,25 @@ void HEIN::Actor::Draw(GameContext& gameContext, const DirectX::SimpleMath::Matr
 			q = DirectX::XMQuaternionNormalize(q);
 			DirectX::XMStoreFloat4(&worldFrustum.Orientation, q);
 
-			bool anyColliderVisible = false;
-			for (auto* col : colliders)
+			bool isVisible = false;
+			if (!colliders.empty())
 			{
-				if (col && col->IntersectsFrustum(worldFrustum))
+				for (auto* col : colliders)
 				{
-					anyColliderVisible = true;
-					break;
+					if (col && col->IntersectsFrustum(worldFrustum))
+					{
+						isVisible = true;
+						break;
+					}
 				}
 			}
+			else if (lightComp != nullptr)
+			{
+				isVisible = lightComp->IntersectsFrustum(worldFrustum);
+			}
 
-			// If all colliders on this actor are outside the frustum, skip drawing all components of this actor
-			if (!anyColliderVisible)
+			// If actor bounds are outside the frustum, skip drawing all components of this actor
+			if (!isVisible)
 			{
 				return;
 			}
@@ -127,6 +137,65 @@ void HEIN::Actor::Draw(GameContext& gameContext, const DirectX::SimpleMath::Matr
 		if (!component->Is2D())
 		{
 			component->Draw(gameContext, world, view, proj);
+		}
+	}
+}
+
+void HEIN::Actor::DrawDepthOnly(GameContext& gameContext, const DirectX::SimpleMath::Matrix& view, const DirectX::SimpleMath::Matrix& proj)
+{
+	if (!m_isVisible || !m_isActive) return;
+
+	TransformComponent* transform = GetComponent<TransformComponent>();
+	if (!transform) return;
+
+	// Frustum Culling
+	bool isPlayer = (m_type == ActorType::Player || m_type == ActorType::Ghost);
+	if (!isPlayer && gameContext.enableFrustumCulling && m_enableFrustumCulling)
+	{
+		std::vector<ColliderComponent*> colliders = GetComponents<ColliderComponent>();
+		if (!colliders.empty())
+		{
+			DirectX::SimpleMath::Matrix cullingView = view;
+			DirectX::SimpleMath::Matrix cullingProj = proj;
+
+			if (gameContext.mainCamera != nullptr)
+			{
+				cullingView = gameContext.mainCamera->GetView();
+				D3D11_VIEWPORT vp = gameContext.deviceResources.GetScreenViewport();
+				float aspect = (vp.Height > 0.0f) ? (vp.Width / vp.Height) : (1280.0f / 720.0f);
+				float fov = gameContext.mainCamera->GetFov();
+				if (fov <= 0.0f) fov = DirectX::XM_PI / 4.0f;
+				cullingProj = DirectX::SimpleMath::Matrix::CreatePerspectiveFieldOfView(fov, aspect, 0.1f, 5000.0f);
+			}
+
+			DirectX::BoundingFrustum worldFrustum(cullingProj, true);
+			DirectX::SimpleMath::Matrix camWorld = (std::abs(cullingView.Determinant()) < 1e-6f)
+				? DirectX::SimpleMath::Matrix::Identity
+				: cullingView.Invert();
+			worldFrustum.Transform(worldFrustum, camWorld);
+			DirectX::XMVECTOR q = DirectX::XMLoadFloat4(&worldFrustum.Orientation);
+			q = DirectX::XMQuaternionNormalize(q);
+			DirectX::XMStoreFloat4(&worldFrustum.Orientation, q);
+
+			bool isVisible = false;
+			for (auto* col : colliders)
+			{
+				if (col && col->IntersectsFrustum(worldFrustum))
+				{
+					isVisible = true;
+					break;
+				}
+			}
+			if (!isVisible) return;
+		}
+	}
+
+	DirectX::SimpleMath::Matrix world = transform->GetWorldMatrix();
+	for (auto& component : m_components)
+	{
+		if (!component->Is2D())
+		{
+			component->DrawDepthOnly(gameContext, world, view, proj);
 		}
 	}
 }

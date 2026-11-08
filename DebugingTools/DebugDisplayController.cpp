@@ -267,21 +267,7 @@ namespace HEIN
             int targetW = std::max(1, static_cast<int>(vp.Width));
             int targetH = std::max(1, static_cast<int>(vp.Height));
             m_sceneRenderTarget.Resize(device, targetW, targetH);
-
-            if (gameContext.postProcessSystem != nullptr)
-            {
-                gameContext.postProcessSystem->BeginHDRPass(
-                    device,
-                    context,
-                    gameContext.postProcessSystem->GetSceneHDRTarget(),
-                    targetW,
-                    targetH,
-                    editorClearColor);
-            }
-            else
-            {
-                m_sceneRenderTarget.Begin(context, editorClearColor);
-            }
+            m_sceneRenderTarget.Begin(context, editorClearColor);
 
             float aspectRatio = (vp.Height > 0.0f) ? (vp.Width / vp.Height) : 1.777f;
             float fov = (cameraComp != nullptr) ? cameraComp->GetFov() : (DirectX::XM_PI / 4.0f);
@@ -291,8 +277,6 @@ namespace HEIN
             gameContext.showUI = false; // NO Game HUD in Scene View!
             gameContext.showColliders = m_debugUI.IsShowCollidersEnabled();
 
-            if (skybox) skybox->Draw(gameContext, debugView, m_projMatrix);
-
             if (gameContext.shadowSystem != nullptr)
             {
                 ID3D11ShaderResourceView* shadowSRV = gameContext.shadowSystem->GetShadowMapSRV();
@@ -301,24 +285,20 @@ namespace HEIN
                 context->PSSetSamplers(1, 1, &shadowSampler);
             }
 
+            // Draw all 3D scene geometry
             actorManager.Draw3D(gameContext, debugView, m_projMatrix);
 
-            if (gameContext.postProcessSystem != nullptr)
+            // Draw Skybox AFTER opaque geometry so hardware Early-Z rejects occluded pixels
+            if (skybox)
             {
-                gameContext.postProcessSystem->ExecutePostProcess(
-                    gameContext,
-                    gameContext.postProcessSystem->GetSceneHDRTarget(),
-                    m_sceneRenderTarget.GetRenderTargetView(),
-                    m_sceneRenderTarget.GetViewport(),
-                    debugView,
-                    m_projMatrix);
-
-                // Rebind Scene View LDR RTV + HDR Depth DSV so debug wireframes depth-test against 3D geometry
-                ID3D11RenderTargetView* sceneRTV = m_sceneRenderTarget.GetRenderTargetView();
-                ID3D11DepthStencilView* sceneDSV = gameContext.postProcessSystem->GetSceneHDRTarget().GetDepthStencilView();
-                context->OMSetRenderTargets(1, &sceneRTV, sceneDSV);
-                context->RSSetViewports(1, &m_sceneRenderTarget.GetViewport());
+                skybox->Draw(gameContext, debugView, m_projMatrix);
             }
+
+            // Ensure Scene View RTV and DSV are active for debug wireframes
+            ID3D11RenderTargetView* sceneRTV = m_sceneRenderTarget.GetRenderTargetView();
+            ID3D11DepthStencilView* sceneDSV = m_sceneRenderTarget.GetDepthStencilView();
+            context->OMSetRenderTargets(1, &sceneRTV, sceneDSV);
+            context->RSSetViewports(1, &m_sceneRenderTarget.GetViewport());
 
             // Draw frustum and wireframes in Scene View
             DirectX::BoundingFrustum mainCamFrustum(mainProj, false);
@@ -392,7 +372,20 @@ namespace HEIN
             gameContext.showUI = m_debugUI.IsShowUIEnabled() && !isTransitioning; // Suppress HUD underneath active transition
             gameContext.showColliders = false; // NO Colliders in Game View!
 
-            if (skybox) skybox->Draw(gameContext, mainView, gameProj);
+            if (gameContext.postProcessSystem != nullptr)
+            {
+                // Depth Pre-Pass (Z-Prepass)
+                ID3D11DepthStencilView* gameDSV = gameContext.postProcessSystem->GetGameHDRTarget().GetDepthStencilView();
+                ID3D11RenderTargetView* nullRTV = nullptr;
+                context->OMSetRenderTargets(1, &nullRTV, gameDSV);
+                context->OMSetDepthStencilState(gameContext.postProcessSystem->GetDepthPrepassDSS(), 0);
+                actorManager.DrawDepthPrePass(gameContext, mainView, gameProj);
+
+                // Main 3D Pass: Re-bind Game HDR color RTV with read-only depth
+                ID3D11RenderTargetView* gameHDRRTV = gameContext.postProcessSystem->GetGameHDRTarget().GetRenderTargetView();
+                context->OMSetRenderTargets(1, &gameHDRRTV, gameDSV);
+                context->OMSetDepthStencilState(gameContext.postProcessSystem->GetDepthEqualReadOnlyDSS(), 0);
+            }
 
             if (gameContext.shadowSystem != nullptr)
             {
@@ -403,6 +396,12 @@ namespace HEIN
             }
 
             actorManager.Draw3D(gameContext, mainView, gameProj);
+
+            // Draw Skybox AFTER opaque geometry so hardware Early-Z skips occluded pixels
+            if (skybox)
+            {
+                skybox->Draw(gameContext, mainView, gameProj);
+            }
 
             if (gameContext.postProcessSystem != nullptr)
             {

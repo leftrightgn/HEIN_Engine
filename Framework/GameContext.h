@@ -21,6 +21,7 @@ namespace HEIN {
 	class ShadowSystem;
 	class ActorManager;
 	class PostProcessSystem;
+	class MemoryProfiler;
 }
 
 enum class EditorViewportLayout
@@ -79,6 +80,7 @@ struct GameContext
 	HEIN::ActorManager* actorManager = nullptr;
 	HEIN::ShadowSystem* shadowSystem = nullptr;
 	HEIN::PostProcessSystem* postProcessSystem = nullptr;
+	HEIN::MemoryProfiler* memoryProfiler = nullptr;
 
 	/// @brief Active game viewport (screen-space rect of the gameplay view)
 	D3D11_VIEWPORT gameViewport = {};

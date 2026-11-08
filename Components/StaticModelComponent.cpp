@@ -740,40 +740,29 @@ void HEIN::StaticModelComponent::Draw(
         if (SUCCEEDED(context->Map(m_cbLighting.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
         {
             CB_Lighting* cbLight = (CB_Lighting*)mapped.pData;
-            memset(cbLight->PointLights, 0, sizeof(cbLight->PointLights));
 
-            HEIN::LightComponent* activeLight = nullptr;
-            HEIN::FogComponent* fogComp = nullptr;
-            int ptCount = 0;
+            const HEIN::CachedLightingEnvironment* cachedEnv = gameContext.actorManager ? &gameContext.actorManager->GetCachedLighting() : nullptr;
+            HEIN::LightComponent* activeLight = cachedEnv ? cachedEnv->directionalLight : nullptr;
+            HEIN::FogComponent* fogComp = cachedEnv ? cachedEnv->fog : nullptr;
 
-            for (const auto& pair : gameContext.actorManager->GetAllActors())
+            if (cachedEnv)
             {
-                if (!pair.second || !pair.second->IsActive()) continue;
-
-                if (!fogComp) fogComp = pair.second->GetComponent<HEIN::FogComponent>();
-
-                if (auto* lc = pair.second->GetComponent<HEIN::LightComponent>())
-                {
-                    if (lc->GetLightType() == HEIN::LightType::Directional && !activeLight)
-                    {
-                        activeLight = lc;
-                    }
-                    else if (lc->GetLightType() == HEIN::LightType::Point && ptCount < 8)
-                    {
-                        auto* trans = pair.second->GetComponent<HEIN::TransformComponent>();
-                        if (trans)
-                        {
-                            cbLight->PointLights[ptCount].Position = trans->GetWorldMatrix().Translation();
-                            cbLight->PointLights[ptCount].Range = lc->GetRange();
-                            cbLight->PointLights[ptCount].ColorAndIntensity = DirectX::SimpleMath::Vector4(
-                                lc->GetColor().x, lc->GetColor().y, lc->GetColor().z, lc->GetIntensity()
-                            );
-                            ptCount++;
-                        }
-                    }
-                }
+                cbLight->PointLightCount = cachedEnv->pointLightCount;
+                memcpy(cbLight->PointLights, cachedEnv->pointLights, sizeof(cachedEnv->pointLights));
+                cbLight->SH_Ar = cachedEnv->SH_Ar;
+                cbLight->SH_Ag = cachedEnv->SH_Ag;
+                cbLight->SH_Ab = cachedEnv->SH_Ab;
+                cbLight->IndirectParams = cachedEnv->indirectParams;
             }
-            cbLight->PointLightCount = ptCount;
+            else
+            {
+                cbLight->PointLightCount = 0;
+                memset(cbLight->PointLights, 0, sizeof(cbLight->PointLights));
+                cbLight->SH_Ar = DirectX::SimpleMath::Vector4(0.0f, 0.0f, 0.0f, 0.0f);
+                cbLight->SH_Ag = DirectX::SimpleMath::Vector4(0.0f, 0.0f, 0.0f, 0.0f);
+                cbLight->SH_Ab = DirectX::SimpleMath::Vector4(0.0f, 0.0f, 0.0f, 0.0f);
+                cbLight->IndirectParams = DirectX::SimpleMath::Vector4(1.0f, 1.0f, 0.2f, 0.0f);
+            }
 
             if (activeLight)
             {
@@ -1021,6 +1010,74 @@ void HEIN::StaticModelComponent::DrawShadow(
     context->RSSetState(gameContext.commonStates.CullNone());
     context->OMSetDepthStencilState(gameContext.commonStates.DepthDefault(), 0);
     context->OMSetBlendState(gameContext.commonStates.Opaque(), nullptr, 0xFFFFFFFF);
+}
+
+void HEIN::StaticModelComponent::DrawDepthOnly(
+    GameContext& gameContext,
+    const DirectX::SimpleMath::Matrix& world,
+    const DirectX::SimpleMath::Matrix& view,
+    const DirectX::SimpleMath::Matrix& proj
+)
+{
+    if (!m_isVisible || !m_model || !m_enableDepthPrepass) return;
+
+    ID3D11Device* device = gameContext.deviceResources.GetD3DDevice();
+    ID3D11DeviceContext* context = gameContext.deviceResources.GetD3DDeviceContext();
+    if (!device || !context) return;
+
+    if (!m_vertexShader || !m_cbMatrices)
+    {
+        InitializeShaders(device);
+    }
+    if (!m_vertexShader || !m_cbMatrices) return;
+
+    context->VSSetShader(m_vertexShader.Get(), nullptr, 0);
+    context->PSSetShader(nullptr, nullptr, 0);
+
+    size_t meshCount = m_model->meshes.size();
+    for (size_t i = 0; i < meshCount; ++i)
+    {
+        const auto& mesh = m_model->meshes[i];
+        if (!mesh) continue;
+
+        DirectX::SimpleMath::Matrix meshWorld = world;
+        if (!m_model->bones.empty() && m_drawBones && mesh->boneIndex != DirectX::ModelBone::c_Invalid && mesh->boneIndex < m_model->bones.size())
+        {
+            DirectX::SimpleMath::Matrix boneMat(m_drawBones[mesh->boneIndex]);
+            meshWorld = boneMat * world;
+        }
+
+        D3D11_MAPPED_SUBRESOURCE mapped;
+        if (SUCCEEDED(context->Map(m_cbMatrices.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
+        {
+            CB_StaticMatrices* cb = (CB_StaticMatrices*)mapped.pData;
+            cb->World = DirectX::XMMatrixTranspose(meshWorld);
+            cb->WorldViewProj = DirectX::XMMatrixTranspose(meshWorld * view * proj);
+            cb->LightViewProj = DirectX::XMMatrixIdentity();
+            context->Unmap(m_cbMatrices.Get(), 0);
+        }
+
+        context->VSSetConstantBuffers(0, 1, m_cbMatrices.GetAddressOf());
+
+        for (const auto& part : mesh->meshParts)
+        {
+            if (part->isAlpha) continue;
+
+            UINT stride = part->vertexStride;
+            UINT offset = 0;
+            context->IASetVertexBuffers(0, 1, part->vertexBuffer.GetAddressOf(), &stride, &offset);
+            context->IASetIndexBuffer(part->indexBuffer.Get(), part->indexFormat, 0);
+            context->IASetPrimitiveTopology(part->primitiveType);
+
+            auto it = m_inputLayouts.find(part.get());
+            if (it != m_inputLayouts.end() && it->second)
+            {
+                context->IASetInputLayout(it->second.Get());
+            }
+
+            context->DrawIndexed(part->indexCount, part->startIndex, part->vertexOffset);
+        }
+    }
 }
 
 DirectX::SimpleMath::Vector3 HEIN::StaticModelComponent::GetBoneWorldPosition(

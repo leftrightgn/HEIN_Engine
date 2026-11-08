@@ -38,10 +38,7 @@ float4 main(PSInput input) : SV_Target
 
     float span = max(0.0001f, fillEnd - fillStart);
     float u = saturate((uv.x - fillStart) / span);
-    if (fillRightToLeft > 0.5f)
-    {
-        u = 1.0f - u;
-    }
+    u = (fillRightToLeft > 0.5f) ? (1.0f - u) : u;
 
     // Cylindrical vertical bevel and specular ridge across bar height
     float vCentered = abs(uv.y * 2.0f - 1.0f);
@@ -50,9 +47,10 @@ float4 main(PSInput input) : SV_Target
 
     // Base recessed trough (textured or procedural inner channel)
     float4 resultColor;
+    [branch]
     if (hasBgTexture > 0.5f)
     {
-        float4 bgSample = BackgroundTexture.Sample(SpriteSampler, uv);
+        float4 bgSample = BackgroundTexture.SampleLevel(SpriteSampler, uv, 0);
         resultColor = bgSample * bgColor;
     }
     else
@@ -81,7 +79,7 @@ float4 main(PSInput input) : SV_Target
                     float fillU = (fillTexMatchesFrame > 0.5f) ? lerp(fillStart, fillEnd, stretchedU) : stretchedU;
                     fillUV = float2(fillU, uv.y);
                 }
-                texSample = SpriteTexture.Sample(SpriteSampler, fillUV);
+                texSample = SpriteTexture.SampleLevel(SpriteSampler, fillUV, 0);
             }
 
             float distToEdgePixels = abs(fillRatio - u) * (barSizePixels.x * span);
@@ -100,7 +98,7 @@ float4 main(PSInput input) : SV_Target
             if (hasFillTexture > 0.5f)
             {
                 float maskU = (fillTexMatchesFrame > 0.5f) ? uv.x : u;
-                shapeMask = SpriteTexture.Sample(SpriteSampler, float2(maskU, uv.y)).a;
+                shapeMask = SpriteTexture.SampleLevel(SpriteSampler, float2(maskU, uv.y), 0).a;
             }
 
             float trailProgress = saturate((u - fillRatio) / max(0.0001f, trailRatio - fillRatio));

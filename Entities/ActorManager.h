@@ -1,9 +1,24 @@
 #pragma once
 #include "Entities/Actor.h"
-
+#include "Common/ShaderStructures.h"
 
 namespace HEIN
 {
+	class LightComponent;
+	class FogComponent;
+
+	struct CachedLightingEnvironment
+	{
+		LightComponent* directionalLight = nullptr;
+		int pointLightCount = 0;
+		PointLightData pointLights[8] = {};
+		FogComponent* fog = nullptr;
+		DirectX::SimpleMath::Vector4 SH_Ar = DirectX::SimpleMath::Vector4(0.0f, 0.0f, 0.0f, 0.2f);
+		DirectX::SimpleMath::Vector4 SH_Ag = DirectX::SimpleMath::Vector4(0.0f, 0.0f, 0.0f, 0.2f);
+		DirectX::SimpleMath::Vector4 SH_Ab = DirectX::SimpleMath::Vector4(0.0f, 0.0f, 0.0f, 0.2f);
+		DirectX::SimpleMath::Vector4 indirectParams = DirectX::SimpleMath::Vector4(1.0f, 1.0f, 0.2f, 0.0f);
+	};
+
 	// Primary storage container and lifecycle manager for all entities in the scene.
 	// Uses a handle-based memory layout (ActorID map) to ensure memory stability.
 	// Systems pass ActorID (uint32_t) integers instead of raw pointers to prevent dangling references.
@@ -54,6 +69,12 @@ namespace HEIN
 			const DirectX::SimpleMath::Matrix& proj
 		);
 
+		void DrawDepthPrePass(
+			GameContext& gameContext,
+			const DirectX::SimpleMath::Matrix& view,
+			const DirectX::SimpleMath::Matrix& proj
+		);
+
 		void Draw2DAll(
 			GameContext& gameContext
 		);
@@ -78,7 +99,13 @@ namespace HEIN
 
 		void ClearAllActors();
 		void ReleaseEditorResources();
+
+		void RefreshLightingCache(const DirectX::BoundingFrustum* cameraFrustum = nullptr);
+		const CachedLightingEnvironment& GetCachedLighting() const noexcept { return m_cachedLighting; }
+
 	private:
+
+		CachedLightingEnvironment m_cachedLighting = {};
 
 		// internal helper for scene graph map: recursively applies parent transform to children
 		void CascadeTransforms(ActorID parentID);

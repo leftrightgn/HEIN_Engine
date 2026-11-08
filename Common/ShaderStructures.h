@@ -77,5 +77,13 @@ namespace HEIN
 
         // 32 bytes x 8 = 256 bytes: Forward Point Light array
         PointLightData PointLights[8];
+
+        // 48 bytes: L1 Spherical Harmonics Indirect Irradiance Probe (Red, Green, Blue)
+        DirectX::SimpleMath::Vector4 SH_Ar;
+        DirectX::SimpleMath::Vector4 SH_Ag;
+        DirectX::SimpleMath::Vector4 SH_Ab;
+
+        // 16 bytes: Indirect bounce controls (x = bounceIntensity, y = specularOcclusion, z = wrapDiffuse, w = pad)
+        DirectX::SimpleMath::Vector4 IndirectParams;
     };
 }

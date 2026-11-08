@@ -10,7 +10,7 @@ namespace HEIN
 	 * @brief Encapsulates a complete off-screen DirectX 11 render target canvas.
 	 *
 	 * Manages a color texture (with RTV and SRV) and an associated depth-stencil buffer (with DSV and Depth SRV).
-	 * Supports both LDR (DXGI_FORMAT_B8G8R8A8_UNORM) and Linear HDR (DXGI_FORMAT_R16G16B16A16_FLOAT) passes,
+	 * Supports LDR (DXGI_FORMAT_B8G8R8A8_UNORM), Packed HDR (DXGI_FORMAT_R11G11B10_FLOAT), and 64-bit HDR (DXGI_FORMAT_R16G16B16A16_FLOAT) passes,
 	 * plus hardware depth-buffer sampling (DXGI_FORMAT_R24_UNORM_X8_TYPELESS) for screen-space SSAO and Volumetric Fog.
 	 */
 	class OffscreenRenderTarget

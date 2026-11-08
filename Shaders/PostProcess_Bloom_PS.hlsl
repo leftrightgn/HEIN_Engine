@@ -58,6 +58,16 @@ float3 SampleBox13Tap(float2 uv, float2 texel)
     return result;
 }
 
+float3 SampleDualKawase5Tap(float2 uv, float2 texel)
+{
+    float3 center = SourceTex.SampleLevel(LinearClampSampler, uv, 0).rgb * 4.0f;
+    float3 d0 = SourceTex.SampleLevel(LinearClampSampler, uv + texel * float2(-1.0f, -1.0f), 0).rgb;
+    float3 d1 = SourceTex.SampleLevel(LinearClampSampler, uv + texel * float2( 1.0f, -1.0f), 0).rgb;
+    float3 d2 = SourceTex.SampleLevel(LinearClampSampler, uv + texel * float2(-1.0f,  1.0f), 0).rgb;
+    float3 d3 = SourceTex.SampleLevel(LinearClampSampler, uv + texel * float2( 1.0f,  1.0f), 0).rgb;
+    return (center + d0 + d1 + d2 + d3) * 0.125f;
+}
+
 float3 SampleTent9Tap(Texture2D tex, float2 uv, float2 texel)
 {
     float3 s0 = tex.SampleLevel(LinearClampSampler, uv + texel * float2(-1.0f, -1.0f), 0).rgb;
@@ -84,7 +94,7 @@ float4 main(VSOutput input) : SV_TARGET
     }
     else if (PassType == 1)
     {
-        float3 down = SampleBox13Tap(uv, TexelSize);
+        float3 down = SampleDualKawase5Tap(uv, TexelSize);
         return float4(down, 1.0f);
     }
     else

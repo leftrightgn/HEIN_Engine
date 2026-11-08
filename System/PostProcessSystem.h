@@ -28,6 +28,8 @@ public:
     PostProcessSettings& GetDefaultSettings() noexcept { return m_defaultSettings; }
     const PostProcessSettings& GetDefaultSettings() const noexcept { return m_defaultSettings; }
     const PostProcessSettings& GetEvaluatedSettings() const noexcept { return m_evaluatedSettings; }
+    ID3D11DepthStencilState* GetDepthPrepassDSS() const noexcept { return m_depthPrepassDSS.Get(); }
+    ID3D11DepthStencilState* GetDepthEqualReadOnlyDSS() const noexcept { return m_depthEqualReadOnlyDSS.Get(); }
     void TriggerGlobalImpactPulse(float chromaticPeak, float radialBlurPeak, float exposurePeak, float duration);
     void Update(float deltaTime);
 
@@ -42,6 +44,8 @@ private:
     Microsoft::WRL::ComPtr<ID3D11SamplerState> m_pointClampSampler;
     Microsoft::WRL::ComPtr<ID3D11RasterizerState> m_fullscreenRS;
     Microsoft::WRL::ComPtr<ID3D11DepthStencilState> m_depthDisabledDSS;
+    Microsoft::WRL::ComPtr<ID3D11DepthStencilState> m_depthPrepassDSS;
+    Microsoft::WRL::ComPtr<ID3D11DepthStencilState> m_depthEqualReadOnlyDSS;
     Microsoft::WRL::ComPtr<ID3D11BlendState> m_opaqueBS;
     OffscreenRenderTarget m_sceneHDRTarget;
     OffscreenRenderTarget m_gameHDRTarget;

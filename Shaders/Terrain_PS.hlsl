@@ -8,6 +8,7 @@ Texture2D shadowMap     : register(t4);
 SamplerState SampleType : register(s0);
 SamplerComparisonState ShadowSampler : register(s1);
 
+[earlydepthstencil]
 float4 main(PixelInputType input) : SV_Target
 {
     float4 textureColor;
@@ -94,27 +95,35 @@ float4 main(PixelInputType input) : SV_Target
     
     lightIntensity = saturate(dot(bumpNormal, lightDir)) * shadow;
     
-    //ADD AMBIENT LIGHT (Dual-Tone Sky/Ground Hemispheric Ambient)
-    float hemiFactor = bumpNormal.y * 0.5f + 0.5f;
-    float4 ambientColor = lerp(groundAmbient, skyAmbient, hemiFactor);
-    color = saturate((diffuseColor * lightIntensity) + ambientColor);
+    // Order-1 Spherical Harmonics (L1 SH2) Indirect Lighting Probe
+    float3 shIrradiance = EvaluateSH2Irradiance(bumpNormal);
+    color = saturate((diffuseColor * lightIntensity) + float4(shIrradiance, 1.0f));
     
     // Force the alpha channel to 1.0f so it is fully opaque
     color = color * textureColor * input.color;
 
-    // Accumulate active Forward Point Lights on Terrain
-    [loop]
-    for (int ptIdx = 0; ptIdx < pointLightCount; ++ptIdx)
+    // Accumulate active Forward Point Lights on Terrain (Optimized early rejection)
+    [branch]
+    if (pointLightCount > 0)
     {
-        float3 toPtLight = pointLights[ptIdx].Position - input.worldPos;
-        float ptDist = length(toPtLight);
-        float ptRange = pointLights[ptIdx].Range;
-        if (ptDist < ptRange && ptRange > 0.001f)
+        [unroll]
+        for (int ptIdx = 0; ptIdx < 8; ++ptIdx)
         {
-            float3 ptL = toPtLight / max(ptDist, 0.0001f);
-            float ptAtten = saturate(1.0f - (ptDist / ptRange));
+            if (ptIdx >= pointLightCount) break;
+
+            float3 toPtLight = pointLights[ptIdx].Position - input.worldPos;
+            float ptDistSq = dot(toPtLight, toPtLight);
+            float ptRange = pointLights[ptIdx].Range;
+            float ptRangeSq = ptRange * ptRange;
+
+            // Immediate early rejection: skips square root, normal dot, and color math for distant terrain pixels
+            if (ptDistSq >= ptRangeSq || ptRangeSq <= 0.0001f) continue;
+
+            float ptDist = sqrt(ptDistSq);
+            float ptAtten = 1.0f - (ptDist / ptRange);
             ptAtten *= ptAtten;
 
+            float3 ptL = toPtLight / max(ptDist, 0.0001f);
             float ptDiff = saturate(dot(bumpNormal, ptL));
             float3 ptColor = pointLights[ptIdx].ColorAndIntensity.rgb;
             float ptIntensity = pointLights[ptIdx].ColorAndIntensity.a;

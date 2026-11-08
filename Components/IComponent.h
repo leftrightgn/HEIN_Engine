@@ -71,6 +71,16 @@ namespace HEIN
 		) {}
 
 		/**
+		 * @brief Renders depth-only for the Z-prepass with null pixel shader for double rasterization rate.
+		 */
+		virtual void DrawDepthOnly(
+			GameContext& /*gameContext*/,
+			const DirectX::SimpleMath::Matrix& /*world*/,
+			const DirectX::SimpleMath::Matrix& /*view*/,
+			const DirectX::SimpleMath::Matrix& /*proj*/
+		) {}
+
+		/**
 		 * @brief Draws transparent 3D VFX (e.g. weapon ribbon trails) after all opaque 3D geometry.
 		 */
 		virtual void DrawTransparent(

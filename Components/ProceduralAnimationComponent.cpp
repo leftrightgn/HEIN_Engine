@@ -121,12 +121,12 @@ namespace HEIN
             {
                 m_ikChains.push_back({ L"NewEffector", L"NewMid", L"NewRoot", L"NewToe", 1.0f, 0.0f, false });
             }
-if (m_terrain || !m_meshColliders.empty() || !m_environmentAABBs.empty())
-    ImGui::TextColored(ImVec4(0, 1, 0, 1), "Terrain/Mesh Linked");
-else
-    ImGui::TextColored(ImVec4(1, 0, 0, 1), "Terrain/Mesh Not Linked");
-}
-}
+            if (m_terrain || !m_meshColliders.empty() || !m_environmentAABBs.empty())
+                ImGui::TextColored(ImVec4(0, 1, 0, 1), "Terrain/Mesh Linked");
+            else
+                ImGui::TextColored(ImVec4(1, 0, 0, 1), "Terrain/Mesh Not Linked");
+        }
+    }
 #else
 void ProceduralAnimationComponent::OnInspectorGUI(GameContext& /*gameContext*/) {}
 #endif
@@ -309,7 +309,7 @@ void ProceduralAnimationComponent::SolveTwoBoneIK(
         // dual-point ground raycasting, temporal smoothing, and terrain surface normal alignment.
         // ==================================================================================
 
-        // Stage 1: Coordinate Space Transformations & Model Hierarchy Traversal
+        // Coordinate Space Transformations and Model Hierarchy Traversal
         // Computes model-space transformation matrix for any bone index by walking up parent links:
         // M_model = M_local[idx] * M_local[parent] * ... * M_local[root]
         auto modelMatrix = [&](int idx) -> DirectX::SimpleMath::Matrix
@@ -336,7 +336,7 @@ void ProceduralAnimationComponent::SolveTwoBoneIK(
                 return r;
             };
 
-        // Stage 2: Unmodified Animation World Pose Evaluation
+        // Unmodified Animation World Pose Evaluation
         // Compute world-space matrices and translations for root, mid, and effector before IK adjustment
         const int rootParent = m_skinnedModel->GetParentBoneIndex(rootIdx);
         const DirectX::SimpleMath::Matrix rootParentModel = (rootParent >= 0) ? modelMatrix(rootParent) : DirectX::SimpleMath::Matrix::Identity;
@@ -355,21 +355,13 @@ void ProceduralAnimationComponent::SolveTwoBoneIK(
         const float lowerLen = DirectX::SimpleMath::Vector3::Distance(midPos, effPos);
         if (upperLen < 0.0001f || lowerLen < 0.0001f)
             return;
-        // Stage 3: Dynamic Target Coordinate & Footprint Ground Sampling
+        // Dynamic Target Coordinate and Footprint Ground Sampling
         DirectX::SimpleMath::Vector3 targetPos = effPos;
         DirectX::SimpleMath::Vector3 m_footNormal = DirectX::SimpleMath::Vector3::Up;
         float targetOffset = 0.0f;
 
-        // Swing Phase Masking:
-        float unshiftedEffY = effPos.y - (alignToTerrain ? m_pelvisOffset : 0.0f);
-        float footHeightRelative = unshiftedEffY - worldMatrix.Translation().y;
-        float swingMask = 1.0f;
-
-        if (footHeightRelative > 1.50f)
-        {
-            swingMask = std::clamp(1.0f - ((footHeightRelative - 1.50f) * 1.5f), 0.0f, 1.0f);
-        }
-        float activeWeight = weight * swingMask;
+        // Continuous IK Weight Evaluation
+        float activeWeight = weight;
 
         // Grounded State Check:
         bool isGrounded = true;
@@ -424,7 +416,7 @@ void ProceduralAnimationComponent::SolveTwoBoneIK(
                     float botY = aabb.Center.y - aabb.Extents.y;
 
                     // If position is horizontally inside the AABB and within vertical reach
-                    if (pos.x >= minX && pos.x <= maxX && pos.z >= minZ && pos.z <= maxZ && pos.y >= (botY - 2.0f))
+                    if (pos.x >= minX && pos.x <= maxX && pos.z >= minZ && pos.z <= maxZ && pos.y >= (botY - 2.0f) && (pos.y <= (topY + 5.0f) || !hitAny))
                     {
                         if (!hitAny || topY > bestHeight)
                         {
@@ -540,7 +532,7 @@ void ProceduralAnimationComponent::SolveTwoBoneIK(
             }
         }
 
-        // Stage 4: Temporal Low-Pass Filtering (Anti-Popping Filter)
+        // Temporal Low-Pass Filtering (Anti-Popping Filter)
         float lerpSpeed = 1.0f - std::exp(-15.0f * deltaTime);
         lerpSpeed = std::clamp(lerpSpeed, 0.0f, 1.0f);
 
@@ -552,50 +544,74 @@ void ProceduralAnimationComponent::SolveTwoBoneIK(
         const float netVerticalOffset = (currentOffset * activeWeight) - pelvisComp + heightOffset;
 
         // Flat-Surface & Zero-Offset Optimization (Early Exit):
-        if (std::abs(netVerticalOffset) < 0.005f && std::abs(targetOffset) < 0.005f &&
-            currentNormal.y > 0.99f && std::abs(heightOffset) < 0.001f)
+        if (std::abs(netVerticalOffset) < 0.0005f && std::abs(targetOffset) < 0.0005f &&
+            currentNormal.y > 0.999f && std::abs(heightOffset) < 0.0001f)
         {
             return;
         }
 
         targetPos.y += netVerticalOffset;
 
-        // Stage 5: Reach Boundary Clamping (Triangle Inequality Enforcement)
+        // Reach Boundary Clamping (Triangle Inequality Enforcement)
         DirectX::SimpleMath::Vector3 toTarget = targetPos - rootPos;
         float dist = toTarget.Length();
         if (dist < 0.0001f)
             return;
 
-        const float maxDist = (upperLen + lowerLen) * 0.995f;
+        const float maxDist = (upperLen + lowerLen) * 0.999f;
         const float minDist = std::min(maxDist, std::abs(upperLen - lowerLen) + 0.001f);
         dist = std::clamp(dist, minDist, maxDist);
         toTarget.Normalize();
         targetPos = rootPos + toTarget * dist;
 
-        // Stage 6: Analytical Knee Hinge Solve via the Law of Cosines
+        // Analytical Knee Hinge Solve via Law of Cosines
         DirectX::SimpleMath::Vector3 U = midPos - rootPos;  U.Normalize();
         DirectX::SimpleMath::Vector3 L = effPos - midPos;   L.Normalize();
 
-        // Knee hinge rotation axis: perpendicular to plane formed by thigh and calf vectors
-        DirectX::SimpleMath::Vector3 axis = U.Cross(L);
-        if (axis.LengthSquared() < 1e-6f)
+        // Anatomical reference hinge axis: project root bone lateral right axis perpendicular to thigh vector U
+        DirectX::SimpleMath::Vector3 referenceHinge = rootWorld.Right() - U * rootWorld.Right().Dot(U);
+        if (referenceHinge.LengthSquared() > 1e-4f)
         {
-            // Collinear fallback: use root bone lateral right axis when leg is fully straight
-            axis = (lastHingeAxis.LengthSquared() > 0.001f) ? lastHingeAxis : rootWorld.Right();
+            referenceHinge.Normalize();
         }
-        axis.Normalize();
+        else
+        {
+            referenceHinge = rootWorld.Right();
+        }
+
+        // Natural hinge axis perpendicular to plane formed by thigh and calf vectors
+        DirectX::SimpleMath::Vector3 naturalHinge = U.Cross(L);
+        float hingeMag = naturalHinge.Length();
+
+        DirectX::SimpleMath::Vector3 axis;
+        if (hingeMag > 1e-4f)
+        {
+            naturalHinge /= hingeMag;
+            // Align reference direction with natural hinge
+            if (naturalHinge.Dot(referenceHinge) < 0.0f)
+            {
+                referenceHinge = -referenceHinge;
+            }
+            // Smoothly blend toward anatomical reference hinge below fifteen degrees bend (hingeMag < 0.25)
+            float blendFactor = std::clamp(hingeMag / 0.25f, 0.0f, 1.0f);
+            axis = DirectX::SimpleMath::Vector3::Lerp(referenceHinge, naturalHinge, blendFactor);
+            axis.Normalize();
+        }
+        else
+        {
+            if (lastHingeAxis.LengthSquared() > 0.5f && referenceHinge.Dot(lastHingeAxis) < 0.0f)
+            {
+                referenceHinge = -referenceHinge;
+            }
+            axis = referenceHinge;
+        }
+        lastHingeAxis = axis;
 
         const float curBend = std::acos(std::clamp(U.Dot(L), -1.0f, 1.0f));
         const float cosInterior = std::clamp(
             (upperLen * upperLen + lowerLen * lowerLen - dist * dist) / (2.0f * upperLen * lowerLen),
             -1.0f, 1.0f);
         const float wantedBend = DirectX::XM_PI - std::acos(cosInterior);
-
-        if (lastHingeAxis.LengthSquared() > 0.001f && axis.Dot(lastHingeAxis) < 0.0f)
-        {
-            axis = -axis;
-        }
-        lastHingeAxis = axis;
         // Computes analytic 3x3 cofactor determinant and inverts translation block.
         // Aborts inversion if determinant approaches zero (scale singularity).
         auto safeInvert = [](const DirectX::SimpleMath::Matrix& m, bool& outSuccess) -> DirectX::SimpleMath::Matrix
@@ -638,7 +654,7 @@ void ProceduralAnimationComponent::SolveTwoBoneIK(
                 return invM;
             };
 
-        // Stage 7: Knee Hinge Rotation & Mid Joint Local Matrix Update
+        // Knee Hinge Rotation and Mid Joint Local Matrix Update
         // Rotate mid joint around hinge axis by angular difference delta = wantedBend - curBend
         const DirectX::SimpleMath::Matrix bendRot = DirectX::SimpleMath::Matrix::CreateFromAxisAngle(axis, wantedBend - curBend);
         const DirectX::SimpleMath::Matrix newMidWorld = rotateInPlace(midWorld, bendRot);
@@ -650,7 +666,7 @@ void ProceduralAnimationComponent::SolveTwoBoneIK(
         // Reconstruct local mid matrix: M_local[mid] = M_world[mid, new] * (M_world[root])^-1
         localBones[midIdx] = newMidWorld * rootWorldInv;
     
-        // Stage 8: Whole-Leg Swing Rotation to Aim Effector at Target Coordinate
+        // Whole-Leg Swing Rotation to Aim Effector at Target Coordinate
         // Evaluates angular difference between solved leg direction (root -> effector) and target vector (root -> target):
         // cos(theta) = curDir . toTarget, sin(theta) = ||curDir x toTarget||
         const DirectX::SimpleMath::Matrix newEffWorld = localBones[effectorIdx] * newMidWorld;
@@ -676,16 +692,14 @@ void ProceduralAnimationComponent::SolveTwoBoneIK(
             }
         }
 
-        // Stage 9: Foot Orientation & Terrain Normal Alignment
+        // Foot Orientation and Terrain Normal Alignment
         // Recalculate intermediate mid world matrix post-swing:
         DirectX::SimpleMath::Matrix finalMidWorld = localBones[midIdx] * (localBones[rootIdx] * rootParentWorld);
 
-        // Preserve unconstrained ankle rotation while translating to solved IK position:
-        // Decouples foot pitch from knee bend to prevent unnatural toe dipping.
-        DirectX::SimpleMath::Matrix finalEffWorld = effWorld;
-        finalEffWorld.Translation((localBones[effectorIdx] * finalMidWorld).Translation());
+        // Natural foot world matrix following solved calf (preserves authored relative ankle pose)
+        DirectX::SimpleMath::Matrix naturalEffWorld = localBones[effectorIdx] * finalMidWorld;
 
-        // Align foot bottom with terrain contact normal vector via shortest-arc quaternion/axis-angle:
+        // Align foot bottom with terrain contact normal vector via shortest-arc rotation on slopes:
         // axis = globalUp x terrainNormal, angle = atan2(||axis||, globalUp . terrainNormal)
         if (alignToTerrain && currentNormal.y > 0.001f)
         {
@@ -701,16 +715,16 @@ void ProceduralAnimationComponent::SolveTwoBoneIK(
 
                 // Blend rotation angle by active weight (faded during swing phase)
                 DirectX::SimpleMath::Matrix alignRot = DirectX::SimpleMath::Matrix::CreateFromAxisAngle(alignAxis, alignAngle * activeWeight);
-                finalEffWorld = rotateInPlace(finalEffWorld, alignRot);
-            }
-        }
+                DirectX::SimpleMath::Matrix alignedEffWorld = rotateInPlace(naturalEffWorld, alignRot);
 
-        // Stage 10: Local Effector Matrix Reconstruction
-        // M_local[effector] = M_world[effector, final] * (M_world[mid, final])^-1
-        DirectX::SimpleMath::Matrix midInv = safeInvert(finalMidWorld, invertSuccess);
-        if (invertSuccess)
-        {
-            localBones[effectorIdx] = finalEffWorld * midInv;
+                // Local Effector Matrix Reconstruction on Slopes
+                // M_local[effector] = M_world[effector, aligned] * (M_world[mid, final])^-1
+                DirectX::SimpleMath::Matrix midInv = safeInvert(finalMidWorld, invertSuccess);
+                if (invertSuccess)
+                {
+                    localBones[effectorIdx] = alignedEffWorld * midInv;
+                }
+            }
         }
     }
 }

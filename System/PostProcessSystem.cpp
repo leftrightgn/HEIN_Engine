@@ -265,6 +265,20 @@ namespace HEIN
 		dssDesc.DepthFunc      = D3D11_COMPARISON_ALWAYS;
 		device->CreateDepthStencilState(&dssDesc, m_depthDisabledDSS.ReleaseAndGetAddressOf());
 
+		// Depth Stencil State for DOOM-style Z-Prepass (Write enabled, Less-Equal)
+		D3D11_DEPTH_STENCIL_DESC prepassDesc = {};
+		prepassDesc.DepthEnable    = TRUE;
+		prepassDesc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL;
+		prepassDesc.DepthFunc      = D3D11_COMPARISON_LESS_EQUAL;
+		device->CreateDepthStencilState(&prepassDesc, m_depthPrepassDSS.ReleaseAndGetAddressOf());
+
+		// Depth Stencil State for Main Pass with pre-populated depth buffer (Read-Only, Less-Equal)
+		D3D11_DEPTH_STENCIL_DESC equalDesc = {};
+		equalDesc.DepthEnable    = TRUE;
+		equalDesc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
+		equalDesc.DepthFunc      = D3D11_COMPARISON_LESS_EQUAL;
+		device->CreateDepthStencilState(&equalDesc, m_depthEqualReadOnlyDSS.ReleaseAndGetAddressOf());
+
 		// Blend State (Opaque)
 		D3D11_BLEND_DESC bsDesc = {};
 		bsDesc.RenderTarget[0].BlendEnable           = FALSE;
@@ -283,6 +297,8 @@ namespace HEIN
 		m_pointClampSampler.Reset();
 		m_fullscreenRS.Reset();
 		m_depthDisabledDSS.Reset();
+		m_depthPrepassDSS.Reset();
+		m_depthEqualReadOnlyDSS.Reset();
 		m_opaqueBS.Reset();
 
 		m_sceneHDRTarget.Release();
@@ -407,7 +423,7 @@ namespace HEIN
 		Initialize(device);
 		int safeW = std::max(1, width);
 		int safeH = std::max(1, height);
-		hdrTarget.Resize(device, safeW, safeH, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_D24_UNORM_S8_UINT);
+		hdrTarget.Resize(device, safeW, safeH, DXGI_FORMAT_R11G11B10_FLOAT, DXGI_FORMAT_D24_UNORM_S8_UINT);
 		hdrTarget.Begin(context, clearColor);
 	}
 
@@ -474,20 +490,20 @@ namespace HEIN
 		ID3D11ShaderResourceView* finalBloomSRV = nullptr;
 		if (settings.enablePostProcess && settings.enableBloom && settings.bloomIntensity > 0.0001f && m_bloomPS)
 		{
-			int baseW = std::max(2, hdrSource.GetWidth() / 2);
-			int baseH = std::max(2, hdrSource.GetHeight() / 2);
+			int baseW = std::max(2, hdrSource.GetWidth() / 4);
+			int baseH = std::max(2, hdrSource.GetHeight() / 4);
 
 			for (int i = 0; i < 4; ++i)
 			{
 				int mipW = std::max(1, baseW >> i);
 				int mipH = std::max(1, baseH >> i);
-				m_bloomDownMips[i].Resize(device, mipW, mipH, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_UNKNOWN);
+				m_bloomDownMips[i].Resize(device, mipW, mipH, DXGI_FORMAT_R11G11B10_FLOAT, DXGI_FORMAT_UNKNOWN);
 			}
 			for (int i = 0; i < 3; ++i)
 			{
 				int mipW = std::max(1, baseW >> i);
 				int mipH = std::max(1, baseH >> i);
-				m_bloomUpMips[i].Resize(device, mipW, mipH, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_UNKNOWN);
+				m_bloomUpMips[i].Resize(device, mipW, mipH, DXGI_FORMAT_R11G11B10_FLOAT, DXGI_FORMAT_UNKNOWN);
 			}
 
 			context->PSSetShader(m_bloomPS.Get(), nullptr, 0);

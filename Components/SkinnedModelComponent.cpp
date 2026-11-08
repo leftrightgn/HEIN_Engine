@@ -785,40 +785,29 @@ namespace HEIN
 			if (SUCCEEDED(context->Map(m_cbLighting.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
 			{
 				CB_Lighting* cbLight = (CB_Lighting*)mapped.pData;
-				memset(cbLight->PointLights, 0, sizeof(cbLight->PointLights));
 
-				HEIN::LightComponent* activeLight = nullptr;
-				HEIN::FogComponent* fogComp = nullptr;
-				int ptCount = 0;
+				const HEIN::CachedLightingEnvironment* cachedEnv = gameContext.actorManager ? &gameContext.actorManager->GetCachedLighting() : nullptr;
+				HEIN::LightComponent* activeLight = cachedEnv ? cachedEnv->directionalLight : nullptr;
+				HEIN::FogComponent* fogComp = cachedEnv ? cachedEnv->fog : nullptr;
 
-				for (const auto& pair : gameContext.actorManager->GetAllActors())
+				if (cachedEnv)
 				{
-					if (!pair.second || !pair.second->IsActive()) continue;
-
-					if (!fogComp) fogComp = pair.second->GetComponent<HEIN::FogComponent>();
-
-					if (auto* lc = pair.second->GetComponent<HEIN::LightComponent>())
-					{
-						if (lc->GetLightType() == HEIN::LightType::Directional && !activeLight)
-						{
-							activeLight = lc;
-						}
-						else if (lc->GetLightType() == HEIN::LightType::Point && ptCount < 8)
-						{
-							auto* trans = pair.second->GetComponent<HEIN::TransformComponent>();
-							if (trans)
-							{
-								cbLight->PointLights[ptCount].Position = trans->GetWorldMatrix().Translation();
-								cbLight->PointLights[ptCount].Range = lc->GetRange();
-								cbLight->PointLights[ptCount].ColorAndIntensity = DirectX::SimpleMath::Vector4(
-									lc->GetColor().x, lc->GetColor().y, lc->GetColor().z, lc->GetIntensity()
-								);
-								ptCount++;
-							}
-						}
-					}
+					cbLight->PointLightCount = cachedEnv->pointLightCount;
+					memcpy(cbLight->PointLights, cachedEnv->pointLights, sizeof(cachedEnv->pointLights));
+					cbLight->SH_Ar = cachedEnv->SH_Ar;
+					cbLight->SH_Ag = cachedEnv->SH_Ag;
+					cbLight->SH_Ab = cachedEnv->SH_Ab;
+					cbLight->IndirectParams = cachedEnv->indirectParams;
 				}
-				cbLight->PointLightCount = ptCount;
+				else
+				{
+					cbLight->PointLightCount = 0;
+					memset(cbLight->PointLights, 0, sizeof(cbLight->PointLights));
+					cbLight->SH_Ar = DirectX::SimpleMath::Vector4(0.0f, 0.0f, 0.0f, 0.0f);
+					cbLight->SH_Ag = DirectX::SimpleMath::Vector4(0.0f, 0.0f, 0.0f, 0.0f);
+					cbLight->SH_Ab = DirectX::SimpleMath::Vector4(0.0f, 0.0f, 0.0f, 0.0f);
+					cbLight->IndirectParams = DirectX::SimpleMath::Vector4(1.0f, 1.0f, 0.2f, 0.0f);
+				}
 
 				if (activeLight)
 				{

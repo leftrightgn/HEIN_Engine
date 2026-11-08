@@ -62,6 +62,7 @@ float4 main(VSOutput input) : SV_TARGET
     float4 baseColor = DiffuseMap.Sample(LinearSampler, input.TexCoord);
     
     // Ghost Form Transparency & Ethereal Rim Glow
+    [branch]
     if (IsGhost != 0)
     {
         if (baseColor.a < 0.05f || dot(baseColor.rgb, baseColor.rgb) < 0.001f)
@@ -72,10 +73,7 @@ float4 main(VSOutput input) : SV_TARGET
         float3 norm = normalize(input.Normal);
         float3 viewDir = normalize(CameraPos - input.WorldPos);
 
-        if (dot(norm, viewDir) < 0.0f)
-        {
-            norm = -norm;
-        }
+norm = (dot(norm, viewDir) < 0.0f) ? -norm : norm;
 
         float NdotV = saturate(dot(norm, viewDir));
         float rim = pow(1.0f - NdotV, max(GhostRimPower, 0.1f));
@@ -110,10 +108,7 @@ float4 main(VSOutput input) : SV_TARGET
 
     // Flip normal for back-faces since SkinnedModelComponent uses CullNone.
     // Without this, the inside of the cape/armor has inverted normals and flickers black/lit
-    if (dot(norm, viewDir) < 0.0f)
-    {
-        norm = -norm;
-    }
+    norm = (dot(norm, viewDir) < 0.0f) ? -norm : norm;
     
     float3 lightVector = LightPos - input.WorldPos;
     float distanceToLight = length(lightVector);
@@ -132,14 +127,10 @@ float4 main(VSOutput input) : SV_TARGET
     {
         float theta = dot(L, normalize(-LightDir));
         float cosHalfAngle = cos(LightSpotAngle * 0.5f);
-        
-        if (theta < cosHalfAngle)
-            attenuation = 0.0f;
-        else
-            attenuation *= smoothstep(cosHalfAngle, cosHalfAngle + 0.05f, theta);
+        attenuation *= smoothstep(cosHalfAngle, cosHalfAngle + 0.05f, theta);
     }
-
     float shadowFactor = 1.0f;
+    [branch]
     if (attenuation > 0.0f && LightType == 0)
     {
         shadowFactor = CalculateShadow(input.LightSpacePos, norm, L);
@@ -149,25 +140,35 @@ float4 main(VSOutput input) : SV_TARGET
     float spec = pow(max(dot(norm, halfVec), 0.0f), 32.0f) * 0.35f * shadowFactor * attenuation;
     float rim = pow(1.0f - saturate(dot(norm, viewDir)), 4.0f) * 0.12f;
 
-    float hemiFactor = norm.y * 0.5f + 0.5f;
-    float3 ambient = baseColor.rgb * lerp(GroundAmbientColor.rgb, SkyAmbientColor.rgb, hemiFactor);
+    // Order-1 Spherical Harmonics (L1 SH2) Indirect Lighting Probe
+    float3 shIrradiance = EvaluateSH2Irradiance(norm);
+    float3 ambient = baseColor.rgb * shIrradiance;
 
     float3 finalColor = baseColor.rgb * LightColor.rgb * diff * LightIntensity * attenuation * shadowFactor;
     finalColor += LightColor.rgb * spec * LightIntensity + baseColor.rgb * rim + ambient;
 
     // Accumulate active Forward Point Lights (e.g. glowing LightOrb, lanterns, torches)
-    [loop]
-    for (int ptIdx = 0; ptIdx < PointLightCount; ++ptIdx)
+    [branch]
+    if (PointLightCount > 0)
     {
-        float3 toPtLight = PointLights[ptIdx].Position - input.WorldPos;
-        float ptDist = length(toPtLight);
-        float ptRange = PointLights[ptIdx].Range;
-        if (ptDist < ptRange && ptRange > 0.001f)
+        [unroll]
+        for (int ptIdx = 0; ptIdx < 8; ++ptIdx)
         {
-            float3 ptL = toPtLight / max(ptDist, 0.0001f);
-            float ptAtten = saturate(1.0f - (ptDist / ptRange));
+            if (ptIdx >= PointLightCount) break;
+
+            float3 toPtLight = PointLights[ptIdx].Position - input.WorldPos;
+            float ptDistSq = dot(toPtLight, toPtLight);
+            float ptRange = PointLights[ptIdx].Range;
+            float ptRangeSq = ptRange * ptRange;
+
+            // Immediate early rejection: skips square root, specular pow, and vector math for distant meshes
+            if (ptDistSq >= ptRangeSq || ptRangeSq <= 0.0001f) continue;
+
+            float ptDist = sqrt(ptDistSq);
+            float ptAtten = 1.0f - (ptDist / ptRange);
             ptAtten *= ptAtten;
 
+            float3 ptL = toPtLight / max(ptDist, 0.0001f);
             float ptDiff = max(dot(norm, ptL), 0.0f);
             float3 ptHalf = normalize(ptL + viewDir);
             float ptSpec = pow(max(dot(norm, ptHalf), 0.0f), 28.0f) * 0.28f;

@@ -28,6 +28,7 @@
 #include <Components/LightComponent.h>
 #include <System/PostProcessSystem.h>
 #include <Camera/CameraController.h>
+#include <Framework/MemoryProfiler.h>
 
 namespace HEIN
 {
@@ -833,6 +834,31 @@ namespace HEIN
 
 			SameLineWrap(210.0f);
 			ImGui::TextColored(fpsColor, "FPS: %.1f (%.2f ms)", fps, frameMs);
+		}
+
+		if (gameContext.memoryProfiler != nullptr)
+		{
+			bool memProfiling = gameContext.memoryProfiler->IsEnabled();
+			SameLineWrap(125.0f);
+			if (ImGui::Checkbox("Memory Profiler", &memProfiling))
+			{
+				gameContext.memoryProfiler->SetEnabled(memProfiling);
+			}
+			if (ImGui::IsItemHovered())
+			{
+				ImGui::SetTooltip("Toggle CSV logging to memory_profile.csv and debug output");
+			}
+
+			if (memProfiling)
+			{
+				SameLineWrap(200.0f);
+				ImGui::TextColored(
+					ImVec4(0.35f, 0.75f, 1.0f, 1.0f),
+					"RAM: %.1f MB (Peak: %.1f MB)",
+					gameContext.memoryProfiler->GetWorkingSetMB(),
+					gameContext.memoryProfiler->GetPeakWorkingSetMB()
+				);
+			}
 		}
 
 		if (m_selectedActor != nullptr)

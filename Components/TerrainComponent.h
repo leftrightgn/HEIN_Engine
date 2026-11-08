@@ -43,6 +43,10 @@ namespace HEIN
 			int pointLightCount;
 			float pointLightPad[3];
 			TerrainPointLightData pointLights[8];
+			DirectX::SimpleMath::Vector4 SH_Ar;
+			DirectX::SimpleMath::Vector4 SH_Ag;
+			DirectX::SimpleMath::Vector4 SH_Ab;
+			DirectX::SimpleMath::Vector4 indirectParams;
 		};
 
 	public:
@@ -180,6 +184,13 @@ namespace HEIN
 		void DrawShadow(
 			GameContext& gameContext,
 			const DirectX::SimpleMath::Matrix& lightViewProj
+		) override;
+
+		void DrawDepthOnly(
+			GameContext& gameContext,
+			const DirectX::SimpleMath::Matrix& world,
+			const DirectX::SimpleMath::Matrix& view,
+			const DirectX::SimpleMath::Matrix& proj
 		) override;
 
 		void SetCastShadows(bool castShadows) { m_castShadows = castShadows; }

@@ -53,15 +53,10 @@ float4 main(FoliagePixelInput input) : SV_Target
     }
     else // Tree (type 2)
     {
-        // Trunk vs Canopy based on windWeight / vertex
-        if (input.windWeight < 0.1f)
-        {
-            baseColor = texColor.rgb * barkColor.rgb;
-        }
-        else
-        {
-            baseColor = texColor.rgb * leafColor.rgb * lerp(float3(1, 1, 1), terrainColor.rgb, 0.25f);
-        }
+        // Trunk vs Canopy based on windWeight / vertex (branchless)
+        float isCanopy = step(0.1f, input.windWeight);
+        float3 treeTint = lerp(barkColor.rgb, leafColor.rgb * lerp(float3(1, 1, 1), terrainColor.rgb, 0.25f), isCanopy);
+        baseColor = texColor.rgb * treeTint;
     }
 
     // Multiply by vertex color tint if present
