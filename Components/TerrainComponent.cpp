@@ -6,6 +6,7 @@
 #include "TransformComponent.h"
 #include "Camera/CameraController.h"
 #include "System/ShadowSystem.h"
+#include "System/PostProcessSystem.h"
 #include "DebugingTools/DebugUIManager.h"
 #include "DebugingTools/EditorUtils.h"
 #include "Effect/ReadData.h"
@@ -381,7 +382,11 @@ void HEIN::TerrainComponent::Draw(
 	{
 		finalworld = transform->GetWorldMatrix();
 	}
-	context->OMSetDepthStencilState(gameContext.commonStates.DepthDefault(), 0);
+	const bool useDepthEqual = (gameContext.postProcessSystem != nullptr && !gameContext.isSceneViewPass);
+	ID3D11DepthStencilState* terrainDSS = useDepthEqual
+		? gameContext.postProcessSystem->GetDepthEqualReadOnlyDSS()
+		: gameContext.commonStates.DepthDefault();
+	context->OMSetDepthStencilState(terrainDSS, 0);
 	// If the wireFrame mode is enabled , switch to rasterizer state 
 	if (m_isWireFrame) context->RSSetState(gameContext.commonStates.Wireframe());
 	else context->RSSetState(gameContext.commonStates.CullCounterClockwise());

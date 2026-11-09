@@ -187,54 +187,53 @@ float3 ReconstructWorldPos(float2 uv, float zNdc)
 // Depth-Reconstructed Screen-Space Ambient Occlusion (SSAO)
 float EvalDepthSSAO(float2 uv, float centerZ, float2 pixelPos)
 {
-    float result = 1.0f;
-
-    [branch]
-    if (EnableSSAO != 0 && SSAOIntensity > 0.001f)
+    if (EnableSSAO == 0 || SSAOIntensity <= 0.001f || centerZ >= 0.9998f)
     {
-        float centerLinearZ = LinearizeDepth(centerZ);
-        float skyOrFarMask = (centerZ < 0.9998f && centerLinearZ <= 600.0f) ? 1.0f : 0.0f;
-
-        float angle = InterleavedGradientNoise(pixelPos) * 6.2831853f;
-        float s = sin(angle);
-        float c = cos(angle);
-
-        static const float2 kPoissonDisk[8] = {
-            float2(-0.7071f,  0.7071f),
-            float2(-0.0000f, -0.8750f),
-            float2( 0.5303f,  0.5303f),
-            float2(-0.6250f, -0.0000f),
-            float2( 0.3536f, -0.3536f),
-            float2(-0.0000f,  0.3750f),
-            float2(-0.1768f, -0.1768f),
-            float2( 0.1250f,  0.0000f)
-        };
-
-        float2 screenRadius = (SSAORadius * 18.0f / max(centerLinearZ, 2.0f)) * InvViewportSize;
-        float occlusion = 0.0f;
-
-        [unroll]
-        for (int i = 0; i < 8; ++i)
-        {
-            float2 dir = float2(
-                kPoissonDisk[i].x * c - kPoissonDisk[i].y * s,
-                kPoissonDisk[i].x * s + kPoissonDisk[i].y * c
-            );
-            float2 sampleUV = saturate(uv + dir * screenRadius * (1.0f + 0.25f * i));
-            float sampleZ = SceneDepthTex.SampleLevel(PointClampSampler, sampleUV, 0).r;
-            float sampleLinearZ = LinearizeDepth(sampleZ);
-
-            float depthDiff = centerLinearZ - sampleLinearZ;
-            float rangeCheck = smoothstep(0.0f, 1.0f, (SSAORadius * 8.0f) / max(abs(depthDiff), 0.001f));
-            occlusion += (depthDiff > SSAOBias ? 1.0f : 0.0f) * rangeCheck;
-        }
-
-        occlusion = (occlusion / 8.0f) * SSAOIntensity;
-        float distanceFade = 1.0f - smoothstep(250.0f, 550.0f, centerLinearZ);
-        result = saturate(1.0f - occlusion * distanceFade * skyOrFarMask);
+        return 1.0f;
     }
 
-    return result;
+    float centerLinearZ = LinearizeDepth(centerZ);
+    if (centerLinearZ > 450.0f)
+    {
+        return 1.0f;
+    }
+
+    float angle = InterleavedGradientNoise(pixelPos) * 6.2831853f;
+    float s = sin(angle);
+    float c = cos(angle);
+
+    static const float2 kPoissonDisk[8] = {
+        float2(-0.7071f,  0.7071f),
+        float2(-0.0000f, -0.8750f),
+        float2( 0.5303f,  0.5303f),
+        float2(-0.6250f, -0.0000f),
+        float2( 0.3536f, -0.3536f),
+        float2(-0.0000f,  0.3750f),
+        float2(-0.1768f, -0.1768f),
+        float2( 0.1250f,  0.0000f)
+    };
+
+    float2 screenRadius = (SSAORadius * 18.0f / max(centerLinearZ, 2.0f)) * InvViewportSize;
+    float occlusion = 0.0f;
+
+    for (int i = 0; i < 8; ++i)
+    {
+        float2 dir = float2(
+            kPoissonDisk[i].x * c - kPoissonDisk[i].y * s,
+            kPoissonDisk[i].x * s + kPoissonDisk[i].y * c
+        );
+        float2 sampleUV = saturate(uv + dir * screenRadius * (1.0f + 0.25f * i));
+        float sampleZ = SceneDepthTex.SampleLevel(PointClampSampler, sampleUV, 0).r;
+        float sampleLinearZ = LinearizeDepth(sampleZ);
+
+        float depthDiff = centerLinearZ - sampleLinearZ;
+        float rangeCheck = smoothstep(0.0f, 1.0f, (SSAORadius * 8.0f) / max(abs(depthDiff), 0.001f));
+        occlusion += (depthDiff > SSAOBias ? 1.0f : 0.0f) * rangeCheck;
+    }
+
+    occlusion = (occlusion / 8.0f) * SSAOIntensity;
+    float distanceFade = 1.0f - smoothstep(250.0f, 550.0f, centerLinearZ);
+    return saturate(1.0f - occlusion * distanceFade);
 }
 
 // Henyey-Greenstein Phase Function for Volumetric Forward/Back Light Scattering
@@ -290,7 +289,6 @@ void EvalAtmosphereAndVolumetricFog(
     float  rayDist  = length(toPixel);
     float3 rayDir   = toPixel / max(rayDist, 0.0001f);
 
-    // Clamp volumetric raymarch to the active shadow cascade domain
     float volumetricMaxDist = min(FogMaxDistance, 350.0f);
     float marchEndDist = min(rayDist, volumetricMaxDist);
     float marchStartDist = min(FogStartDistance, marchEndDist);
@@ -302,10 +300,11 @@ void EvalAtmosphereAndVolumetricFog(
     }
 
     float3 sunDir = normalize(-LightDir);
-    float  cosTheta = dot(rayDir, sunDir);
-    float  phase = EvalHenyeyGreenstein(cosTheta, clamp(FogAnisotropy, -0.88f, 0.88f));
+    float cosTheta = dot(rayDir, sunDir);
+    float phase = EvalHenyeyGreenstein(cosTheta, clamp(FogAnisotropy, -0.88f, 0.88f));
 
-    if (EnableVolumetricFog == 0)
+    // Sky background (zNdc >= 0.9998f) or disabled volumetric fog evaluates fast analytical height fog
+    if (EnableVolumetricFog == 0 || zNdc >= 0.9998f)
     {
         float avgHeight = max(0.0f, ((CameraPos.y + worldPos.y) * 0.5f) - FogBaseHeight);
         float heightAtten = exp(-FogHeightFalloff * avgHeight);
@@ -318,11 +317,9 @@ void EvalAtmosphereAndVolumetricFog(
         return;
     }
 
-    // Steps can be configured between 8 and 24 to match or exceed 32 linear steps
-    int steps = clamp(FogRaymarchSteps, 8, 24);
+    int steps = clamp(FogRaymarchSteps, 4, 16);
     float invSteps = 1.0f / (float)steps;
     float jitter = InterleavedGradientNoise(pixelPos);
-
     float  transmittance = 1.0f;
     float3 accumScatter  = float3(0.0f, 0.0f, 0.0f);
     float3 windOffset    = float3(Time * FogWindSpeed, Time * FogWindSpeed * 0.22f, -Time * FogWindSpeed * 0.65f);

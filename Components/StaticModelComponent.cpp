@@ -9,6 +9,7 @@
 #include "Camera/CameraController.h"
 #include "Common/ShaderStructures.h"
 #include "System/ShadowSystem.h"
+#include "System/PostProcessSystem.h"
 #include "DebugingTools/EditorUtils.h"
 #include "Effect/ReadData.h"
 #include "Entities/Actor.h"
@@ -938,7 +939,11 @@ void HEIN::StaticModelComponent::Draw(
                 }
                 else
                 {
-                    context->OMSetDepthStencilState(gameContext.commonStates.DepthDefault(), 0);
+                    const bool useDepthEqual = (gameContext.postProcessSystem != nullptr && !gameContext.isSceneViewPass && m_enableDepthPrepass && !part->isAlpha);
+                    ID3D11DepthStencilState* targetDSS = useDepthEqual
+                        ? gameContext.postProcessSystem->GetDepthEqualReadOnlyDSS()
+                        : gameContext.commonStates.DepthDefault();
+                    context->OMSetDepthStencilState(targetDSS, 0);
                     context->OMSetBlendState(part->isAlpha ? gameContext.commonStates.AlphaBlend() : gameContext.commonStates.Opaque(), nullptr, 0xFFFFFFFF);
                 }
 
@@ -956,7 +961,11 @@ void HEIN::StaticModelComponent::Draw(
                 }
                 else
                 {
-                    context->OMSetDepthStencilState(gameContext.commonStates.DepthDefault(), 0);
+                    const bool useDepthEqual = (gameContext.postProcessSystem != nullptr && !gameContext.isSceneViewPass && m_enableDepthPrepass && !part->isAlpha);
+                    ID3D11DepthStencilState* targetDSS = useDepthEqual
+                        ? gameContext.postProcessSystem->GetDepthEqualReadOnlyDSS()
+                        : gameContext.commonStates.DepthDefault();
+                    context->OMSetDepthStencilState(targetDSS, 0);
                     context->OMSetBlendState(part->isAlpha ? gameContext.commonStates.AlphaBlend() : gameContext.commonStates.Opaque(), nullptr, 0xFFFFFFFF);
                 }
                 context->DrawIndexed(part->indexCount, part->startIndex, part->vertexOffset);
@@ -966,7 +975,11 @@ void HEIN::StaticModelComponent::Draw(
 
     // Restore default pipeline states
     context->RSSetState(gameContext.commonStates.CullCounterClockwise());
-    context->OMSetDepthStencilState(gameContext.commonStates.DepthDefault(), 0);
+    const bool useDepthEqual = (gameContext.postProcessSystem != nullptr && !gameContext.isSceneViewPass && m_enableDepthPrepass);
+    ID3D11DepthStencilState* restoreDSS = useDepthEqual
+        ? gameContext.postProcessSystem->GetDepthEqualReadOnlyDSS()
+        : gameContext.commonStates.DepthDefault();
+    context->OMSetDepthStencilState(restoreDSS, 0);
     context->OMSetBlendState(gameContext.commonStates.Opaque(), nullptr, 0xFFFFFFFF);
 
     // Unbind shadow SRV to avoid D3D11 resource hazards when shadow depth is written next frame
