@@ -193,7 +193,7 @@ float EvalDepthSSAO(float2 uv, float centerZ, float2 pixelPos)
     }
 
     float centerLinearZ = LinearizeDepth(centerZ);
-    if (centerLinearZ > 450.0f)
+    if (centerLinearZ > 500.0f)
     {
         return 1.0f;
     }
@@ -216,6 +216,7 @@ float EvalDepthSSAO(float2 uv, float centerZ, float2 pixelPos)
     float2 screenRadius = (SSAORadius * 18.0f / max(centerLinearZ, 2.0f)) * InvViewportSize;
     float occlusion = 0.0f;
 
+    [unroll]
     for (int i = 0; i < 8; ++i)
     {
         float2 dir = float2(
@@ -232,7 +233,7 @@ float EvalDepthSSAO(float2 uv, float centerZ, float2 pixelPos)
     }
 
     occlusion = (occlusion / 8.0f) * SSAOIntensity;
-    float distanceFade = 1.0f - smoothstep(250.0f, 550.0f, centerLinearZ);
+    float distanceFade = 1.0f - smoothstep(250.0f, 500.0f, centerLinearZ);
     return saturate(1.0f - occlusion * distanceFade);
 }
 
@@ -303,8 +304,7 @@ void EvalAtmosphereAndVolumetricFog(
     float cosTheta = dot(rayDir, sunDir);
     float phase = EvalHenyeyGreenstein(cosTheta, clamp(FogAnisotropy, -0.88f, 0.88f));
 
-    // Sky background (zNdc >= 0.9998f) or disabled volumetric fog evaluates fast analytical height fog
-    if (EnableVolumetricFog == 0 || zNdc >= 0.9998f)
+    if (EnableVolumetricFog == 0)
     {
         float avgHeight = max(0.0f, ((CameraPos.y + worldPos.y) * 0.5f) - FogBaseHeight);
         float heightAtten = exp(-FogHeightFalloff * avgHeight);
@@ -317,7 +317,7 @@ void EvalAtmosphereAndVolumetricFog(
         return;
     }
 
-    int steps = clamp(FogRaymarchSteps, 4, 16);
+    int steps = clamp(FogRaymarchSteps, 8, 24);
     float invSteps = 1.0f / (float)steps;
     float jitter = InterleavedGradientNoise(pixelPos);
     float  transmittance = 1.0f;
