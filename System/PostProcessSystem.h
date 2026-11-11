@@ -23,6 +23,7 @@ public:
     void ExecutePostProcess(GameContext& gameContext, OffscreenRenderTarget& hdrSource, ID3D11RenderTargetView* destRTV, const D3D11_VIEWPORT& destViewport, const DirectX::SimpleMath::Matrix& view, const DirectX::SimpleMath::Matrix& proj);
     void DrawStudioPanelGUI(GameContext& gameContext, ActorManager& actorManager);
     OffscreenRenderTarget& GetSceneHDRTarget() noexcept { return m_sceneHDRTarget; }
+    OffscreenRenderTarget& GetVolumetricFogTarget() noexcept { return m_volumetricFogTarget; }
     OffscreenRenderTarget& GetGameHDRTarget() noexcept { return m_gameHDRTarget; }
     OffscreenRenderTarget& GetStandaloneHDRTarget() noexcept { return m_standaloneHDRTarget; }
     PostProcessSettings& GetDefaultSettings() noexcept { return m_defaultSettings; }
@@ -38,6 +39,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D11VertexShader> m_fullscreenVS;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> m_bloomPS;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> m_uberPS;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> m_volumetricFogPS;
     Microsoft::WRL::ComPtr<ID3D11Buffer> m_cbBloom;
     Microsoft::WRL::ComPtr<ID3D11Buffer> m_cbUber;
     Microsoft::WRL::ComPtr<ID3D11SamplerState> m_linearClampSampler;
@@ -52,8 +54,10 @@ private:
     OffscreenRenderTarget m_standaloneHDRTarget;
     OffscreenRenderTarget m_bloomDownMips[4];
     OffscreenRenderTarget m_bloomUpMips[3];
+    OffscreenRenderTarget m_volumetricFogTarget;
     PostProcessSettings m_defaultSettings;
     PostProcessSettings m_evaluatedSettings;
+
     float m_pulseTimer = 0.0f;
     float m_pulseDuration = 0.0f;
     float m_pulseChromaticPeak = 0.0f;

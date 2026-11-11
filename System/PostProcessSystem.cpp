@@ -202,7 +202,7 @@ namespace HEIN
 	void PostProcessSystem::Initialize(ID3D11Device* device)
 	{
 		if (!device) return;
-		if (m_cachedDevice == device && m_fullscreenVS && m_bloomPS && m_uberPS) return;
+		if (m_cachedDevice == device && m_fullscreenVS && m_bloomPS && m_uberPS && m_volumetricFogPS) return;
 
 		Release();
 		m_cachedDevice = device;
@@ -223,6 +223,12 @@ namespace HEIN
 		if (LoadOrCompileShaderBytecode(L"PostProcess_Uber_PS.cso", L"PostProcess_Uber_PS.hlsl", "main", "ps_5_0", uberBytes))
 		{
 			device->CreatePixelShader(uberBytes.data(), uberBytes.size(), nullptr, m_uberPS.ReleaseAndGetAddressOf());
+		}
+
+		std::vector<uint8_t> fogBytes;
+		if (LoadOrCompileShaderBytecode(L"PostProcess_VolumetricFog_PS.cso", L"PostProcess_VolumetricFog_PS.hlsl", "main", "ps_5_0", fogBytes))
+		{
+			device->CreatePixelShader(fogBytes.data(), fogBytes.size(), nullptr, m_volumetricFogPS.ReleaseAndGetAddressOf());
 		}
 
 		// Constant Buffers
@@ -291,6 +297,7 @@ namespace HEIN
 		m_fullscreenVS.Reset();
 		m_bloomPS.Reset();
 		m_uberPS.Reset();
+		m_volumetricFogPS.Reset();
 		m_cbBloom.Reset();
 		m_cbUber.Reset();
 		m_linearClampSampler.Reset();
@@ -306,6 +313,7 @@ namespace HEIN
 		m_standaloneHDRTarget.Release();
 		for (auto& m : m_bloomDownMips) m.Release();
 		for (auto& m : m_bloomUpMips)   m.Release();
+		m_volumetricFogTarget.Release();
 
 		m_cachedDevice = nullptr;
 	}
@@ -576,12 +584,6 @@ namespace HEIN
 		// ------------------------------------------------------------------
 		// UBER COLOR GRADING, SSAO, VOLUMETRIC FOG & TONEMAPPING PASS
 		// ------------------------------------------------------------------
-		ID3D11ShaderResourceView* nullSRVs[4] = { nullptr, nullptr, nullptr, nullptr };
-		context->PSSetShaderResources(0, 4, nullSRVs);
-
-		context->OMSetRenderTargets(1, &destRTV, nullptr);
-		context->RSSetViewports(1, &destViewport);
-
 		// Gather directional light direction & color for Volumetric Fog God Rays
 		DirectX::SimpleMath::Vector3 lightDir(0.5f, -1.0f, 0.5f);
 		DirectX::SimpleMath::Vector3 lightColor(1.0f, 0.95f, 0.85f);
@@ -718,25 +720,75 @@ namespace HEIN
 			context->Unmap(m_cbUber.Get(), 0);
 		}
 
+		// ------------------------------------------------------------------
+		// HALF-RESOLUTION PRE-INTEGRATED VOLUMETRIC FOG PASS
+		// ------------------------------------------------------------------
+		ID3D11ShaderResourceView* shadowSRV = (gameContext.shadowSystem != nullptr)
+			? gameContext.shadowSystem->GetShadowMapSRV()
+			: nullptr;
+
+		const bool runVolumetricFog = settings.enablePostProcess && settings.enableFog && settings.enableVolumetricFog && (m_volumetricFogPS != nullptr);
+		if (runVolumetricFog)
+		{
+			int fogW = std::max(1, static_cast<int>(destViewport.Width * 0.5f));
+			int fogH = std::max(1, static_cast<int>(destViewport.Height * 0.5f));
+			if (m_volumetricFogTarget.GetWidth() != fogW || m_volumetricFogTarget.GetHeight() != fogH)
+			{
+				m_volumetricFogTarget.Resize(device, fogW, fogH, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_UNKNOWN);
+			}
+
+			const float clearFog[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+			m_volumetricFogTarget.Begin(context, clearFog);
+
+			context->PSSetShader(m_volumetricFogPS.Get(), nullptr, 0);
+			ID3D11Buffer* fogCBs[1] = { m_cbUber.Get() };
+			context->PSSetConstantBuffers(0, 1, fogCBs);
+
+			ID3D11ShaderResourceView* fogSRVs[2] = {
+				hdrSource.GetDepthShaderResourceView(),
+				shadowSRV
+			};
+			context->PSSetShaderResources(0, 2, fogSRVs);
+
+			context->Draw(3, 0);
+
+			m_volumetricFogTarget.End(context);
+
+			ID3D11ShaderResourceView* nullFogSRVs[2] = { nullptr, nullptr };
+			context->PSSetShaderResources(0, 2, nullFogSRVs);
+		}
+		else if (m_volumetricFogTarget.GetShaderResourceView() == nullptr)
+		{
+			m_volumetricFogTarget.Resize(device, 16, 16, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_UNKNOWN);
+			const float clearFog[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+			m_volumetricFogTarget.Begin(context, clearFog);
+			m_volumetricFogTarget.End(context);
+		}
+
+		// ------------------------------------------------------------------
+		// UBER COLOR GRADING, SSAO, VOLUMETRIC FOG & TONEMAPPING PASS
+		// ------------------------------------------------------------------
+		context->OMSetRenderTargets(1, &destRTV, nullptr);
+		context->RSSetViewports(1, &destViewport);
+
 		context->PSSetShader(m_uberPS.Get(), nullptr, 0);
 		ID3D11Buffer* uberCBs[1] = { m_cbUber.Get() };
 		context->PSSetConstantBuffers(0, 1, uberCBs);
 
-		ID3D11ShaderResourceView* shadowSRV = (gameContext.shadowSystem != nullptr)
-			? gameContext.shadowSystem->GetShadowMapSRV()
-			: nullptr;
-		ID3D11ShaderResourceView* uberSRVs[4] = {
+		ID3D11ShaderResourceView* uberSRVs[5] = {
 			hdrSource.GetShaderResourceView(),
 			hdrSource.GetDepthShaderResourceView(),
 			finalBloomSRV,
-			shadowSRV
+			shadowSRV,
+			m_volumetricFogTarget.GetShaderResourceView()
 		};
-		context->PSSetShaderResources(0, 4, uberSRVs);
+		context->PSSetShaderResources(0, 5, uberSRVs);
 
 		context->Draw(3, 0);
 
 		// Unbind SRVs to avoid resource hazards on subsequent passes
-		context->PSSetShaderResources(0, 4, nullSRVs);
+		ID3D11ShaderResourceView* nullSRVs[5] = { nullptr, nullptr, nullptr, nullptr, nullptr };
+		context->PSSetShaderResources(0, 5, nullSRVs);
 		context->OMSetDepthStencilState(nullptr, 0);
 	}
 

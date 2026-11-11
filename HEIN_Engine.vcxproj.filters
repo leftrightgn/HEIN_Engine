@@ -258,6 +258,9 @@
     <FxCompile Include="Shaders\PostProcess_Uber_PS.hlsl">
       <Filter>Shaders</Filter>
     </FxCompile>
+    <FxCompile Include="Shaders\PostProcess_VolumetricFog_PS.hlsl">
+      <Filter>Shaders</Filter>
+    </FxCompile>
     <FxCompile Include="Shaders\Particle_VS.hlsl" />
     <FxCompile Include="Shaders\Particle_PS.hlsl" />
     <FxCompile Include="Shaders\Particle_Ring_PS.hlsl" />
