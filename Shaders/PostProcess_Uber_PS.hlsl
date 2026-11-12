@@ -252,6 +252,91 @@ void EvalAnalyticalHeightFog(
     outInscatter = fogLight * (1.0f - outTransmittance);
 }
 
+// Depth-Aware Bilateral Upsample for Half-Resolution Volumetric Fog
+float4 SampleVolumetricFogBilateral(float2 uv, float zNdc)
+{
+    float2 halfResSize = ViewportSize * 0.5f;
+    float2 invHalfRes  = InvViewportSize * 2.0f;
+
+    float2 scaledUV  = uv * halfResSize - 0.5f;
+    float2 baseCoord = floor(scaledUV);
+    float2 f         = frac(scaledUV);
+
+    float linearZ = LinearizeDepth(zNdc);
+    float depthThreshold = max(0.4f, linearZ * 0.08f);
+
+    float2 uv00 = (baseCoord + float2(0.5f, 0.5f)) * invHalfRes;
+    float2 uv10 = (baseCoord + float2(1.5f, 0.5f)) * invHalfRes;
+    float2 uv01 = (baseCoord + float2(0.5f, 1.5f)) * invHalfRes;
+    float2 uv11 = (baseCoord + float2(1.5f, 1.5f)) * invHalfRes;
+
+    float d00 = LinearizeDepth(SceneDepthTex.SampleLevel(PointClampSampler, uv00, 0).r);
+    float d10 = LinearizeDepth(SceneDepthTex.SampleLevel(PointClampSampler, uv10, 0).r);
+    float d01 = LinearizeDepth(SceneDepthTex.SampleLevel(PointClampSampler, uv01, 0).r);
+    float d11 = LinearizeDepth(SceneDepthTex.SampleLevel(PointClampSampler, uv11, 0).r);
+
+    float4 c00 = VolumetricFogTex.SampleLevel(PointClampSampler, uv00, 0);
+    float4 c10 = VolumetricFogTex.SampleLevel(PointClampSampler, uv10, 0);
+    float4 c01 = VolumetricFogTex.SampleLevel(PointClampSampler, uv01, 0);
+    float4 c11 = VolumetricFogTex.SampleLevel(PointClampSampler, uv11, 0);
+
+    float sw00 = (1.0f - f.x) * (1.0f - f.y);
+    float sw10 = f.x * (1.0f - f.y);
+    float sw01 = (1.0f - f.x) * f.y;
+    float sw11 = f.x * f.y;
+
+    float dw00 = saturate(1.0f - abs(linearZ - d00) / depthThreshold);
+    float dw10 = saturate(1.0f - abs(linearZ - d10) / depthThreshold);
+    float dw01 = saturate(1.0f - abs(linearZ - d01) / depthThreshold);
+    float dw11 = saturate(1.0f - abs(linearZ - d11) / depthThreshold);
+
+    float w00 = sw00 * dw00;
+    float w10 = sw10 * dw10;
+    float w01 = sw01 * dw01;
+    float w11 = sw11 * dw11;
+    float totalW = w00 + w10 + w01 + w11;
+
+    float4 result = c00;
+    if (totalW > 0.001f)
+    {
+        result = (c00 * w00 + c10 * w10 + c01 * w01 + c11 * w11) / totalW;
+    }
+    else
+    {
+        float diff00 = abs(linearZ - d00);
+        float diff10 = abs(linearZ - d10);
+        float diff01 = abs(linearZ - d01);
+        float diff11 = abs(linearZ - d11);
+        float minDiff = min(min(diff00, diff10), min(diff01, diff11));
+
+        if (minDiff > depthThreshold * 3.0f)
+        {
+            float3 fallbackScatter = float3(0.0f, 0.0f, 0.0f);
+            float  fallbackTrans   = 1.0f;
+            EvalAnalyticalHeightFog(uv, zNdc, fallbackScatter, fallbackTrans);
+            result = float4(fallbackScatter, fallbackTrans);
+        }
+        else if (minDiff == diff00)
+        {
+            result = c00;
+        }
+        else if (minDiff == diff10)
+        {
+            result = c10;
+        }
+        else if (minDiff == diff01)
+        {
+            result = c01;
+        }
+        else
+        {
+            result = c11;
+        }
+    }
+
+    return result;
+}
+
 // CIE / LMS Chromatic Adaptation for White Balance (Temperature & Tint)
 float3 ApplyWhiteBalance(float3 color, float temp, float tintVal)
 {
@@ -502,7 +587,7 @@ float4 main(VSOutput input) : SV_TARGET
         [branch]
         if (EnableVolumetricFog != 0)
         {
-            float4 fogSample = VolumetricFogTex.SampleLevel(LinearClampSampler, uv, 0);
+            float4 fogSample = SampleVolumetricFogBilateral(uv, zNdc);
             fogInscatter = fogSample.rgb;
             fogTransmittance = fogSample.a;
         }
