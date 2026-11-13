@@ -148,21 +148,27 @@ float SampleShadowVisibilityAtWorldPos(float3 worldPos, float3 cameraPos, float 
 
 float4 main(VSOutput input) : SV_TARGET
 {
-    float2 uv       = input.TexCoord;
-    float2 pixelPos = input.Pos.xy;
+    int2   halfCoord = int2(input.Pos.xy);
+    int2   fullCoord = halfCoord * 2;
+    float2 uv        = (float2(fullCoord) + 0.5f) * InvViewportSize;
+    float2 pixelPos  = input.Pos.xy;
 
     if (EnableFog == 0 || FogDensity <= 0.00001f)
     {
         return float4(0.0f, 0.0f, 0.0f, 1.0f);
     }
 
-    float  zNdc     = SceneDepthTex.SampleLevel(PointClampSampler, uv, 0).r;
+    // Deterministic integer texel load from full-res depth buffer (avoids 2x2 crack rounding)
+    float  zNdc     = SceneDepthTex.Load(int3(fullCoord, 0)).r;
     float3 worldPos = ReconstructWorldPos(uv, zNdc);
     float3 toPixel  = worldPos - CameraPos;
     float  rayDist  = length(toPixel);
     float3 rayDir   = toPixel / max(rayDist, 0.0001f);
 
-    float volumetricMaxDist = min(FogMaxDistance, 350.0f);
+    // Concentrate volumetric shadow raymarching within the near/mid-field shadow range;
+    // distant fog beyond volumetricMaxDist is integrated analytically in the tail pass.
+    float volumetricMaxDist = min(FogMaxDistance, 110.0f);
+
     float marchEndDist = min(rayDist, volumetricMaxDist);
     float marchStartDist = min(FogStartDistance, marchEndDist);
     float totalMarchLen = max(0.0f, marchEndDist - marchStartDist);
@@ -174,7 +180,8 @@ float4 main(VSOutput input) : SV_TARGET
 
     float3 sunDir = normalize(-LightDir);
     float cosTheta = dot(rayDir, sunDir);
-    float phase = EvalHenyeyGreenstein(cosTheta, clamp(FogAnisotropy, -0.88f, 0.88f));
+    // Cap forward Henyey-Greenstein spike
+    float phase = min(EvalHenyeyGreenstein(cosTheta, clamp(FogAnisotropy, -0.85f, 0.85f)), 3.5f);
 
     if (EnableVolumetricFog == 0)
     {
@@ -189,9 +196,10 @@ float4 main(VSOutput input) : SV_TARGET
         return float4(inscatter, saturate(transmittance));
     }
 
-    int steps = clamp(FogRaymarchSteps, 8, 24);
+    int steps = clamp(FogRaymarchSteps, 12, 24);
     float invSteps = 1.0f / (float)steps;
-    float jitter = InterleavedGradientNoise(pixelPos);
+    // Use 70% step-interval jitter to dissolve discrete raymarch slicing behind thin pillars
+    float jitter = 0.5f + (InterleavedGradientNoise(pixelPos) - 0.5f) * 0.70f;
 
     float  transmittance = 1.0f;
     float3 accumScatter  = float3(0.0f, 0.0f, 0.0f);
@@ -202,8 +210,10 @@ float4 main(VSOutput input) : SV_TARGET
     {
         float normStep = ((float)i + jitter) * invSteps;
         float normStepNext = ((float)i + 1.0f + jitter) * invSteps;
-        float t = marchStartDist + totalMarchLen * (normStep * normStep);
-        float tNext = marchStartDist + totalMarchLen * min(normStepNext * normStepNext, 1.0f);
+        float curveCurr = lerp(normStep, normStep * normStep, 0.35f);
+        float curveNext = min(lerp(normStepNext, normStepNext * normStepNext, 0.35f), 1.0f);
+        float t = marchStartDist + totalMarchLen * curveCurr;
+        float tNext = marchStartDist + totalMarchLen * curveNext;
         float stepSize = max(tNext - t, 0.05f);
 
         float3 samplePos = CameraPos + rayDir * t;
@@ -222,8 +232,10 @@ float4 main(VSOutput input) : SV_TARGET
             localDensity *= lerp(1.0f, n * 1.65f, saturate(FogNoiseAmount));
         }
 
-        float shadowVis = SampleShadowVisibilityAtWorldPos(samplePos, CameraPos, 350.0f);
-        float3 godRayLight = FogInscatterColor * LightColor * (shadowVis * phase * FogLightShaftIntensity);
+        float shadowVis = SampleShadowVisibilityAtWorldPos(samplePos, CameraPos, 110.0f);
+        // Ramp shaft scattering over near distance so thin foreground air does not wash out dark silhouettes
+        float shaftDistRamp = smoothstep(3.5f, 20.0f, t);
+        float3 godRayLight = FogInscatterColor * LightColor * (shadowVis * phase * FogLightShaftIntensity * shaftDistRamp);
         float3 stepLight = FogColor + godRayLight;
 
         float stepTransmittance = exp(-localDensity * stepSize);
@@ -244,7 +256,9 @@ float4 main(VSOutput input) : SV_TARGET
         float tailDensity = FogDensity * exp(-FogHeightFalloff * avgHeight);
         float tailTransmittance = exp(-tailDensity * tailLen);
 
-        accumScatter += transmittance * (1.0f - tailTransmittance) * FogColor;
+        float3 tailSunGlow = FogInscatterColor * LightColor * saturate(phase * FogLightShaftIntensity * 0.35f);
+        float3 tailLight = FogColor + tailSunGlow;
+        accumScatter += transmittance * (1.0f - tailTransmittance) * tailLight;
         transmittance *= tailTransmittance;
     }
 

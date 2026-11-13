@@ -247,7 +247,7 @@ void EvalAnalyticalHeightFog(
     float  cosTheta = dot(toPixel / max(rayDist, 0.0001f), sunDir);
     float  phase = EvalHenyeyGreenstein(cosTheta, clamp(FogAnisotropy, -0.88f, 0.88f));
 
-    float3 sunGlow = FogInscatterColor * saturate(phase * FogLightShaftIntensity);
+    float3 sunGlow = FogInscatterColor * LightColor * saturate(phase * FogLightShaftIntensity);
     float3 fogLight = FogColor + sunGlow;
     outInscatter = fogLight * (1.0f - outTransmittance);
 }
@@ -255,30 +255,30 @@ void EvalAnalyticalHeightFog(
 // Depth-Aware Bilateral Upsample for Half-Resolution Volumetric Fog
 float4 SampleVolumetricFogBilateral(float2 uv, float zNdc)
 {
-    float2 halfResSize = ViewportSize * 0.5f;
-    float2 invHalfRes  = InvViewportSize * 2.0f;
+    int2   halfResMax  = max(int2(ViewportSize * 0.5f) - int2(1, 1), int2(0, 0));
+    float2 halfResSize = max(floor(ViewportSize * 0.5f), float2(1.0f, 1.0f));
 
     float2 scaledUV  = uv * halfResSize - 0.5f;
-    float2 baseCoord = floor(scaledUV);
+    int2   baseCoord = int2(floor(scaledUV));
     float2 f         = frac(scaledUV);
 
+    int2 h00 = clamp(baseCoord + int2(0, 0), int2(0, 0), halfResMax);
+    int2 h10 = clamp(baseCoord + int2(1, 0), int2(0, 0), halfResMax);
+    int2 h01 = clamp(baseCoord + int2(0, 1), int2(0, 0), halfResMax);
+    int2 h11 = clamp(baseCoord + int2(1, 1), int2(0, 0), halfResMax);
+
     float linearZ = LinearizeDepth(zNdc);
-    float depthThreshold = max(0.4f, linearZ * 0.08f);
+    float depthThreshold = max(0.15f, linearZ * 0.03f);
 
-    float2 uv00 = (baseCoord + float2(0.5f, 0.5f)) * invHalfRes;
-    float2 uv10 = (baseCoord + float2(1.5f, 0.5f)) * invHalfRes;
-    float2 uv01 = (baseCoord + float2(0.5f, 1.5f)) * invHalfRes;
-    float2 uv11 = (baseCoord + float2(1.5f, 1.5f)) * invHalfRes;
+    float d00 = LinearizeDepth(SceneDepthTex.Load(int3(h00 * 2, 0)).r);
+    float d10 = LinearizeDepth(SceneDepthTex.Load(int3(h10 * 2, 0)).r);
+    float d01 = LinearizeDepth(SceneDepthTex.Load(int3(h01 * 2, 0)).r);
+    float d11 = LinearizeDepth(SceneDepthTex.Load(int3(h11 * 2, 0)).r);
 
-    float d00 = LinearizeDepth(SceneDepthTex.SampleLevel(PointClampSampler, uv00, 0).r);
-    float d10 = LinearizeDepth(SceneDepthTex.SampleLevel(PointClampSampler, uv10, 0).r);
-    float d01 = LinearizeDepth(SceneDepthTex.SampleLevel(PointClampSampler, uv01, 0).r);
-    float d11 = LinearizeDepth(SceneDepthTex.SampleLevel(PointClampSampler, uv11, 0).r);
-
-    float4 c00 = VolumetricFogTex.SampleLevel(PointClampSampler, uv00, 0);
-    float4 c10 = VolumetricFogTex.SampleLevel(PointClampSampler, uv10, 0);
-    float4 c01 = VolumetricFogTex.SampleLevel(PointClampSampler, uv01, 0);
-    float4 c11 = VolumetricFogTex.SampleLevel(PointClampSampler, uv11, 0);
+    float4 c00 = VolumetricFogTex.Load(int3(h00, 0));
+    float4 c10 = VolumetricFogTex.Load(int3(h10, 0));
+    float4 c01 = VolumetricFogTex.Load(int3(h01, 0));
+    float4 c11 = VolumetricFogTex.Load(int3(h11, 0));
 
     float sw00 = (1.0f - f.x) * (1.0f - f.y);
     float sw10 = f.x * (1.0f - f.y);

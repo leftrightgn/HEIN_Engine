@@ -268,9 +268,17 @@ namespace HEIN
 			return m_model->boneMatrices[index];
 		}
 
-		// This function hijacks the rendering pipeline to draw custom Editor poses
 		void OverrideBones(const DirectX::SimpleMath::Matrix* localBones);
-		
+
+		const DirectX::BoundingSphere& GetLocalBoundingSphere() const noexcept { return m_localBounds; }
+		DirectX::BoundingSphere GetWorldBoundingSphere(const DirectX::SimpleMath::Matrix& world) const noexcept
+		{
+			DirectX::BoundingSphere worldSphere;
+			m_localBounds.Transform(worldSphere, world);
+			return worldSphere;
+		}
+
+	private:
+		DirectX::BoundingSphere m_localBounds{ DirectX::SimpleMath::Vector3::Zero, 3.0f };
 	};
 }
-

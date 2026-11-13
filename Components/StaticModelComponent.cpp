@@ -678,9 +678,9 @@ void HEIN::StaticModelComponent::Initialize(
             m_lastError = e.what();
         }
     }
-
     if (m_model == nullptr)
     {
+        m_localBounds = DirectX::BoundingSphere(DirectX::SimpleMath::Vector3::Zero, 1.0f);
         return;
     }
 
@@ -693,6 +693,37 @@ void HEIN::StaticModelComponent::Initialize(
     {
         m_drawBones.reset();
     }
+
+    bool hasValidSphere = false;
+    DirectX::BoundingSphere mergedSphere(DirectX::SimpleMath::Vector3::Zero, 1.0f);
+    for (const auto& mesh : m_model->meshes)
+    {
+        if (!mesh) continue;
+        DirectX::BoundingSphere s = mesh->boundingSphere;
+        if (!std::isnan(s.Center.x) && !std::isnan(s.Radius) && s.Radius > 0.001f)
+        {
+            if (!m_model->bones.empty() && m_drawBones
+                && mesh->boneIndex != DirectX::ModelBone::c_Invalid
+                && mesh->boneIndex < m_model->bones.size())
+            {
+                DirectX::SimpleMath::Matrix boneMat(m_drawBones[mesh->boneIndex]);
+                s.Transform(s, boneMat);
+            }
+
+            if (!hasValidSphere)
+            {
+                mergedSphere = s;
+                hasValidSphere = true;
+            }
+            else
+            {
+                DirectX::BoundingSphere::CreateMerged(mergedSphere, mergedSphere, s);
+            }
+        }
+    }
+    m_localBounds = hasValidSphere
+        ? mergedSphere
+        : DirectX::BoundingSphere(DirectX::SimpleMath::Vector3::Zero, 1.0f);
 
     InitializeShaders(device);
 }
@@ -1220,17 +1251,7 @@ DirectX::BoundingBox HEIN::StaticModelComponent::GetBoundingBox() const
 
 DirectX::BoundingSphere HEIN::StaticModelComponent::GetBoundingSphere() const
 {
-    DirectX::BoundingSphere totalSphere;
-    if (m_model != nullptr && !m_model->meshes.empty())
-    {
-        totalSphere = m_model->meshes[0]->boundingSphere;
-
-        for (size_t i = 1; i < m_model->meshes.size(); i++)
-        {
-            DirectX::BoundingSphere::CreateMerged(totalSphere, totalSphere, m_model->meshes[i]->boundingSphere);
-        }
-    }
-    return totalSphere;
+    return m_localBounds;
 }
 
 #if HEIN_WITH_EDITOR

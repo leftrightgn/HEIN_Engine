@@ -1,11 +1,83 @@
 #pragma once
 #include "Entities/Actor.h"
 #include "Common/ShaderStructures.h"
+#include <cstdint>
+#include <typeindex>
+#include <vector>
 
 namespace HEIN
 {
+	class ColliderComponent;
 	class LightComponent;
 	class FogComponent;
+	class StaticModelComponent;
+	class SkinnedModelComponent;
+	class TerrainComponent;
+	class ParticleComponent;
+
+	struct RenderProxy
+	{
+		DirectX::SimpleMath::Matrix worldMatrix = DirectX::SimpleMath::Matrix::Identity;
+		DirectX::BoundingSphere worldBounds{ DirectX::SimpleMath::Vector3::Zero, 1.0f };
+		Actor* actor = nullptr;
+		StaticModelComponent* staticModel = nullptr;
+		SkinnedModelComponent* skinnedModel = nullptr;
+		TerrainComponent* terrain = nullptr;
+		ParticleComponent* particle = nullptr;
+		LightComponent* light = nullptr;
+		std::vector<ColliderComponent*> colliders;
+		float sqDistToCam = 0.0f;
+		bool isGhost = false;
+		bool canCull = false;
+	};
+
+	struct alignas(16) SIMDFrustumPlanes
+	{
+		DirectX::XMMATRIX first4T = DirectX::XMMatrixIdentity();
+		DirectX::XMMATRIX last2T = DirectX::XMMatrixIdentity();
+
+		static SIMDFrustumPlanes FromViewProj(const DirectX::SimpleMath::Matrix& vp) noexcept
+		{
+			const DirectX::XMVECTOR left = DirectX::XMPlaneNormalize(
+				DirectX::XMVectorSet(vp._14 + vp._11, vp._24 + vp._21, vp._34 + vp._31, vp._44 + vp._41));
+			const DirectX::XMVECTOR right = DirectX::XMPlaneNormalize(
+				DirectX::XMVectorSet(vp._14 - vp._11, vp._24 - vp._21, vp._34 - vp._31, vp._44 - vp._41));
+			const DirectX::XMVECTOR bottom = DirectX::XMPlaneNormalize(
+				DirectX::XMVectorSet(vp._14 + vp._12, vp._24 + vp._22, vp._34 + vp._32, vp._44 + vp._42));
+			const DirectX::XMVECTOR top = DirectX::XMPlaneNormalize(
+				DirectX::XMVectorSet(vp._14 - vp._12, vp._24 - vp._22, vp._34 - vp._32, vp._44 - vp._42));
+			const DirectX::XMVECTOR nearP = DirectX::XMPlaneNormalize(
+				DirectX::XMVectorSet(vp._13, vp._23, vp._33, vp._43));
+			const DirectX::XMVECTOR farP = DirectX::XMPlaneNormalize(
+				DirectX::XMVectorSet(vp._14 - vp._13, vp._24 - vp._23, vp._34 - vp._33, vp._44 - vp._43));
+
+			SIMDFrustumPlanes out;
+			out.first4T = DirectX::XMMatrixTranspose(DirectX::XMMATRIX(left, right, bottom, top));
+			out.last2T = DirectX::XMMatrixTranspose(DirectX::XMMATRIX(nearP, farP, farP, farP));
+			return out;
+		}
+
+		bool IntersectsSphere(const DirectX::BoundingSphere& sphere) const noexcept
+		{
+			const DirectX::XMVECTOR cx = DirectX::XMVectorReplicate(sphere.Center.x);
+			const DirectX::XMVECTOR cy = DirectX::XMVectorReplicate(sphere.Center.y);
+			const DirectX::XMVECTOR cz = DirectX::XMVectorReplicate(sphere.Center.z);
+			const DirectX::XMVECTOR negR = DirectX::XMVectorReplicate(-sphere.Radius);
+
+			DirectX::XMVECTOR d0 = DirectX::XMVectorMultiplyAdd(cx, first4T.r[0], first4T.r[3]);
+			d0 = DirectX::XMVectorMultiplyAdd(cy, first4T.r[1], d0);
+			d0 = DirectX::XMVectorMultiplyAdd(cz, first4T.r[2], d0);
+			if (!DirectX::XMVector4GreaterOrEqual(d0, negR))
+			{
+				return false;
+			}
+
+			DirectX::XMVECTOR d1 = DirectX::XMVectorMultiplyAdd(cx, last2T.r[0], last2T.r[3]);
+			d1 = DirectX::XMVectorMultiplyAdd(cy, last2T.r[1], d1);
+			d1 = DirectX::XMVectorMultiplyAdd(cz, last2T.r[2], d1);
+			return DirectX::XMVector4GreaterOrEqual(d1, negR);
+		}
+	};
 
 	struct CachedLightingEnvironment
 	{
@@ -57,6 +129,7 @@ namespace HEIN
 		// Traverses the parent-child scene graph and recalculates world matrices.
 		// Formula: M_world = M_local * M_parent_world (if parent exists)
 		void UpdateAllHierarchies();
+		void BuildRenderProxies();
 		void DrawAll(
 			GameContext& gameContext,
 			const DirectX::SimpleMath::Matrix& view,
@@ -103,9 +176,52 @@ namespace HEIN
 		void RefreshLightingCache(const DirectX::BoundingFrustum* cameraFrustum = nullptr);
 		const CachedLightingEnvironment& GetCachedLighting() const noexcept { return m_cachedLighting; }
 
+		void InvalidateComponentCache() const noexcept
+		{
+			m_componentCacheDirty = true;
+			m_renderProxiesDirty = true;
+		}
+
+		template <typename T>
+		const std::vector<T*>& GetActiveComponents() const
+		{
+			if (m_componentCacheDirty)
+			{
+				m_componentCache.clear();
+				m_componentCacheDirty = false;
+			}
+			const std::type_index key(typeid(T));
+			auto it = m_componentCache.find(key);
+			if (it == m_componentCache.end())
+			{
+				std::vector<void*>& rawVec = m_componentCache[key];
+				for (const auto& [id, actor] : m_actors)
+				{
+					if (!actor || !actor->IsActive()) continue;
+					for (T* comp : actor->GetComponents<T>())
+					{
+						if (comp)
+						{
+							rawVec.push_back(static_cast<void*>(comp));
+						}
+					}
+				}
+				it = m_componentCache.find(key);
+			}
+			return reinterpret_cast<const std::vector<T*>&>(it->second);
+		}
+
 	private:
 
 		CachedLightingEnvironment m_cachedLighting = {};
+		mutable std::unordered_map<std::type_index, std::vector<void*>> m_componentCache;
+		mutable bool m_componentCacheDirty = true;
+
+		std::vector<RenderProxy> m_renderProxies;
+		std::vector<uint32_t> m_opaqueIndices;
+		std::vector<uint32_t> m_ghostIndices;
+		std::vector<uint32_t> m_transparentIndices;
+		mutable bool m_renderProxiesDirty = true;
 
 		// internal helper for scene graph map: recursively applies parent transform to children
 		void CascadeTransforms(ActorID parentID);

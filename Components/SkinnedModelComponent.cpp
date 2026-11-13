@@ -170,7 +170,31 @@ namespace HEIN
 
 		if (m_model == nullptr)
 		{
+			m_localBounds = DirectX::BoundingSphere(DirectX::SimpleMath::Vector3::Zero, 3.0f);
 			return; // Do not initialize bones if the model failed to load
+		}
+
+		bool hasBounds = false;
+		for (const auto& mesh : m_model->meshes)
+		{
+			if (!mesh) continue;
+			if (!hasBounds)
+			{
+				m_localBounds = mesh->boundingSphere;
+				hasBounds = true;
+			}
+			else
+			{
+				DirectX::BoundingSphere::CreateMerged(m_localBounds, m_localBounds, mesh->boundingSphere);
+			}
+		}
+		if (!hasBounds)
+		{
+			m_localBounds = DirectX::BoundingSphere(DirectX::SimpleMath::Vector3::Zero, 3.0f);
+		}
+		else
+		{
+			m_localBounds.Radius = (std::max)(m_localBounds.Radius * 1.5f, 3.0f);
 		}
 
 		m_drawBones = DirectX::ModelBone::MakeArray(m_model->bones.size());

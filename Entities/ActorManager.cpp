@@ -5,8 +5,91 @@
 #include "Components/TransformComponent.h"
 #include "Components/LightComponent.h"
 #include "Components/FogComponent.h"
+#include "Components/StaticModelComponent.h"
+#include "Components/SkinnedModelComponent.h"
+#include "Components/TerrainComponent.h"
+#include "Components/ParticleComponent.h"
 #include "Camera/CameraController.h"
 #include "Framework/GameContext.h"
+#include <algorithm>
+#include <cmath>
+
+namespace
+{
+    void ComputeCullingViewProj(
+        const GameContext& gameContext,
+        const DirectX::SimpleMath::Matrix& view,
+        const DirectX::SimpleMath::Matrix& proj,
+        DirectX::SimpleMath::Matrix& outView,
+        DirectX::SimpleMath::Matrix& outProj)
+    {
+        outView = view;
+        outProj = proj;
+
+        if (gameContext.mainCamera != nullptr)
+        {
+            outView = gameContext.mainCamera->GetView();
+
+            D3D11_VIEWPORT vp = gameContext.deviceResources.GetScreenViewport();
+            float aspect = (vp.Height > 0.0f) ? (vp.Width / vp.Height) : (1280.0f / 720.0f);
+            float fov = gameContext.mainCamera->GetFov();
+            if (fov <= 0.0f) fov = DirectX::XM_PI / 4.0f;
+
+            outProj = DirectX::SimpleMath::Matrix::CreatePerspectiveFieldOfView(
+                fov, aspect, 0.1f, 5000.0f
+            );
+        }
+    }
+
+    DirectX::SimpleMath::Vector3 ExtractCameraPosition(const DirectX::SimpleMath::Matrix& view)
+    {
+        DirectX::SimpleMath::Matrix invView = (std::abs(view.Determinant()) < 1e-6f)
+            ? DirectX::SimpleMath::Matrix::Identity
+            : view.Invert();
+        return invView.Translation();
+    }
+
+    DirectX::BoundingFrustum ComputeWorldFrustum(
+        const DirectX::SimpleMath::Matrix& cullingView,
+        const DirectX::SimpleMath::Matrix& cullingProj)
+    {
+        DirectX::BoundingFrustum worldFrustum(cullingProj, true);
+        DirectX::SimpleMath::Matrix camWorld = (std::abs(cullingView.Determinant()) < 1e-6f)
+            ? DirectX::SimpleMath::Matrix::Identity
+            : cullingView.Invert();
+
+        worldFrustum.Transform(worldFrustum, camWorld);
+        DirectX::XMVECTOR q = DirectX::XMLoadFloat4(&worldFrustum.Orientation);
+        q = DirectX::XMQuaternionNormalize(q);
+        DirectX::XMStoreFloat4(&worldFrustum.Orientation, q);
+        return worldFrustum;
+    }
+
+    bool IsProxyVisibleInCameraFrustum(
+        const HEIN::RenderProxy& proxy,
+        const DirectX::BoundingFrustum& worldFrustum,
+        const HEIN::SIMDFrustumPlanes& cameraFrustum)
+    {
+        if (!proxy.colliders.empty())
+        {
+            for (const auto* col : proxy.colliders)
+            {
+                if (col && col->IntersectsFrustum(worldFrustum))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        if (proxy.light != nullptr)
+        {
+            return proxy.light->IntersectsFrustum(worldFrustum);
+        }
+
+        return cameraFrustum.IntersectsSphere(proxy.worldBounds);
+    }
+}
 
 
 namespace HEIN
@@ -19,6 +102,8 @@ HEIN::Actor* HEIN::ActorManager::CreateActor(const std::wstring& tag)
 
     Actor* ptr = newActor.get();
     m_actors[newID] = std::move(newActor);
+    m_componentCacheDirty = true;
+    m_renderProxiesDirty = true;
 
     return ptr;
 }
@@ -29,6 +114,8 @@ void HEIN::ActorManager::DestroyID(ActorID id)
     {
         return;
     }
+    m_componentCacheDirty = true;
+    m_renderProxiesDirty = true;
 
     // Check if it's already in the pending list to prevent infinite recursion
     if (std::find(m_pendingDestorys.begin(), m_pendingDestorys.end(), id) != m_pendingDestorys.end())
@@ -104,6 +191,8 @@ std::vector<HEIN::Actor*> HEIN::ActorManager::GetActorsByType(ActorType type) co
 // Game Loop
 void HEIN::ActorManager::UpdateAll(float deltaTime)
 {
+    m_componentCacheDirty = true;
+    m_renderProxiesDirty = true;
     for (auto& pair : m_actors)
     {
         pair.second->Update(deltaTime);
@@ -128,6 +217,73 @@ void HEIN::ActorManager::UpdateAllHierarchies()
         {
             CascadeTransforms(actor->GetID());
         }
+    }
+
+    m_renderProxiesDirty = true;
+}
+
+void HEIN::ActorManager::BuildRenderProxies()
+{
+    m_renderProxies.clear();
+    m_renderProxies.reserve(m_actors.size());
+    m_renderProxiesDirty = false;
+
+    for (const auto& pair : m_actors)
+    {
+        Actor* actor = pair.second.get();
+        if (!actor || !actor->IsActive() || !actor->IsVisible())
+        {
+            continue;
+        }
+
+        TransformComponent* transform = actor->GetComponent<TransformComponent>();
+        if (!transform)
+        {
+            continue;
+        }
+
+        RenderProxy proxy;
+        proxy.actor = actor;
+        proxy.worldMatrix = transform->GetWorldMatrix();
+        proxy.staticModel = actor->GetComponent<StaticModelComponent>();
+        proxy.skinnedModel = actor->GetComponent<SkinnedModelComponent>();
+        proxy.terrain = actor->GetComponent<TerrainComponent>();
+        proxy.particle = actor->GetComponent<ParticleComponent>();
+        proxy.light = actor->GetComponent<LightComponent>();
+        proxy.colliders = actor->GetComponents<ColliderComponent>();
+        proxy.isGhost = (actor->GetActorType() == ActorType::Ghost);
+
+        if (proxy.skinnedModel != nullptr && proxy.staticModel != nullptr)
+        {
+            DirectX::BoundingSphere::CreateMerged(
+                proxy.worldBounds,
+                proxy.skinnedModel->GetWorldBoundingSphere(proxy.worldMatrix),
+                proxy.staticModel->GetWorldBoundingSphere(proxy.worldMatrix));
+        }
+        else if (proxy.skinnedModel != nullptr)
+        {
+            proxy.worldBounds = proxy.skinnedModel->GetWorldBoundingSphere(proxy.worldMatrix);
+        }
+        else if (proxy.staticModel != nullptr)
+        {
+            proxy.worldBounds = proxy.staticModel->GetWorldBoundingSphere(proxy.worldMatrix);
+        }
+        else
+        {
+            proxy.worldBounds = DirectX::BoundingSphere(proxy.worldMatrix.Translation(), 1.0f);
+        }
+
+        proxy.canCull = (
+            !proxy.isGhost
+            && actor->GetActorType() != ActorType::Player
+            && proxy.terrain == nullptr
+            && actor->IsFrustumCullingEnabled()
+            && (!proxy.colliders.empty()
+                || proxy.light != nullptr
+                || proxy.staticModel != nullptr
+                || proxy.skinnedModel != nullptr));
+
+        m_renderProxies.push_back(std::move(proxy));
     }
 }
 void HEIN::ActorManager::RefreshLightingCache(const DirectX::BoundingFrustum* cameraFrustum)
@@ -241,63 +397,97 @@ void HEIN::ActorManager::Draw3D(
     const DirectX::SimpleMath::Matrix& proj
 )
 {
-    // Build camera frustum for culling active point lights and actors
-    DirectX::SimpleMath::Matrix cullingView = view;
-    DirectX::SimpleMath::Matrix cullingProj = proj;
-
-    if (gameContext.mainCamera != nullptr)
+    if (m_renderProxiesDirty)
     {
-        cullingView = gameContext.mainCamera->GetView();
-
-        D3D11_VIEWPORT vp = gameContext.deviceResources.GetScreenViewport();
-        float aspect = (vp.Height > 0.0f) ? (vp.Width / vp.Height) : (1280.0f / 720.0f);
-        float fov = gameContext.mainCamera->GetFov();
-        if (fov <= 0.0f) fov = DirectX::XM_PI / 4.0f;
-
-        cullingProj = DirectX::SimpleMath::Matrix::CreatePerspectiveFieldOfView(
-            fov, aspect, 0.1f, 5000.0f
-        );
+        BuildRenderProxies();
     }
 
-    DirectX::BoundingFrustum worldFrustum(cullingProj, true);
-    DirectX::SimpleMath::Matrix camWorld;
-    if (std::abs(cullingView.Determinant()) < 1e-6f)
-        camWorld = DirectX::SimpleMath::Matrix::Identity;
-    else
-        camWorld = cullingView.Invert();
+    // Build camera frustum for culling active point lights and render proxies
+    DirectX::SimpleMath::Matrix cullingView;
+    DirectX::SimpleMath::Matrix cullingProj;
+    ComputeCullingViewProj(gameContext, view, proj, cullingView, cullingProj);
 
-    worldFrustum.Transform(worldFrustum, camWorld);
-    DirectX::XMVECTOR q = DirectX::XMLoadFloat4(&worldFrustum.Orientation);
-    q = DirectX::XMQuaternionNormalize(q);
-    DirectX::XMStoreFloat4(&worldFrustum.Orientation, q);
+    DirectX::BoundingFrustum worldFrustum = ComputeWorldFrustum(cullingView, cullingProj);
 
     // Cache active lighting environment once for all 3D mesh and terrain components
     RefreshLightingCache(gameContext.enableFrustumCulling ? &worldFrustum : nullptr);
 
-    // Draw all opaque 3D components for non-ghost actors
-    for (std::pair<const HEIN::ActorID, std::unique_ptr<HEIN::Actor>>& pair : m_actors)
+    const SIMDFrustumPlanes cameraFrustum = SIMDFrustumPlanes::FromViewProj(cullingView * cullingProj);
+    const DirectX::SimpleMath::Vector3 camPos = ExtractCameraPosition(view);
+    const bool cullCamera = gameContext.enableFrustumCulling;
+
+    m_opaqueIndices.clear();
+    m_ghostIndices.clear();
+    m_transparentIndices.clear();
+
+    for (uint32_t i = 0; i < static_cast<uint32_t>(m_renderProxies.size()); ++i)
     {
-        if (pair.second && pair.second->GetActorType() != HEIN::ActorType::Ghost)
+        RenderProxy& proxy = m_renderProxies[i];
+        proxy.sqDistToCam = (proxy.worldBounds.Center - camPos).LengthSquared();
+
+        if (proxy.particle != nullptr)
         {
-            pair.second->Draw(gameContext, view, proj);
+            m_transparentIndices.push_back(i);
         }
+
+        if (proxy.isGhost)
+        {
+            m_ghostIndices.push_back(i);
+            continue;
+        }
+
+        if (cullCamera && proxy.canCull && !IsProxyVisibleInCameraFrustum(proxy, worldFrustum, cameraFrustum))
+        {
+            continue;
+        }
+
+        m_opaqueIndices.push_back(i);
     }
 
-    // Draw transparent/ghost actors after opaque world geometry
-    for (std::pair<const HEIN::ActorID, std::unique_ptr<HEIN::Actor>>& pair : m_actors)
-    {
-        if (pair.second && pair.second->GetActorType() == HEIN::ActorType::Ghost)
+    // Draw opaque geometry Front-to-Back (terrain after foreground opaque meshes)
+    std::sort(m_opaqueIndices.begin(), m_opaqueIndices.end(),
+        [this](uint32_t a, uint32_t b)
         {
-            pair.second->Draw(gameContext, view, proj);
-        }
+            const RenderProxy& pa = m_renderProxies[a];
+            const RenderProxy& pb = m_renderProxies[b];
+            const bool aTerrain = (pa.terrain != nullptr);
+            const bool bTerrain = (pb.terrain != nullptr);
+            if (aTerrain != bTerrain) return !aTerrain;
+            return pa.sqDistToCam < pb.sqDistToCam;
+        });
+
+    for (uint32_t idx : m_opaqueIndices)
+    {
+        const RenderProxy& proxy = m_renderProxies[idx];
+        proxy.actor->DrawComponents3D(gameContext, proxy.worldMatrix, view, proj);
     }
 
-    // Draw transparent 3D VFX (e.g. Weapon Ribbon Trails) after all opaque geometry
-    for (std::pair<const HEIN::ActorID, std::unique_ptr<HEIN::Actor>>& pair : m_actors)
-    {
-        if (pair.second)
+    // Draw transparent/ghost actors Back-to-Front after opaque world geometry
+    std::sort(m_ghostIndices.begin(), m_ghostIndices.end(),
+        [this](uint32_t a, uint32_t b)
         {
-            pair.second->DrawTransparent(gameContext, view, proj);
+            return m_renderProxies[a].sqDistToCam > m_renderProxies[b].sqDistToCam;
+        });
+
+    for (uint32_t idx : m_ghostIndices)
+    {
+        const RenderProxy& proxy = m_renderProxies[idx];
+        proxy.actor->DrawComponents3D(gameContext, proxy.worldMatrix, view, proj);
+    }
+
+    // Draw transparent 3D VFX Back-to-Front after all opaque geometry and ghosts
+    std::sort(m_transparentIndices.begin(), m_transparentIndices.end(),
+        [this](uint32_t a, uint32_t b)
+        {
+            return m_renderProxies[a].sqDistToCam > m_renderProxies[b].sqDistToCam;
+        });
+
+    for (uint32_t idx : m_transparentIndices)
+    {
+        const RenderProxy& proxy = m_renderProxies[idx];
+        if (!proxy.particle->Is2D())
+        {
+            proxy.particle->DrawTransparent(gameContext, proxy.worldMatrix, view, proj);
         }
     }
 }
@@ -308,12 +498,57 @@ void HEIN::ActorManager::DrawDepthPrePass(
     const DirectX::SimpleMath::Matrix& proj
 )
 {
-    // Draw depth-only for all active opaque actors
-    for (const auto& pair : m_actors)
+    if (m_renderProxiesDirty)
     {
-        if (pair.second && pair.second->IsActive() && pair.second->IsVisible() && pair.second->GetActorType() != HEIN::ActorType::Ghost)
+        BuildRenderProxies();
+    }
+
+    DirectX::SimpleMath::Matrix cullingView;
+    DirectX::SimpleMath::Matrix cullingProj;
+    ComputeCullingViewProj(gameContext, view, proj, cullingView, cullingProj);
+
+    const DirectX::BoundingFrustum worldFrustum = ComputeWorldFrustum(cullingView, cullingProj);
+    const SIMDFrustumPlanes cameraFrustum = SIMDFrustumPlanes::FromViewProj(cullingView * cullingProj);
+    const DirectX::SimpleMath::Vector3 camPos = ExtractCameraPosition(view);
+    const bool cullCamera = gameContext.enableFrustumCulling;
+
+    m_opaqueIndices.clear();
+    for (uint32_t i = 0; i < static_cast<uint32_t>(m_renderProxies.size()); ++i)
+    {
+        RenderProxy& proxy = m_renderProxies[i];
+        if (proxy.isGhost) continue;
+        if (proxy.staticModel == nullptr && proxy.terrain == nullptr) continue;
+
+        if (cullCamera && proxy.canCull && !IsProxyVisibleInCameraFrustum(proxy, worldFrustum, cameraFrustum))
         {
-            pair.second->DrawDepthOnly(gameContext, view, proj);
+            continue;
+        }
+
+        proxy.sqDistToCam = (proxy.worldBounds.Center - camPos).LengthSquared();
+        m_opaqueIndices.push_back(i);
+    }
+
+    std::sort(m_opaqueIndices.begin(), m_opaqueIndices.end(),
+        [this](uint32_t a, uint32_t b)
+        {
+            const RenderProxy& pa = m_renderProxies[a];
+            const RenderProxy& pb = m_renderProxies[b];
+            const bool aTerrain = (pa.terrain != nullptr);
+            const bool bTerrain = (pb.terrain != nullptr);
+            if (aTerrain != bTerrain) return !aTerrain;
+            return pa.sqDistToCam < pb.sqDistToCam;
+        });
+
+    for (uint32_t idx : m_opaqueIndices)
+    {
+        const RenderProxy& proxy = m_renderProxies[idx];
+        if (proxy.staticModel != nullptr && !proxy.staticModel->Is2D())
+        {
+            proxy.staticModel->DrawDepthOnly(gameContext, proxy.worldMatrix, view, proj);
+        }
+        if (proxy.terrain != nullptr && !proxy.terrain->Is2D())
+        {
+            proxy.terrain->DrawDepthOnly(gameContext, proxy.worldMatrix, view, proj);
         }
     }
 }
@@ -341,16 +576,33 @@ void HEIN::ActorManager::DrawAll(
 }
 void HEIN::ActorManager::DrawAllShadows(GameContext& gameContext, const DirectX::SimpleMath::Matrix& lightViewProj)
 {
-    for (auto& pair : m_actors)
+    if (m_renderProxiesDirty)
     {
-        if (!pair.second->IsVisible() || !pair.second->IsActive()) continue;
-        if (pair.second->GetActorType() == HEIN::ActorType::Ghost) continue; // Ghosts don't cast opaque shadows
+        BuildRenderProxies();
+    }
 
-        auto components = pair.second->GetComponents<IComponent>();
-        for (auto* comp : components)
+    const SIMDFrustumPlanes lightFrustum = SIMDFrustumPlanes::FromViewProj(lightViewProj);
+    const bool cullShadows = gameContext.enableFrustumCulling;
+
+    for (const RenderProxy& proxy : m_renderProxies)
+    {
+        if (proxy.isGhost) continue; // Ghosts don't cast opaque shadows
+        if (cullShadows && proxy.canCull && !lightFrustum.IntersectsSphere(proxy.worldBounds))
         {
-            // Call the new DrawShadow method from IComponent
-            comp->DrawShadow(gameContext, lightViewProj);
+            continue;
+        }
+
+        if (proxy.terrain != nullptr)
+        {
+            proxy.terrain->DrawShadow(gameContext, lightViewProj);
+        }
+        if (proxy.staticModel != nullptr)
+        {
+            proxy.staticModel->DrawShadow(gameContext, lightViewProj);
+        }
+        if (proxy.skinnedModel != nullptr)
+        {
+            proxy.skinnedModel->DrawShadow(gameContext, lightViewProj);
         }
     }
 }
@@ -359,6 +611,9 @@ void HEIN::ActorManager::DeleteActor(ActorID id)
 {
     DestroyID(id);
     CleanUpDestroyedActors();
+    m_componentCacheDirty = true;
+    m_renderProxies.clear();
+    m_renderProxiesDirty = true;
 }
 
 void HEIN::ActorManager::CleanUpDestroyedActors()
@@ -383,6 +638,9 @@ void HEIN::ActorManager::CleanUpDestroyedActors()
         m_actors.erase(deadID);
     }
     m_pendingDestorys.clear();
+    m_componentCacheDirty = true;
+    m_renderProxies.clear();
+    m_renderProxiesDirty = true;
 }
 
 nlohmann::json HEIN::ActorManager::Serialize()
@@ -433,6 +691,8 @@ void HEIN::ActorManager::Deserialize(const nlohmann::json& sceneData)
         }
         
     }
+    m_componentCacheDirty = true;
+    m_renderProxiesDirty = true;
 }
 
 void HEIN::ActorManager::InitializeAfterDeserialize(GameContext& gameContext)
@@ -441,6 +701,7 @@ void HEIN::ActorManager::InitializeAfterDeserialize(GameContext& gameContext)
     {
         pair.second->InitializeAfterDeserialize(gameContext);
     }
+    m_renderProxiesDirty = true;
 }
 
 HEIN::Actor* HEIN::ActorManager::DuplicateActor(Actor* sourceActor, GameContext& gameContext, ActorID newParentID)
@@ -512,6 +773,8 @@ HEIN::Actor* HEIN::ActorManager::DuplicateActor(Actor* sourceActor, GameContext&
 
     newActor->InitializeAfterDeserialize(gameContext);
     newActor->Start();
+    m_componentCacheDirty = true;
+    m_renderProxiesDirty = true;
 
     return newActor;
 }
@@ -519,6 +782,13 @@ HEIN::Actor* HEIN::ActorManager::DuplicateActor(Actor* sourceActor, GameContext&
 void HEIN::ActorManager::ClearAllActors()
 {
     m_pendingDestorys.clear();
+    m_componentCache.clear();
+    m_componentCacheDirty = true;
+    m_renderProxies.clear();
+    m_opaqueIndices.clear();
+    m_ghostIndices.clear();
+    m_transparentIndices.clear();
+    m_renderProxiesDirty = true;
 
     // Detach each actor from the map before destroying it, so component destructors
     // that query this manager never observe a half-cleared container.

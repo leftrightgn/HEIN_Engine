@@ -132,6 +132,15 @@ void HEIN::Actor::Draw(GameContext& gameContext, const DirectX::SimpleMath::Matr
 
 	DirectX::SimpleMath::Matrix world = transform->GetWorldMatrix();
 
+	DrawComponents3D(gameContext, world, view, proj);
+}
+
+void Actor::DrawComponents3D(
+	GameContext& gameContext,
+	const DirectX::SimpleMath::Matrix& world,
+	const DirectX::SimpleMath::Matrix& view,
+	const DirectX::SimpleMath::Matrix& proj)
+{
 	for (auto& component : m_components)
 	{
 		if (!component->Is2D())

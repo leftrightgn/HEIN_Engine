@@ -107,6 +107,13 @@ namespace HEIN
 
 		DirectX::BoundingBox GetBoundingBox() const;
 		DirectX::BoundingSphere GetBoundingSphere() const;
+		const DirectX::BoundingSphere& GetLocalBoundingSphere() const noexcept { return m_localBounds; }
+		DirectX::BoundingSphere GetWorldBoundingSphere(const DirectX::SimpleMath::Matrix& world) const noexcept
+		{
+			DirectX::BoundingSphere worldSphere;
+			m_localBounds.Transform(worldSphere, world);
+			return worldSphere;
+		}
 
 		void SetVisible(bool visible) { m_isVisible = visible; }
 		bool IsVisible() const { return m_isVisible; }
@@ -130,5 +137,6 @@ namespace HEIN
 		float m_ghostRimPower = 3.0f;
 		float m_ghostRimIntensity = 2.0f;
 		float m_ghostTime = 0.0f;
+		DirectX::BoundingSphere m_localBounds{ DirectX::SimpleMath::Vector3::Zero, 1.0f };
 	};
 }
