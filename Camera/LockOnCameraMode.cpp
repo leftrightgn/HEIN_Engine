@@ -98,36 +98,38 @@ void HEIN::LockOnCameraMode::OnEnter(CameraData& data)
 				auto* tTrans = target->GetComponent<TransformComponent>();
 				if (pTrans != nullptr && tTrans != nullptr)
 				{
-					DirectX::SimpleMath::Vector3 initialDiff = pTrans->GetPosition() - tTrans->GetPosition();
-					initialDiff.y = 0.0f;
-					if (initialDiff.LengthSquared() > 0.001f)
+					DirectX::SimpleMath::Vector3 camOffset = data.position - pTrans->GetPosition();
+					camOffset.y = 0.0f;
+					if (camOffset.LengthSquared() > 0.001f)
 					{
-						initialDiff.Normalize();
-						m_currentOrbitDir = initialDiff;
+						camOffset.Normalize();
+						m_currentOrbitDir = camOffset;
+					}
+					else
+					{
+						DirectX::SimpleMath::Vector3 initialDiff = pTrans->GetPosition() - tTrans->GetPosition();
+						initialDiff.y = 0.0f;
+						if (initialDiff.LengthSquared() > 0.001f)
+						{
+							initialDiff.Normalize();
+							m_currentOrbitDir = initialDiff;
+						}
 					}
 
-					float separationDistance = (pTrans->GetPosition() - tTrans->GetPosition()).Length();
-					float targetDistance = std::clamp(BASE_FOLLOW_DISTANCE + separationDistance * 0.35f, MIN_FOLLOW_DISTANCE, MAX_FOLLOW_DISTANCE);
-					m_currentFollowDistance = targetDistance;
-					float heightOffset = std::clamp(14.0f + separationDistance * 0.06f, 8.0f, 40.0f);
-					DirectX::SimpleMath::Vector3 desiredPos = pTrans->GetPosition()
-						+ (m_currentOrbitDir * m_currentFollowDistance)
-						+ (DirectX::SimpleMath::Vector3::Up * heightOffset);
-
-					DirectX::SimpleMath::Vector3 focusOrigin = pTrans->GetPosition() + DirectX::SimpleMath::Vector3(0.0f, 8.0f, 0.0f);
-					m_currentPosition = CameraCollisionHelper::ResolveOcclusion(
-						m_manager,
-						m_playerID,
-						focusOrigin,
-						desiredPos,
-						0.5f,
-						1.0f
+					m_currentFollowDistance = std::clamp(
+						(data.position - pTrans->GetPosition()).Length(),
+						MIN_FOLLOW_DISTANCE,
+						MAX_FOLLOW_DISTANCE
 					);
+					m_currentPosition = data.position;
 					m_positionVelocity = DirectX::SimpleMath::Vector3::Zero;
 
-					DirectX::SimpleMath::Vector3 playerAnchor = pTrans->GetPosition() + DirectX::SimpleMath::Vector3(0.0f, 8.0f, 0.0f);
-					DirectX::SimpleMath::Vector3 targetAnchor = tTrans->GetPosition() + DirectX::SimpleMath::Vector3(0.0f, 10.0f, 0.0f);
-					m_currentLookTarget = DirectX::SimpleMath::Vector3::Lerp(playerAnchor, targetAnchor, 0.65f);
+					DirectX::SimpleMath::Vector3 incomingForward = DirectX::SimpleMath::Vector3::Transform(
+						DirectX::SimpleMath::Vector3::Forward,
+						data.rotation
+					);
+					float focusDist = std::clamp((tTrans->GetPosition() - data.position).Length(), 15.0f, 120.0f);
+					m_currentLookTarget = data.position + incomingForward * focusDist;
 					m_isLookTargetInitialized = true;
 				}
 			}
@@ -347,9 +349,16 @@ void HEIN::LockOnCameraMode::Update(CameraData& outData, float deltaTime, ICamer
 	float heightOffset = 14.0f + m_manualPitchOffset + separationDistance * 0.06f;
 	heightOffset = std::clamp(heightOffset, 8.0f, 40.0f);
 
+	DirectX::SimpleMath::Vector3 orbitRight = (-dirFromEnemyToPlayer).Cross(DirectX::SimpleMath::Vector3::Up);
+	if (orbitRight.LengthSquared() > 0.001f)
+	{
+		orbitRight.Normalize();
+	}
+
 	DirectX::SimpleMath::Vector3 desiredPosition = playerPos
 		+ (dirFromEnemyToPlayer * m_currentFollowDistance)
-		+ (DirectX::SimpleMath::Vector3::Up * heightOffset);
+		+ (DirectX::SimpleMath::Vector3::Up * heightOffset)
+		+ (orbitRight * 2.5f);
 
 	// Occlusion resolution against level geometry
 	DirectX::SimpleMath::Vector3 focusOrigin = playerPos + DirectX::SimpleMath::Vector3(0.0f, 8.0f, 0.0f);
@@ -490,7 +499,7 @@ HEIN::ActorID HEIN::LockOnCameraMode::FindSwitchTarget(float flickDirection) con
 	if (toCurrTarget.LengthSquared() < 0.001f) return HEIN::INVALID_ACTOR_ID;
 	toCurrTarget.Normalize();
 
-	DirectX::SimpleMath::Vector3 camRight = DirectX::SimpleMath::Vector3::Up.Cross(toCurrTarget);
+	DirectX::SimpleMath::Vector3 camRight = toCurrTarget.Cross(DirectX::SimpleMath::Vector3::Up);
 	camRight.Normalize();
 
 	HEIN::ActorID bestCandidateID = HEIN::INVALID_ACTOR_ID;
@@ -568,7 +577,7 @@ void HEIN::LockOnCameraMode::SetTargetID(HEIN::ActorID target)
 				tracking->SetTargetID(m_targetID);
 			}
 		}
-		if (player != nullptr && targetActor != nullptr)
+		if (!m_isInitialized && player != nullptr && targetActor != nullptr)
 		{
 			auto* pTrans = player->GetComponent<TransformComponent>();
 			auto* tTrans = targetActor->GetComponent<TransformComponent>();
@@ -586,5 +595,77 @@ void HEIN::LockOnCameraMode::SetTargetID(HEIN::ActorID target)
 	}
 }
 
+HEIN::ActorID HEIN::LockOnCameraMode::FindBestLockOnTarget(
+	HEIN::ActorManager* manager,
+	HEIN::ActorID playerID,
+	const DirectX::SimpleMath::Vector3& camPos,
+	const DirectX::SimpleMath::Vector3& camForward,
+	float maxRange
+)
+{
+	if (!manager) return HEIN::INVALID_ACTOR_ID;
+
+	HEIN::Actor* player = manager->GetActor(playerID);
+	if (!player)
+	{
+		player = manager->GetFirstActorByType(HEIN::ActorType::Player);
+	}
+
+	DirectX::SimpleMath::Vector3 playerPos = camPos;
+	if (player != nullptr)
+	{
+		if (auto* pTrans = player->GetComponent<TransformComponent>())
+		{
+			playerPos = pTrans->GetPosition();
+		}
+	}
+
+	DirectX::SimpleMath::Vector3 camForwardNorm = camForward;
+	if (camForwardNorm.LengthSquared() < 0.0001f)
+	{
+		camForwardNorm = DirectX::SimpleMath::Vector3::Forward;
+	}
+	else
+	{
+		camForwardNorm.Normalize();
+	}
+
+	HEIN::ActorID bestTargetID = HEIN::INVALID_ACTOR_ID;
+	float bestScore = FLT_MAX;
+
+	const auto& allActors = manager->GetAllActors();
+	for (const auto& [id, actorPtr] : allActors)
+	{
+		if (!actorPtr || !actorPtr->IsActive() || actorPtr.get() == player) continue;
+		if (actorPtr->GetActorType() != HEIN::ActorType::Enemy) continue;
+
+		auto* health = actorPtr->GetComponent<HealthComponent>();
+		if (health && health->isDead()) continue;
+
+		auto* candidateTrans = actorPtr->GetComponent<TransformComponent>();
+		if (!candidateTrans) continue;
+
+		DirectX::SimpleMath::Vector3 candidatePos = candidateTrans->GetPosition();
+		float dist = (candidatePos - playerPos).Length();
+		if (dist > maxRange) continue;
+
+		DirectX::SimpleMath::Vector3 targetCenter = candidatePos + DirectX::SimpleMath::Vector3(0.0f, 10.0f, 0.0f);
+		DirectX::SimpleMath::Vector3 toTargetFromCam = targetCenter - camPos;
+		if (toTargetFromCam.LengthSquared() < 0.001f) continue;
+		toTargetFromCam.Normalize();
+
+		float dot = toTargetFromCam.Dot(camForwardNorm);
+		if (dot < 0.15f) continue;
+
+		float score = (1.0f - dot) * 2.0f + (dist / std::max(maxRange, 1.0f)) * 0.35f;
+		if (score < bestScore)
+		{
+			bestScore = score;
+			bestTargetID = id;
+		}
+	}
+
+	return bestTargetID;
+}
 
 } // namespace HEIN

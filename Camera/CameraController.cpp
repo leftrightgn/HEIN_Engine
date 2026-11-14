@@ -225,8 +225,16 @@ void CameraController::ApplyRequest()
 		m_cinematicTracksJson = currentCin->SerializeTracks();
 	}
 
+	std::optional<CameraType> prevType = GetCurrentCameraType();
+	bool isSpringLockOnTransition = (
+		m_nextCommand == Command::Switch &&
+		prevType.has_value() &&
+		m_nextCameraKey.has_value() &&
+		((*prevType == CameraType::Spring && *m_nextCameraKey == CameraType::LockOn) ||
+		 (*prevType == CameraType::LockOn && *m_nextCameraKey == CameraType::Spring))
+	);
 	m_previousCameraData = m_data;
-	m_isBlending = true;
+	m_isBlending = !isSpringLockOnTransition;
 	m_blendTimer = 0.0f;
 
 	if (m_nextCommand == Command::Switch)
@@ -304,7 +312,8 @@ void CameraController::UpdateMouseMode()
 		DirectX::Mouse::Get().SetMode(DirectX::Mouse::MODE_ABSOLUTE);
 }
 
-#if HEIN_WITH_EDITOR
+#if HEIN_WITH_EDITOR
+
 void CameraController::DrawGizmo(
 	const DirectX::SimpleMath::Matrix& view,
 	const DirectX::SimpleMath::Matrix& proj,
@@ -381,19 +390,32 @@ void CameraController::DrawGizmo(
 			newCamWorld.Translation(pos);
 			m_data.viewMatrix = newCamWorld.Invert();
 
-			if (m_owner != nullptr)
-			{
-				if (auto* transform = m_owner->GetComponent<TransformComponent>())
-				{
-					transform->SetPosition(pos);
-					transform->SetRotation(rot);
-				}
-			}
-		}
-	}
-}
-#else
-void CameraController::DrawGizmo(const DirectX::SimpleMath::Matrix&, const DirectX::SimpleMath::Matrix&, int, int) {}
+			if (m_owner != nullptr)
+
+			{
+
+				if (auto* transform = m_owner->GetComponent<TransformComponent>())
+
+				{
+
+					transform->SetPosition(pos);
+
+					transform->SetRotation(rot);
+
+				}
+
+			}
+
+		}
+
+	}
+
+}
+
+#else
+
+void CameraController::DrawGizmo(const DirectX::SimpleMath::Matrix&, const DirectX::SimpleMath::Matrix&, int, int) {}
+
 #endif
 
 nlohmann::json CameraController::Serialize()
@@ -472,7 +494,8 @@ void CameraController::Deserialize(const nlohmann::json& data)
 	m_data.viewMatrix = camWorld.Invert();
 }
 
-#if HEIN_WITH_EDITOR
+#if HEIN_WITH_EDITOR
+
 void CameraController::OnInspectorGUI(GameContext& gameContext)
 {
 	bool isGizmoActive = (HEIN::g_ActiveGizmoTarget == this);
@@ -929,17 +952,28 @@ void CameraController::OnInspectorGUI(GameContext& gameContext)
 			ImGui::ProgressBar(m_blendTimer / m_blendDuration, ImVec2(-1, 0), "Blending...");
 		}
 
-		ImGui::Separator();
-		ImGui::Text("Viewport & Frustum Information:");
-		D3D11_VIEWPORT vp = gameContext.deviceResources.GetScreenViewport();
-		ImGui::Text("Screen Viewport: %.0f x %.0f", vp.Width, vp.Height);
-		float aspect = (vp.Height > 0.0f) ? (vp.Width / vp.Height) : 1.777f;
-		ImGui::Text("Aspect Ratio: %.3f", aspect);
-		ImGui::Text("Camera Stack Depth: %zu", m_cameraStack.size());
-	}
-}
-#else
-void CameraController::OnInspectorGUI(GameContext&) {}
+		ImGui::Separator();
+
+		ImGui::Text("Viewport & Frustum Information:");
+
+		D3D11_VIEWPORT vp = gameContext.deviceResources.GetScreenViewport();
+
+		ImGui::Text("Screen Viewport: %.0f x %.0f", vp.Width, vp.Height);
+
+		float aspect = (vp.Height > 0.0f) ? (vp.Width / vp.Height) : 1.777f;
+
+		ImGui::Text("Aspect Ratio: %.3f", aspect);
+
+		ImGui::Text("Camera Stack Depth: %zu", m_cameraStack.size());
+
+	}
+
+}
+
+#else
+
+void CameraController::OnInspectorGUI(GameContext&) {}
+
 #endif
 
 } // namespace HEIN

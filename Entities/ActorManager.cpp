@@ -391,6 +391,22 @@ void HEIN::ActorManager::RefreshLightingCache(const DirectX::BoundingFrustum* ca
     m_cachedLighting.indirectParams = DirectX::SimpleMath::Vector4(bounceIntensity, specOcclusion, wrapDiffuse, 0.0f);
 }
 
+void HEIN::ActorManager::DispatchSkinningAll(GameContext& gameContext)
+{
+    if (m_renderProxiesDirty)
+    {
+        BuildRenderProxies();
+    }
+
+    for (const RenderProxy& proxy : m_renderProxies)
+    {
+        if (proxy.skinnedModel != nullptr)
+        {
+            proxy.skinnedModel->DispatchSkinning(gameContext);
+        }
+    }
+}
+
 void HEIN::ActorManager::Draw3D(
     GameContext& gameContext,
     const DirectX::SimpleMath::Matrix& view, 
@@ -401,6 +417,7 @@ void HEIN::ActorManager::Draw3D(
     {
         BuildRenderProxies();
     }
+    DispatchSkinningAll(gameContext);
 
     // Build camera frustum for culling active point lights and render proxies
     DirectX::SimpleMath::Matrix cullingView;
@@ -495,13 +512,13 @@ void HEIN::ActorManager::Draw3D(
 void HEIN::ActorManager::DrawDepthPrePass(
     GameContext& gameContext,
     const DirectX::SimpleMath::Matrix& view,
-    const DirectX::SimpleMath::Matrix& proj
-)
+    const DirectX::SimpleMath::Matrix& proj)
 {
     if (m_renderProxiesDirty)
     {
         BuildRenderProxies();
     }
+    DispatchSkinningAll(gameContext);
 
     DirectX::SimpleMath::Matrix cullingView;
     DirectX::SimpleMath::Matrix cullingProj;
@@ -517,7 +534,7 @@ void HEIN::ActorManager::DrawDepthPrePass(
     {
         RenderProxy& proxy = m_renderProxies[i];
         if (proxy.isGhost) continue;
-        if (proxy.staticModel == nullptr && proxy.terrain == nullptr) continue;
+        if (proxy.staticModel == nullptr && proxy.terrain == nullptr && proxy.skinnedModel == nullptr) continue;
 
         if (cullCamera && proxy.canCull && !IsProxyVisibleInCameraFrustum(proxy, worldFrustum, cameraFrustum))
         {
@@ -545,6 +562,10 @@ void HEIN::ActorManager::DrawDepthPrePass(
         if (proxy.staticModel != nullptr && !proxy.staticModel->Is2D())
         {
             proxy.staticModel->DrawDepthOnly(gameContext, proxy.worldMatrix, view, proj);
+        }
+        if (proxy.skinnedModel != nullptr && !proxy.skinnedModel->Is2D())
+        {
+            proxy.skinnedModel->DrawDepthOnly(gameContext, proxy.worldMatrix, view, proj);
         }
         if (proxy.terrain != nullptr && !proxy.terrain->Is2D())
         {
@@ -580,6 +601,7 @@ void HEIN::ActorManager::DrawAllShadows(GameContext& gameContext, const DirectX:
     {
         BuildRenderProxies();
     }
+    DispatchSkinningAll(gameContext);
 
     const SIMDFrustumPlanes lightFrustum = SIMDFrustumPlanes::FromViewProj(lightViewProj);
     const bool cullShadows = gameContext.enableFrustumCulling;

@@ -44,6 +44,9 @@ namespace HEIN
 		float m_shoulderOffset;
 		float m_standingHeight;
 		bool  m_isInitialized;
+		DirectX::SimpleMath::Vector3 m_prevActorPos = DirectX::SimpleMath::Vector3::Zero;
+		float m_manualInputCooldown = 0.0f;
+		bool m_hasPrevActorPos = false;
 
 	public:
 		SpringCameraMode(
@@ -66,6 +69,7 @@ namespace HEIN
 		) override;
 		
 		void SetFrequency(float freq);
+		void RecenterBehindActor();
 	
 		bool RequiresRelativeMouse() const override { return true; }
 		bool LocksPlayerRotation() const override { return false; }

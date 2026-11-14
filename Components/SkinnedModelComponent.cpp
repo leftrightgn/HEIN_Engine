@@ -6,6 +6,7 @@
 #include "Camera/CameraController.h"
 #include "Common/ShaderStructures.h"
 #include "System/ShadowSystem.h"
+#include "System/PostProcessSystem.h"
 #include "DebugingTools/EditorUtils.h"
 #include "Effect/ReadData.h"
 #include "Entities/Actor.h"
@@ -15,6 +16,9 @@
 #include "ImGui/imgui.h"
 #include "ImGui/imgui_stdlib.h"
 #endif
+#include <DirectXPackedVector.h>
+#include <algorithm>
+#include <cstring>
 #include <d3dcompiler.h>
 #include <filesystem>
 #include <string>
@@ -39,6 +43,408 @@ namespace HEIN
 		Microsoft::WRL::ComPtr<ID3D11PixelShader> s_sharedSkinnedPS;
 		Microsoft::WRL::ComPtr<ID3D11SamplerState> s_sharedSkinnedSampler;
 		std::vector<uint8_t> s_sharedSkinnedVSBytecode;
+		Microsoft::WRL::ComPtr<ID3D11ComputeShader> s_sharedSkinningCS;
+		Microsoft::WRL::ComPtr<ID3D11VertexShader> s_sharedPreSkinnedVS;
+		Microsoft::WRL::ComPtr<ID3D11InputLayout> s_sharedPreSkinnedInputLayout;
+		std::unordered_map<ID3D11Buffer*, Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>> s_sharedBindPoseSRVCache;
+
+		struct BindPoseVertex
+		{
+			DirectX::XMFLOAT3 Pos;
+			DirectX::XMFLOAT3 Normal;
+			DirectX::XMFLOAT2 TexCoord;
+			uint32_t BoneIndices[4];
+			float BoneWeights[4];
+		};
+		static_assert(sizeof(BindPoseVertex) == 64);
+
+		struct CB_Skinning
+		{
+			uint32_t VertexCount;
+			uint32_t Padding[3];
+			DirectX::XMMATRIX BoneTransforms[256];
+		};
+
+		struct CB_PreSkinnedMatrices
+		{
+			DirectX::XMMATRIX WorldViewProj;
+			DirectX::XMMATRIX World;
+			DirectX::XMMATRIX LightViewProj;
+		};
+
+		uint32_t DxgiFormatByteSize(DXGI_FORMAT fmt) noexcept
+		{
+			switch (fmt)
+			{
+			case DXGI_FORMAT_R32G32B32A32_FLOAT:
+			case DXGI_FORMAT_R32G32B32A32_UINT:
+			case DXGI_FORMAT_R32G32B32A32_SINT:
+				return 16;
+			case DXGI_FORMAT_R32G32B32_FLOAT:
+			case DXGI_FORMAT_R32G32B32_UINT:
+			case DXGI_FORMAT_R32G32B32_SINT:
+				return 12;
+			case DXGI_FORMAT_R32G32_FLOAT:
+			case DXGI_FORMAT_R16G16B16A16_FLOAT:
+			case DXGI_FORMAT_R16G16B16A16_UINT:
+			case DXGI_FORMAT_R16G16B16A16_UNORM:
+				return 8;
+			case DXGI_FORMAT_R8G8B8A8_UINT:
+			case DXGI_FORMAT_R8G8B8A8_UNORM:
+			case DXGI_FORMAT_B8G8R8A8_UNORM:
+			case DXGI_FORMAT_R8G8B8A8_SNORM:
+			case DXGI_FORMAT_R10G10B10A2_UNORM:
+			case DXGI_FORMAT_R16G16_FLOAT:
+			case DXGI_FORMAT_R16G16_UNORM:
+			case DXGI_FORMAT_R32_FLOAT:
+			case DXGI_FORMAT_R32_UINT:
+				return 4;
+			default:
+				return 0;
+			}
+		}
+
+		bool ReadFloat3Attribute(
+			const uint8_t* vertexPtr,
+			uint32_t offset,
+			uint32_t stride,
+			DXGI_FORMAT fmt,
+			DirectX::XMFLOAT3& outVal) noexcept
+		{
+			const uint32_t size = DxgiFormatByteSize(fmt);
+			if (size == 0 || offset + size > stride) return false;
+			const uint8_t* src = vertexPtr + offset;
+			if (fmt == DXGI_FORMAT_R32G32B32_FLOAT || fmt == DXGI_FORMAT_R32G32B32A32_FLOAT)
+			{
+				memcpy(&outVal, src, sizeof(DirectX::XMFLOAT3));
+				return true;
+			}
+			if (fmt == DXGI_FORMAT_R16G16B16A16_FLOAT)
+			{
+				const DirectX::PackedVector::HALF* h = reinterpret_cast<const DirectX::PackedVector::HALF*>(src);
+				outVal = DirectX::XMFLOAT3(
+					DirectX::PackedVector::XMConvertHalfToFloat(h[0]),
+					DirectX::PackedVector::XMConvertHalfToFloat(h[1]),
+					DirectX::PackedVector::XMConvertHalfToFloat(h[2]));
+				return true;
+			}
+			if (fmt == DXGI_FORMAT_R8G8B8A8_SNORM)
+			{
+				const int8_t* s = reinterpret_cast<const int8_t*>(src);
+				outVal = DirectX::XMFLOAT3(
+					static_cast<float>(s[0]) / 127.0f,
+					static_cast<float>(s[1]) / 127.0f,
+					static_cast<float>(s[2]) / 127.0f);
+				return true;
+			}
+			return false;
+		}
+
+		bool ReadFloat2Attribute(
+			const uint8_t* vertexPtr,
+			uint32_t offset,
+			uint32_t stride,
+			DXGI_FORMAT fmt,
+			DirectX::XMFLOAT2& outVal) noexcept
+		{
+			const uint32_t size = DxgiFormatByteSize(fmt);
+			if (size == 0 || offset + size > stride) return false;
+			const uint8_t* src = vertexPtr + offset;
+			if (fmt == DXGI_FORMAT_R32G32_FLOAT || fmt == DXGI_FORMAT_R32G32B32_FLOAT || fmt == DXGI_FORMAT_R32G32B32A32_FLOAT)
+			{
+				memcpy(&outVal, src, sizeof(DirectX::XMFLOAT2));
+				return true;
+			}
+			if (fmt == DXGI_FORMAT_R16G16_FLOAT)
+			{
+				const DirectX::PackedVector::HALF* h = reinterpret_cast<const DirectX::PackedVector::HALF*>(src);
+				outVal = DirectX::XMFLOAT2(
+					DirectX::PackedVector::XMConvertHalfToFloat(h[0]),
+					DirectX::PackedVector::XMConvertHalfToFloat(h[1]));
+				return true;
+			}
+			return false;
+		}
+
+		bool ReadBoneIndicesAttribute(
+			const uint8_t* vertexPtr,
+			uint32_t offset,
+			uint32_t stride,
+			DXGI_FORMAT fmt,
+			uint32_t (&outIndices)[4]) noexcept
+		{
+			const uint32_t size = DxgiFormatByteSize(fmt);
+			if (size == 0 || offset + size > stride) return false;
+			const uint8_t* src = vertexPtr + offset;
+			if (fmt == DXGI_FORMAT_R8G8B8A8_UINT)
+			{
+				for (int k = 0; k < 4; ++k) outIndices[k] = src[k];
+				return true;
+			}
+			if (fmt == DXGI_FORMAT_R16G16B16A16_UINT)
+			{
+				const uint16_t* u16 = reinterpret_cast<const uint16_t*>(src);
+				for (int k = 0; k < 4; ++k) outIndices[k] = (std::min)(static_cast<uint32_t>(u16[k]), 255u);
+				return true;
+			}
+			if (fmt == DXGI_FORMAT_R32G32B32A32_UINT)
+			{
+				const uint32_t* u32 = reinterpret_cast<const uint32_t*>(src);
+				for (int k = 0; k < 4; ++k) outIndices[k] = (std::min)(u32[k], 255u);
+				return true;
+			}
+			return false;
+		}
+
+		bool ReadBoneWeightsAttribute(
+			const uint8_t* vertexPtr,
+			uint32_t offset,
+			uint32_t stride,
+			DXGI_FORMAT fmt,
+			float (&outWeights)[4]) noexcept
+		{
+			const uint32_t size = DxgiFormatByteSize(fmt);
+			if (size == 0 || offset + size > stride) return false;
+			const uint8_t* src = vertexPtr + offset;
+			if (fmt == DXGI_FORMAT_R8G8B8A8_UNORM)
+			{
+				for (int k = 0; k < 4; ++k) outWeights[k] = static_cast<float>(src[k]) / 255.0f;
+				return true;
+			}
+			if (fmt == DXGI_FORMAT_B8G8R8A8_UNORM)
+			{
+				outWeights[0] = static_cast<float>(src[2]) / 255.0f;
+				outWeights[1] = static_cast<float>(src[1]) / 255.0f;
+				outWeights[2] = static_cast<float>(src[0]) / 255.0f;
+				outWeights[3] = static_cast<float>(src[3]) / 255.0f;
+				return true;
+			}
+			if (fmt == DXGI_FORMAT_R16G16B16A16_UNORM)
+			{
+				const uint16_t* u16 = reinterpret_cast<const uint16_t*>(src);
+				for (int k = 0; k < 4; ++k) outWeights[k] = static_cast<float>(u16[k]) / 65535.0f;
+				return true;
+			}
+			if (fmt == DXGI_FORMAT_R32G32B32A32_FLOAT)
+			{
+				memcpy(outWeights, src, sizeof(float) * 4);
+				return true;
+			}
+			return false;
+		}
+
+		bool UnpackBindPoseVertices(
+			ID3D11Device* device,
+			ID3D11DeviceContext* context,
+			const DirectX::ModelMeshPart& part,
+			std::vector<BindPoseVertex>& outVertices)
+		{
+			if (!device || !context || !part.vertexBuffer || !part.vbDecl || part.vertexStride == 0)
+			{
+				return false;
+			}
+
+			D3D11_BUFFER_DESC srcDesc = {};
+			part.vertexBuffer->GetDesc(&srcDesc);
+			const uint32_t vertexCount = srcDesc.ByteWidth / part.vertexStride;
+			if (vertexCount == 0) return false;
+
+			bool hasPos = false;
+			bool hasNorm = false;
+			bool hasUV = false;
+			bool hasIdx = false;
+			bool hasWeight = false;
+			uint32_t posOffset = 0, normOffset = 0, uvOffset = 0, idxOffset = 0, weightOffset = 0;
+			DXGI_FORMAT posFmt = DXGI_FORMAT_UNKNOWN, normFmt = DXGI_FORMAT_UNKNOWN, uvFmt = DXGI_FORMAT_UNKNOWN;
+			DXGI_FORMAT idxFmt = DXGI_FORMAT_UNKNOWN, weightFmt = DXGI_FORMAT_UNKNOWN;
+
+			uint32_t runningOffset = 0;
+			for (const auto& elem : *part.vbDecl)
+			{
+				if (elem.InputSlot != 0 || !elem.SemanticName) continue;
+				const uint32_t elemOffset = (elem.AlignedByteOffset == D3D11_APPEND_ALIGNED_ELEMENT)
+					? runningOffset
+					: elem.AlignedByteOffset;
+				const uint32_t elemSize = DxgiFormatByteSize(elem.Format);
+				runningOffset = elemOffset + elemSize;
+
+				if (elem.SemanticIndex != 0) continue;
+
+				if (_stricmp(elem.SemanticName, "POSITION") == 0 || _stricmp(elem.SemanticName, "SV_Position") == 0)
+				{
+					hasPos = true;
+					posOffset = elemOffset;
+					posFmt = elem.Format;
+				}
+				else if (_stricmp(elem.SemanticName, "NORMAL") == 0)
+				{
+					hasNorm = true;
+					normOffset = elemOffset;
+					normFmt = elem.Format;
+				}
+				else if (_stricmp(elem.SemanticName, "TEXCOORD") == 0)
+				{
+					hasUV = true;
+					uvOffset = elemOffset;
+					uvFmt = elem.Format;
+				}
+				else if (_stricmp(elem.SemanticName, "BLENDINDICES") == 0)
+				{
+					hasIdx = true;
+					idxOffset = elemOffset;
+					idxFmt = elem.Format;
+				}
+				else if (_stricmp(elem.SemanticName, "BLENDWEIGHT") == 0)
+				{
+					hasWeight = true;
+					weightOffset = elemOffset;
+					weightFmt = elem.Format;
+				}
+			}
+
+			if (!hasPos) return false;
+
+			D3D11_BUFFER_DESC stagingDesc = {};
+			stagingDesc.ByteWidth = srcDesc.ByteWidth;
+			stagingDesc.Usage = D3D11_USAGE_STAGING;
+			stagingDesc.BindFlags = 0;
+			stagingDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+			stagingDesc.MiscFlags = 0;
+
+			Microsoft::WRL::ComPtr<ID3D11Buffer> stagingVB;
+			if (FAILED(device->CreateBuffer(&stagingDesc, nullptr, stagingVB.GetAddressOf())))
+			{
+				return false;
+			}
+
+			context->CopyResource(stagingVB.Get(), part.vertexBuffer.Get());
+
+			D3D11_MAPPED_SUBRESOURCE mapped = {};
+			if (FAILED(context->Map(stagingVB.Get(), 0, D3D11_MAP_READ, 0, &mapped)))
+			{
+				return false;
+			}
+
+			outVertices.resize(vertexCount);
+			const uint8_t* rawBase = static_cast<const uint8_t*>(mapped.pData);
+			for (uint32_t i = 0; i < vertexCount; ++i)
+			{
+				const uint8_t* vPtr = rawBase + static_cast<size_t>(i) * part.vertexStride;
+				BindPoseVertex& dst = outVertices[i];
+				dst.Pos = DirectX::XMFLOAT3(0.0f, 0.0f, 0.0f);
+				dst.Normal = DirectX::XMFLOAT3(0.0f, 1.0f, 0.0f);
+				dst.TexCoord = DirectX::XMFLOAT2(0.0f, 0.0f);
+				dst.BoneIndices[0] = dst.BoneIndices[1] = dst.BoneIndices[2] = dst.BoneIndices[3] = 0;
+				dst.BoneWeights[0] = 1.0f;
+				dst.BoneWeights[1] = dst.BoneWeights[2] = dst.BoneWeights[3] = 0.0f;
+
+				ReadFloat3Attribute(vPtr, posOffset, part.vertexStride, posFmt, dst.Pos);
+				if (hasNorm) ReadFloat3Attribute(vPtr, normOffset, part.vertexStride, normFmt, dst.Normal);
+				if (hasUV) ReadFloat2Attribute(vPtr, uvOffset, part.vertexStride, uvFmt, dst.TexCoord);
+				if (hasIdx) ReadBoneIndicesAttribute(vPtr, idxOffset, part.vertexStride, idxFmt, dst.BoneIndices);
+				if (hasWeight) ReadBoneWeightsAttribute(vPtr, weightOffset, part.vertexStride, weightFmt, dst.BoneWeights);
+			}
+
+			context->Unmap(stagingVB.Get(), 0);
+			return true;
+		}
+
+		bool LoadShaderBytecode(
+			const wchar_t* csoName,
+			const wchar_t* hlslRelName,
+			const char* entryPoint,
+			const char* target,
+			std::vector<uint8_t>& outBytecode)
+		{
+			const std::wstring resPath = std::wstring(L"Resources/Shaders/") + csoName;
+			try
+			{
+				outBytecode = DX::ReadData(resPath.c_str());
+				return !outBytecode.empty();
+			}
+			catch (...)
+			{
+				try
+				{
+					outBytecode = DX::ReadData(csoName);
+					return !outBytecode.empty();
+				}
+				catch (...)
+				{
+					outBytecode.clear();
+				}
+			}
+
+			Microsoft::WRL::ComPtr<ID3DBlob> blob;
+			Microsoft::WRL::ComPtr<ID3DBlob> errorBlob;
+			const std::wstring parentRelPath = std::wstring(L"../External/Engine/Shaders/") + hlslRelName;
+			HRESULT hr = D3DCompileFromFile(
+				parentRelPath.c_str(),
+				nullptr,
+				D3D_COMPILE_STANDARD_FILE_INCLUDE,
+				entryPoint,
+				target,
+				0,
+				0,
+				blob.GetAddressOf(),
+				errorBlob.GetAddressOf());
+			if (FAILED(hr))
+			{
+				errorBlob.Reset();
+				const std::wstring directRelPath = std::wstring(L"External/Engine/Shaders/") + hlslRelName;
+				hr = D3DCompileFromFile(
+					directRelPath.c_str(),
+					nullptr,
+					D3D_COMPILE_STANDARD_FILE_INCLUDE,
+					entryPoint,
+					target,
+					0,
+					0,
+					blob.GetAddressOf(),
+					errorBlob.GetAddressOf());
+			}
+
+			if (FAILED(hr) || !blob)
+			{
+				if (errorBlob)
+				{
+					OutputDebugStringA(static_cast<const char*>(errorBlob->GetBufferPointer()));
+				}
+				return false;
+			}
+
+			const uint8_t* ptr = static_cast<const uint8_t*>(blob->GetBufferPointer());
+			outBytecode.assign(ptr, ptr + blob->GetBufferSize());
+			return !outBytecode.empty();
+		}
+
+		void UnbindVertexBufferSlot0(ID3D11DeviceContext* context) noexcept
+		{
+			if (!context) return;
+			ID3D11Buffer* nullVB = nullptr;
+			UINT zeroStride = 0;
+			UINT zeroOffset = 0;
+			context->IASetVertexBuffers(0, 1, &nullVB, &zeroStride, &zeroOffset);
+		}
+
+		void UpdatePreSkinnedMatrices(
+			ID3D11DeviceContext* context,
+			ID3D11Buffer* cbBuffer,
+			const DirectX::XMMATRIX& world,
+			const DirectX::XMMATRIX& worldViewProj,
+			const DirectX::XMMATRIX& lightViewProj) noexcept
+		{
+			if (!context || !cbBuffer) return;
+			D3D11_MAPPED_SUBRESOURCE mapped = {};
+			if (SUCCEEDED(context->Map(cbBuffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
+			{
+				CB_PreSkinnedMatrices* cb = static_cast<CB_PreSkinnedMatrices*>(mapped.pData);
+				cb->WorldViewProj = DirectX::XMMatrixTranspose(worldViewProj);
+				cb->World = DirectX::XMMatrixTranspose(world);
+				cb->LightViewProj = DirectX::XMMatrixTranspose(lightViewProj);
+				context->Unmap(cbBuffer, 0);
+			}
+		}
 
 		class SkinnedEffectFactory : public DirectX::EffectFactory
 		{
@@ -101,6 +507,7 @@ namespace HEIN
 		{
 			s_fxFactory->ReleaseCache();
 		}
+		s_sharedBindPoseSRVCache.clear();
 	}
 
 	SkinnedModelComponent::SkinnedModelComponent(Actor* owner)
@@ -125,6 +532,10 @@ namespace HEIN
 			s_sharedSkinnedPS.Reset();
 			s_sharedSkinnedSampler.Reset();
 			s_sharedSkinnedVSBytecode.clear();
+			s_sharedSkinningCS.Reset();
+			s_sharedPreSkinnedVS.Reset();
+			s_sharedPreSkinnedInputLayout.Reset();
+			s_sharedBindPoseSRVCache.clear();
 			s_fxFactory.reset();
 			s_skinnedShaderDevice = device;
 		}
@@ -368,6 +779,365 @@ namespace HEIN
 				if (layoutCreated) break;
 			}
 		}
+
+		InitializeComputeSkinningResources(device, gameContext.deviceResources.GetD3DDeviceContext());
+		m_skinningDirty = true;
+	}
+
+	void SkinnedModelComponent::InitializeComputeSkinningResources(ID3D11Device* device, ID3D11DeviceContext* context)
+	{
+		m_skinnedPartResources.clear();
+		if (!m_model || !device || !context) return;
+
+		if (!s_sharedSkinningCS)
+		{
+			std::vector<uint8_t> csBytecode;
+			if (!LoadShaderBytecode(L"CS_Skinning.cso", L"CS_Skinning.hlsl", "main", "cs_5_0", csBytecode))
+			{
+				return;
+			}
+			if (FAILED(device->CreateComputeShader(
+				csBytecode.data(),
+				csBytecode.size(),
+				nullptr,
+				s_sharedSkinningCS.ReleaseAndGetAddressOf())))
+			{
+				return;
+			}
+		}
+
+		if (!s_sharedPreSkinnedVS || !s_sharedPreSkinnedInputLayout)
+		{
+			std::vector<uint8_t> vsBytecode;
+			if (!LoadShaderBytecode(L"StaticModel_VS.cso", L"StaticModel_VS.hlsl", "main", "vs_5_0", vsBytecode))
+			{
+				return;
+			}
+			if (!s_sharedPreSkinnedVS)
+			{
+				if (FAILED(device->CreateVertexShader(
+					vsBytecode.data(),
+					vsBytecode.size(),
+					nullptr,
+					s_sharedPreSkinnedVS.ReleaseAndGetAddressOf())))
+				{
+					return;
+				}
+			}
+			if (!s_sharedPreSkinnedInputLayout)
+			{
+				const D3D11_INPUT_ELEMENT_DESC preSkinnedLayout[] =
+				{
+					{ "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0,  D3D11_INPUT_PER_VERTEX_DATA, 0 },
+					{ "NORMAL",   0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 12, D3D11_INPUT_PER_VERTEX_DATA, 0 },
+					{ "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT,    0, 24, D3D11_INPUT_PER_VERTEX_DATA, 0 },
+				};
+				if (FAILED(device->CreateInputLayout(
+					preSkinnedLayout,
+					ARRAYSIZE(preSkinnedLayout),
+					vsBytecode.data(),
+					vsBytecode.size(),
+					s_sharedPreSkinnedInputLayout.ReleaseAndGetAddressOf())))
+				{
+					return;
+				}
+			}
+		}
+
+		if (!m_cbSkinning)
+		{
+			D3D11_BUFFER_DESC cbDesc = {};
+			cbDesc.ByteWidth = sizeof(CB_Skinning);
+			cbDesc.Usage = D3D11_USAGE_DYNAMIC;
+			cbDesc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+			cbDesc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+			if (FAILED(device->CreateBuffer(&cbDesc, nullptr, m_cbSkinning.ReleaseAndGetAddressOf())))
+			{
+				return;
+			}
+		}
+
+		if (!m_cbStaticMatrices)
+		{
+			D3D11_BUFFER_DESC cbDesc = {};
+			cbDesc.ByteWidth = sizeof(CB_PreSkinnedMatrices);
+			cbDesc.Usage = D3D11_USAGE_DYNAMIC;
+			cbDesc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+			cbDesc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+			if (FAILED(device->CreateBuffer(&cbDesc, nullptr, m_cbStaticMatrices.ReleaseAndGetAddressOf())))
+			{
+				return;
+			}
+		}
+
+		for (const auto& mesh : m_model->meshes)
+		{
+			if (!mesh) continue;
+			for (const auto& part : mesh->meshParts)
+			{
+				if (!part || !part->vertexBuffer || part->vertexStride == 0) continue;
+				if (dynamic_cast<DirectX::IEffectSkinning*>(part->effect.get()) == nullptr) continue;
+
+				D3D11_BUFFER_DESC srcDesc = {};
+				part->vertexBuffer->GetDesc(&srcDesc);
+				const uint32_t vertexCount = srcDesc.ByteWidth / part->vertexStride;
+				if (vertexCount == 0) continue;
+
+				Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> bindPoseSRV;
+				auto cacheIt = s_sharedBindPoseSRVCache.find(part->vertexBuffer.Get());
+				if (cacheIt != s_sharedBindPoseSRVCache.end() && cacheIt->second)
+				{
+					bindPoseSRV = cacheIt->second;
+				}
+				else
+				{
+					std::vector<BindPoseVertex> bindVerts;
+					if (!UnpackBindPoseVertices(device, context, *part, bindVerts) || bindVerts.empty())
+					{
+						continue;
+					}
+
+					D3D11_BUFFER_DESC sbDesc = {};
+					sbDesc.ByteWidth = static_cast<UINT>(bindVerts.size() * sizeof(BindPoseVertex));
+					sbDesc.Usage = D3D11_USAGE_IMMUTABLE;
+					sbDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+					sbDesc.CPUAccessFlags = 0;
+					sbDesc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+					sbDesc.StructureByteStride = sizeof(BindPoseVertex);
+
+					D3D11_SUBRESOURCE_DATA initData = {};
+					initData.pSysMem = bindVerts.data();
+
+					Microsoft::WRL::ComPtr<ID3D11Buffer> bindPoseBuffer;
+					if (FAILED(device->CreateBuffer(&sbDesc, &initData, bindPoseBuffer.GetAddressOf())))
+					{
+						continue;
+					}
+
+					D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc = {};
+					srvDesc.Format = DXGI_FORMAT_UNKNOWN;
+					srvDesc.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+					srvDesc.Buffer.FirstElement = 0;
+					srvDesc.Buffer.NumElements = static_cast<UINT>(bindVerts.size());
+
+					if (FAILED(device->CreateShaderResourceView(bindPoseBuffer.Get(), &srvDesc, bindPoseSRV.GetAddressOf())))
+					{
+						continue;
+					}
+
+					s_sharedBindPoseSRVCache[part->vertexBuffer.Get()] = bindPoseSRV;
+				}
+
+				D3D11_BUFFER_DESC outDesc = {};
+				outDesc.ByteWidth = vertexCount * 32u;
+				outDesc.Usage = D3D11_USAGE_DEFAULT;
+				outDesc.BindFlags = D3D11_BIND_VERTEX_BUFFER | D3D11_BIND_UNORDERED_ACCESS;
+				outDesc.CPUAccessFlags = 0;
+				outDesc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
+				outDesc.StructureByteStride = 0;
+
+				Microsoft::WRL::ComPtr<ID3D11Buffer> outputVB;
+				if (FAILED(device->CreateBuffer(&outDesc, nullptr, outputVB.GetAddressOf())))
+				{
+					continue;
+				}
+
+				D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc = {};
+				uavDesc.Format = DXGI_FORMAT_R32_TYPELESS;
+				uavDesc.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+				uavDesc.Buffer.FirstElement = 0;
+				uavDesc.Buffer.NumElements = vertexCount * 8u;
+				uavDesc.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
+
+				Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> outputUAV;
+				if (FAILED(device->CreateUnorderedAccessView(outputVB.Get(), &uavDesc, outputUAV.GetAddressOf())))
+				{
+					continue;
+				}
+
+				SkinnedPartComputeResources res;
+				res.bindPoseSRV = bindPoseSRV;
+				res.outputVB = outputVB;
+				res.outputUAV = outputUAV;
+				res.vertexCount = vertexCount;
+				m_skinnedPartResources[part.get()] = std::move(res);
+			}
+		}
+	}
+
+	void SkinnedModelComponent::PopulateMeshBonePalette(const DirectX::ModelMesh& mesh, DirectX::XMMATRIX* outBones) const
+	{
+		for (size_t i = 0; i < 256; ++i)
+		{
+			outBones[i] = DirectX::XMMatrixIdentity();
+		}
+
+		if (!m_model || !m_skinBones) return;
+
+		if (!mesh.boneInfluences.empty())
+		{
+			for (size_t i = 0; i < mesh.boneInfluences.size() && i < 256; ++i)
+			{
+				const uint32_t globalBoneIndex = mesh.boneInfluences[i];
+				if (globalBoneIndex < m_model->bones.size())
+				{
+					outBones[i] = DirectX::XMMatrixTranspose(m_skinBones[globalBoneIndex]);
+				}
+			}
+		}
+		else
+		{
+			for (size_t i = 0; i < m_model->bones.size() && i < 256; ++i)
+			{
+				outBones[i] = DirectX::XMMatrixTranspose(m_skinBones[i]);
+			}
+		}
+	}
+
+	const SkinnedModelComponent::SkinnedPartComputeResources* SkinnedModelComponent::FindComputePartResources(
+		const DirectX::ModelMeshPart& part) const
+	{
+		const auto it = m_skinnedPartResources.find(const_cast<DirectX::ModelMeshPart*>(&part));
+		if (it == m_skinnedPartResources.end())
+		{
+			return nullptr;
+		}
+		if (!it->second.bindPoseSRV || !it->second.outputVB || !it->second.outputUAV || it->second.vertexCount == 0)
+		{
+			return nullptr;
+		}
+		return &it->second;
+	}
+
+	void SkinnedModelComponent::BindPreSkinnedOutputBuffer(
+		ID3D11DeviceContext* context,
+		const SkinnedPartComputeResources& res,
+		const DirectX::ModelMeshPart& part) const
+	{
+		UINT stride = 32u;
+		UINT offset = 0u;
+		context->IASetVertexBuffers(0, 1, res.outputVB.GetAddressOf(), &stride, &offset);
+		context->IASetIndexBuffer(part.indexBuffer.Get(), part.indexFormat, 0);
+		context->IASetPrimitiveTopology(part.primitiveType);
+		context->IASetInputLayout(s_sharedPreSkinnedInputLayout.Get());
+	}
+
+	void SkinnedModelComponent::DispatchSkinning(GameContext& gameContext)
+	{
+		if (!m_model || !m_isVisible || !m_useComputeSkinning || !m_skinningDirty) return;
+		if (!s_sharedSkinningCS || !m_cbSkinning || m_skinnedPartResources.empty()) return;
+
+		ID3D11DeviceContext* context = gameContext.deviceResources.GetD3DDeviceContext();
+		if (!context) return;
+
+		UnbindVertexBufferSlot0(context);
+
+		context->CSSetShader(s_sharedSkinningCS.Get(), nullptr, 0);
+		context->CSSetConstantBuffers(0, 1, m_cbSkinning.GetAddressOf());
+
+		DirectX::XMMATRIX meshBones[256];
+		for (const auto& mesh : m_model->meshes)
+		{
+			if (!mesh) continue;
+			bool palettePopulated = false;
+
+			for (const auto& part : mesh->meshParts)
+			{
+				if (!part) continue;
+				const SkinnedPartComputeResources* res = FindComputePartResources(*part);
+				if (!res) continue;
+
+				if (!palettePopulated)
+				{
+					PopulateMeshBonePalette(*mesh, meshBones);
+					palettePopulated = true;
+				}
+
+				D3D11_MAPPED_SUBRESOURCE mapped = {};
+				if (SUCCEEDED(context->Map(m_cbSkinning.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
+				{
+					CB_Skinning* cb = static_cast<CB_Skinning*>(mapped.pData);
+					cb->VertexCount = res->vertexCount;
+					cb->Padding[0] = cb->Padding[1] = cb->Padding[2] = 0;
+					memcpy(cb->BoneTransforms, meshBones, sizeof(meshBones));
+					context->Unmap(m_cbSkinning.Get(), 0);
+				}
+
+				context->CSSetShaderResources(0, 1, res->bindPoseSRV.GetAddressOf());
+				UINT initialCounts = 0;
+				context->CSSetUnorderedAccessViews(0, 1, res->outputUAV.GetAddressOf(), &initialCounts);
+
+				const UINT groupsX = (res->vertexCount + 63u) / 64u;
+				if (groupsX > 0)
+				{
+					context->Dispatch(groupsX, 1, 1);
+				}
+			}
+		}
+
+		ID3D11UnorderedAccessView* nullUAV = nullptr;
+		UINT nullInitial = 0;
+		context->CSSetUnorderedAccessViews(0, 1, &nullUAV, &nullInitial);
+		ID3D11ShaderResourceView* nullSRV = nullptr;
+		context->CSSetShaderResources(0, 1, &nullSRV);
+		ID3D11Buffer* nullCB = nullptr;
+		context->CSSetConstantBuffers(0, 1, &nullCB);
+		context->CSSetShader(nullptr, nullptr, 0);
+
+		m_skinningDirty = false;
+	}
+
+	void SkinnedModelComponent::DrawDepthOnly(
+		GameContext& gameContext,
+		const DirectX::SimpleMath::Matrix& world,
+		const DirectX::SimpleMath::Matrix& view,
+		const DirectX::SimpleMath::Matrix& proj)
+	{
+		bool isGhost = m_isGhostMode || (m_owner != nullptr && m_owner->GetActorType() == HEIN::ActorType::Ghost);
+		if (!m_model || !m_isVisible || isGhost) return;
+		if (!m_useComputeSkinning || !s_sharedPreSkinnedVS || !s_sharedPreSkinnedInputLayout || !m_cbStaticMatrices || m_skinnedPartResources.empty())
+		{
+			return;
+		}
+
+		ID3D11DeviceContext* context = gameContext.deviceResources.GetD3DDeviceContext();
+		if (!context) return;
+
+		DispatchSkinning(gameContext);
+
+		UpdatePreSkinnedMatrices(
+			context,
+			m_cbStaticMatrices.Get(),
+			world,
+			world * view * proj,
+			DirectX::XMMatrixIdentity());
+
+		context->VSSetShader(s_sharedPreSkinnedVS.Get(), nullptr, 0);
+		context->PSSetShader(nullptr, nullptr, 0);
+		context->VSSetConstantBuffers(0, 1, m_cbStaticMatrices.GetAddressOf());
+		context->RSSetState(gameContext.commonStates.CullNone());
+		ID3D11DepthStencilState* prepassDSS = (gameContext.postProcessSystem != nullptr)
+			? gameContext.postProcessSystem->GetDepthPrepassDSS()
+			: gameContext.commonStates.DepthDefault();
+		context->OMSetDepthStencilState(prepassDSS, 0);
+		context->OMSetBlendState(gameContext.commonStates.Opaque(), nullptr, 0xFFFFFFFF);
+
+		for (const auto& mesh : m_model->meshes)
+		{
+			if (!mesh) continue;
+			for (const auto& part : mesh->meshParts)
+			{
+				if (!part || part->isAlpha) continue;
+				const SkinnedPartComputeResources* res = FindComputePartResources(*part);
+				if (!res) continue;
+
+				BindPreSkinnedOutputBuffer(context, *res, *part);
+				context->DrawIndexed(part->indexCount, part->startIndex, part->vertexOffset);
+			}
+		}
+
+		context->RSSetState(gameContext.commonStates.CullCounterClockwise());
+		UnbindVertexBufferSlot0(context);
 	}
 
 	
@@ -787,6 +1557,11 @@ namespace HEIN
 			}
 			m_currentAnimation->ApplySkinMatrix(*m_model, m_model->bones.size(), m_skinBones.get());
 		}
+
+		if (m_isBlending || m_currentAnimation != nullptr)
+		{
+			m_skinningDirty = true;
+		}
 	}
 
 	void SkinnedModelComponent::Draw(
@@ -914,78 +1689,87 @@ namespace HEIN
 		ID3D11SamplerState* samplers[] = { m_samplerState.Get() };
 		context->PSSetSamplers(0, 1, samplers);
 
+		DispatchSkinning(gameContext);
+
+		const bool canUseComputeModel = m_useComputeSkinning
+			&& s_sharedPreSkinnedVS
+			&& s_sharedPreSkinnedInputLayout
+			&& m_cbStaticMatrices
+			&& !m_skinnedPartResources.empty();
+
+		const DirectX::SimpleMath::Matrix lightVP = gameContext.shadowSystem
+			? gameContext.shadowSystem->GetLightViewProj()
+			: DirectX::SimpleMath::Matrix::Identity;
+
+		if (canUseComputeModel)
+		{
+			UpdatePreSkinnedMatrices(
+				context,
+				m_cbStaticMatrices.Get(),
+				world,
+				world * view * proj,
+				lightVP);
+		}
+
 		// Draw Mesh Parts
 		for (const auto& mesh : m_model->meshes)
 		{
-			// UPDATE MATRIX BUFFER FOR THIS SPECIFIC MESH
-			if (m_cbMatrices)
-			{
-				D3D11_MAPPED_SUBRESOURCE mapped;
-				if (SUCCEEDED(context->Map(m_cbMatrices.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
-				{
-					CB_Matrices* cb = (CB_Matrices*)mapped.pData;
-					cb->World = XMMatrixTranspose(world);
-					cb->WorldViewProj = XMMatrixTranspose(world * view * proj);
-
-					// This requires access to the shadow system from GameContext
-					cb->LightViewProj = XMMatrixTranspose(gameContext.shadowSystem->GetLightViewProj());
-
-					// Populate the bone matrices using the mesh's specific bone palette (boneInfluences)
-					for (size_t i = 0; i < 256; ++i)
-					{
-						cb->BoneTransforms[i] = DirectX::XMMatrixIdentity();
-					}
-
-					if (!mesh->boneInfluences.empty())
-					{
-						for (size_t i = 0; i < mesh->boneInfluences.size() && i < 256; ++i)
-						{
-							uint32_t globalBoneIndex = mesh->boneInfluences[i];
-							if (globalBoneIndex < m_model->bones.size())
-							{
-								cb->BoneTransforms[i] = XMMatrixTranspose(m_skinBones[globalBoneIndex]);
-							}
-						}
-					}
-					else
-					{
-						// Fallback if no palette is used
-						for (size_t i = 0; i < m_model->bones.size() && i < 256; ++i)
-						{
-							cb->BoneTransforms[i] = XMMatrixTranspose(m_skinBones[i]);
-						}
-					}
-					context->Unmap(m_cbMatrices.Get(), 0);
-				}
-			}
+			if (!mesh) continue;
+			bool legacyMeshMatricesUpdated = false;
 
 			for (const auto& part : mesh->meshParts)
 			{
-				UINT stride = part->vertexStride;
-				UINT offset = 0;
-				context->IASetVertexBuffers(0, 1, part->vertexBuffer.GetAddressOf(), &stride, &offset);
-				context->IASetIndexBuffer(part->indexBuffer.Get(), part->indexFormat, 0);
-				context->IASetPrimitiveTopology(part->primitiveType);
+				if (!part) continue;
 
 				auto skinnedEffect = dynamic_cast<DirectX::IEffectSkinning*>(part->effect.get());
+				const SkinnedPartComputeResources* computeRes = (skinnedEffect && canUseComputeModel)
+					? FindComputePartResources(*part)
+					: nullptr;
+
 				if (skinnedEffect)
 				{
 					part->effect->Apply(context);
-					
-					if (!m_staticInputLayouts[part.get()])
+
+					if (computeRes)
 					{
-						part->CreateInputLayout(gameContext.deviceResources.GetD3DDevice(), part->effect.get(), m_staticInputLayouts[part.get()].GetAddressOf());
+						BindPreSkinnedOutputBuffer(context, *computeRes, *part);
+						context->VSSetShader(s_sharedPreSkinnedVS.Get(), nullptr, 0);
+						context->PSSetShader(m_pixelShader.Get(), nullptr, 0);
+						context->VSSetConstantBuffers(0, 1, m_cbStaticMatrices.GetAddressOf());
 					}
-					if (m_staticInputLayouts[part.get()])
+					else
 					{
-						context->IASetInputLayout(m_staticInputLayouts[part.get()].Get());
+						if (!legacyMeshMatricesUpdated && m_cbMatrices)
+						{
+							D3D11_MAPPED_SUBRESOURCE mapped;
+							if (SUCCEEDED(context->Map(m_cbMatrices.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
+							{
+								CB_Matrices* cb = static_cast<CB_Matrices*>(mapped.pData);
+								cb->World = XMMatrixTranspose(world);
+								cb->WorldViewProj = XMMatrixTranspose(world * view * proj);
+								cb->LightViewProj = XMMatrixTranspose(lightVP);
+								DirectX::XMMATRIX legacyBones[256];
+								PopulateMeshBonePalette(*mesh, legacyBones);
+								for (size_t i = 0; i < 256; ++i)
+								{
+									cb->BoneTransforms[i] = legacyBones[i];
+								}
+								context->Unmap(m_cbMatrices.Get(), 0);
+							}
+							legacyMeshMatricesUpdated = true;
+						}
+
+						UINT stride = part->vertexStride;
+						UINT offset = 0;
+						context->IASetVertexBuffers(0, 1, part->vertexBuffer.GetAddressOf(), &stride, &offset);
+						context->IASetIndexBuffer(part->indexBuffer.Get(), part->indexFormat, 0);
+						context->IASetPrimitiveTopology(part->primitiveType);
+						context->IASetInputLayout(m_inputLayout.Get());
+						context->VSSetShader(m_vertexShader.Get(), nullptr, 0);
+						context->PSSetShader(m_pixelShader.Get(), nullptr, 0);
+						context->VSSetConstantBuffers(0, 1, m_cbMatrices.GetAddressOf());
 					}
 
-					// Bind specialized skinned mesh shaders and constant buffers
-					context->IASetInputLayout(m_inputLayout.Get());
-					context->VSSetShader(m_vertexShader.Get(), nullptr, 0);
-					context->PSSetShader(m_pixelShader.Get(), nullptr, 0);
-					context->VSSetConstantBuffers(0, 1, m_cbMatrices.GetAddressOf());
 					context->PSSetConstantBuffers(1, 1, m_cbLighting.GetAddressOf());
 					ID3D11SamplerState* mySamplers[] = { m_samplerState.Get() };
 					context->PSSetSamplers(0, 1, mySamplers);
@@ -1002,9 +1786,15 @@ namespace HEIN
 				}
 				else if (part->effect)
 				{
+					UINT stride = part->vertexStride;
+					UINT offset = 0;
+					context->IASetVertexBuffers(0, 1, part->vertexBuffer.GetAddressOf(), &stride, &offset);
+					context->IASetIndexBuffer(part->indexBuffer.Get(), part->indexFormat, 0);
+					context->IASetPrimitiveTopology(part->primitiveType);
+
 					// For non-skinned parts (like weapons), just use the default effect
 					part->effect->Apply(context);
-					
+
 					if (!m_staticInputLayouts[part.get()])
 					{
 						part->CreateInputLayout(gameContext.deviceResources.GetD3DDevice(), part->effect.get(), m_staticInputLayouts[part.get()].GetAddressOf());
@@ -1019,10 +1809,21 @@ namespace HEIN
 				context->RSSetState(gameContext.commonStates.CullNone());
 
 				bool isGhost = m_isGhostMode || (m_owner != nullptr && m_owner->GetActorType() == HEIN::ActorType::Ghost);
+				bool usePrepassDepth = (computeRes != nullptr)
+					&& !isGhost
+					&& !part->isAlpha
+					&& !gameContext.isSceneViewPass
+					&& (gameContext.postProcessSystem != nullptr);
+
 				if (isGhost)
 				{
 					context->OMSetDepthStencilState(gameContext.commonStates.DepthRead(), 0);
 					context->OMSetBlendState(gameContext.commonStates.AlphaBlend(), nullptr, 0xFFFFFFFF);
+				}
+				else if (usePrepassDepth)
+				{
+					context->OMSetDepthStencilState(gameContext.postProcessSystem->GetDepthEqualReadOnlyDSS(), 0);
+					context->OMSetBlendState(gameContext.commonStates.Opaque(), nullptr, 0xFFFFFFFF);
 				}
 				else
 				{
@@ -1046,6 +1847,7 @@ namespace HEIN
 			ID3D11SamplerState* nullSampler = nullptr;
 			context->PSSetSamplers(1, 1, &nullSampler);
 		}
+		UnbindVertexBufferSlot0(context);
 	}
 
 
@@ -1055,65 +1857,84 @@ namespace HEIN
 		if (!m_model || !m_isVisible || isGhost) return;
 
 		ID3D11DeviceContext* context = gameContext.deviceResources.GetD3DDeviceContext();
+		if (!context) return;
+
+		TransformComponent* transform = m_owner ? m_owner->GetComponent<TransformComponent>() : nullptr;
+		if (!transform) return;
+		const DirectX::SimpleMath::Matrix worldMatrix = transform->GetWorldMatrix();
+
+		DispatchSkinning(gameContext);
+
+		const bool canUseComputeModel = m_useComputeSkinning
+			&& s_sharedPreSkinnedVS
+			&& s_sharedPreSkinnedInputLayout
+			&& m_cbStaticMatrices
+			&& !m_skinnedPartResources.empty();
+
+		if (canUseComputeModel)
+		{
+			UpdatePreSkinnedMatrices(
+				context,
+				m_cbStaticMatrices.Get(),
+				worldMatrix,
+				worldMatrix * lightViewProj,
+				DirectX::XMMatrixIdentity());
+		}
 
 		for (const auto& mesh : m_model->meshes)
 		{
-			// UPDATE MATRIX BUFFER FOR THIS SPECIFIC MESH
-			if (m_cbMatrices)
-			{
-				D3D11_MAPPED_SUBRESOURCE mapped;
-				if (SUCCEEDED(context->Map(m_cbMatrices.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
-				{
-					CB_Matrices* cb = (CB_Matrices*)mapped.pData;
-					cb->WorldViewProj = XMMatrixTranspose(m_owner->GetComponent<TransformComponent>()->GetWorldMatrix() * lightViewProj);
-
-					cb->World = DirectX::XMMatrixIdentity();
-					cb->LightViewProj = DirectX::XMMatrixIdentity();
-
-					// Populate the bone matrices using the mesh's specific bone palette (boneInfluences)
-					for (size_t i = 0; i < 256; ++i)
-					{
-						cb->BoneTransforms[i] = DirectX::XMMatrixIdentity();
-					}
-
-					if (!mesh->boneInfluences.empty())
-					{
-						for (size_t i = 0; i < mesh->boneInfluences.size() && i < 256; ++i)
-						{
-							uint32_t globalBoneIndex = mesh->boneInfluences[i];
-							if (globalBoneIndex < m_model->bones.size())
-							{
-								cb->BoneTransforms[i] = XMMatrixTranspose(m_skinBones[globalBoneIndex]);
-							}
-						}
-					}
-					else
-					{
-						for (size_t i = 0; i < m_model->bones.size() && i < 256; ++i)
-						{
-							cb->BoneTransforms[i] = XMMatrixTranspose(m_skinBones[i]);
-						}
-					}
-					context->Unmap(m_cbMatrices.Get(), 0);
-				}
-			}
+			if (!mesh) continue;
+			bool legacyMeshMatricesUpdated = false;
 
 			for (const auto& part : mesh->meshParts)
 			{
-				if (part->isAlpha)
+				if (!part || part->isAlpha)
 				{
 					continue; // Skip transparent quads (like blob shadows/auras) in shadow pass
 				}
 
-				UINT stride = part->vertexStride;
-				UINT offset = 0;
-				context->IASetVertexBuffers(0, 1, part->vertexBuffer.GetAddressOf(), &stride, &offset);
-				context->IASetIndexBuffer(part->indexBuffer.Get(), part->indexFormat, 0);
-				context->IASetPrimitiveTopology(part->primitiveType);
-
 				auto skinnedEffect = dynamic_cast<DirectX::IEffectSkinning*>(part->effect.get());
-				if (skinnedEffect)
+				if (!skinnedEffect) continue;
+
+				const SkinnedPartComputeResources* computeRes = canUseComputeModel
+					? FindComputePartResources(*part)
+					: nullptr;
+
+				if (computeRes)
 				{
+					BindPreSkinnedOutputBuffer(context, *computeRes, *part);
+					context->VSSetShader(s_sharedPreSkinnedVS.Get(), nullptr, 0);
+					context->PSSetShader(nullptr, nullptr, 0); // DEPTH ONLY PASS
+					context->VSSetConstantBuffers(0, 1, m_cbStaticMatrices.GetAddressOf());
+				}
+				else
+				{
+					if (!legacyMeshMatricesUpdated && m_cbMatrices)
+					{
+						D3D11_MAPPED_SUBRESOURCE mapped;
+						if (SUCCEEDED(context->Map(m_cbMatrices.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
+						{
+							CB_Matrices* cb = static_cast<CB_Matrices*>(mapped.pData);
+							cb->WorldViewProj = XMMatrixTranspose(worldMatrix * lightViewProj);
+							cb->World = DirectX::XMMatrixIdentity();
+							cb->LightViewProj = DirectX::XMMatrixIdentity();
+							DirectX::XMMATRIX legacyBones[256];
+							PopulateMeshBonePalette(*mesh, legacyBones);
+							for (size_t i = 0; i < 256; ++i)
+							{
+								cb->BoneTransforms[i] = legacyBones[i];
+							}
+							context->Unmap(m_cbMatrices.Get(), 0);
+						}
+						legacyMeshMatricesUpdated = true;
+					}
+
+					UINT stride = part->vertexStride;
+					UINT offset = 0;
+					context->IASetVertexBuffers(0, 1, part->vertexBuffer.GetAddressOf(), &stride, &offset);
+					context->IASetIndexBuffer(part->indexBuffer.Get(), part->indexFormat, 0);
+					context->IASetPrimitiveTopology(part->primitiveType);
+
 					// Apply effect to bind textures, then immediately overwrite shaders/buffers with custom shaders and buffers
 					part->effect->Apply(context);
 
@@ -1121,20 +1942,22 @@ namespace HEIN
 					context->VSSetShader(m_vertexShader.Get(), nullptr, 0);
 					context->PSSetShader(nullptr, nullptr, 0); // DEPTH ONLY PASS
 					context->VSSetConstantBuffers(0, 1, m_cbMatrices.GetAddressOf());
-					
-					// Depth-only shadow generation pass: omit pixel shader samplers and lighting constant buffers
-					// Force CullNone
-					context->RSSetState(gameContext.commonStates.CullNone());
-
-					// Shadows also need depth testing enabled to calculate proper occlusions.
-					context->OMSetDepthStencilState(gameContext.commonStates.DepthDefault(), 0);
-					context->OMSetBlendState(gameContext.commonStates.Opaque(), nullptr, 0xFFFFFFFF);
-
-					context->DrawIndexed(part->indexCount, part->startIndex, part->vertexOffset);
-
 				}
+
+				// Depth-only shadow generation pass: omit pixel shader samplers and lighting constant buffers
+				// Force CullNone
+				context->RSSetState(gameContext.commonStates.CullNone());
+
+				// Shadows also need depth testing enabled to calculate proper occlusions.
+				context->OMSetDepthStencilState(gameContext.commonStates.DepthDefault(), 0);
+				context->OMSetBlendState(gameContext.commonStates.Opaque(), nullptr, 0xFFFFFFFF);
+
+				context->DrawIndexed(part->indexCount, part->startIndex, part->vertexOffset);
 			}
 		}
+
+		context->RSSetState(gameContext.commonStates.CullCounterClockwise());
+		UnbindVertexBufferSlot0(context);
 	}
 
 	DirectX::SimpleMath::Vector3 SkinnedModelComponent::GetBoneWorldPosition(
@@ -1390,6 +2213,7 @@ namespace HEIN
 		m_blendFromSnapshot = useSnapshot;
 		m_blendTimer = 0.0f;
 		m_blendDuration = duration;
+		m_skinningDirty = true;
 
 		m_targetAnimation = requestedAnim;
 		m_targetAnimation->SetLooping(!forceRestart);
@@ -1434,6 +2258,10 @@ namespace HEIN
 			HWND windowHandle = gameContext.deviceResources.GetWindow();
 			if (!m_lastError.empty()) ImGui::TextColored(ImVec4(1, 0, 0, 1), "%s", m_lastError.c_str());
 			ImGui::Checkbox("Visible", &m_isVisible);
+			if (ImGui::Checkbox("Use Compute Skinning (CS)", &m_useComputeSkinning))
+			{
+				m_skinningDirty = true;
+			}
 
 			ImGui::Separator();
 			ImGui::Text("Root Motion Settings:");
@@ -1568,6 +2396,7 @@ namespace HEIN
 		{
 			m_needsReload = false;
 			m_staticInputLayouts.clear();
+			m_skinnedPartResources.clear();
 			m_inputLayout.Reset();
 			if (!m_modelPath.empty())
 			{
@@ -1700,4 +2529,5 @@ void HEIN::SkinnedModelComponent::OverrideBones(const DirectX::SimpleMath::Matri
 	{
 		m_currentAnimation->ApplySkinMatrix(*m_model, m_model->bones.size(), m_skinBones.get());
 	}
+	m_skinningDirty = true;
 }

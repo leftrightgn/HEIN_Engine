@@ -39,6 +39,54 @@ namespace HEIN
         Microsoft::WRL::ComPtr<ID3D11SamplerState> s_sharedSampler;
         std::vector<uint8_t> s_sharedVSBytecode;
 
+        void EnsureStaticPartInputLayout(
+            ID3D11Device* device,
+            const DirectX::ModelMeshPart& part,
+            Microsoft::WRL::ComPtr<ID3D11InputLayout>& inOutLayout)
+        {
+            if (inOutLayout || !device || s_sharedVSBytecode.empty())
+            {
+                return;
+            }
+
+            const auto& decl = part.vbDecl;
+            if (decl)
+            {
+                std::vector<D3D11_INPUT_ELEMENT_DESC> modifiedDecl = *decl;
+                for (auto& element : modifiedDecl)
+                {
+                    if (_stricmp(element.SemanticName, "SV_Position") == 0)
+                    {
+                        element.SemanticName = "POSITION";
+                    }
+                }
+
+                device->CreateInputLayout(
+                    modifiedDecl.data(),
+                    static_cast<UINT>(modifiedDecl.size()),
+                    s_sharedVSBytecode.data(),
+                    s_sharedVSBytecode.size(),
+                    inOutLayout.ReleaseAndGetAddressOf()
+                );
+            }
+
+            if (!inOutLayout)
+            {
+                static const D3D11_INPUT_ELEMENT_DESC defaultLayout[] = {
+                    { "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, D3D11_APPEND_ALIGNED_ELEMENT, D3D11_INPUT_PER_VERTEX_DATA, 0 },
+                    { "NORMAL",   0, DXGI_FORMAT_R32G32B32_FLOAT, 0, D3D11_APPEND_ALIGNED_ELEMENT, D3D11_INPUT_PER_VERTEX_DATA, 0 },
+                    { "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT,    0, D3D11_APPEND_ALIGNED_ELEMENT, D3D11_INPUT_PER_VERTEX_DATA, 0 },
+                };
+                device->CreateInputLayout(
+                    defaultLayout,
+                    static_cast<UINT>(_countof(defaultLayout)),
+                    s_sharedVSBytecode.data(),
+                    s_sharedVSBytecode.size(),
+                    inOutLayout.ReleaseAndGetAddressOf()
+                );
+            }
+        }
+
         std::wstring NormalizeTextureKey(const std::wstring& pathStr)
         {
             std::error_code ec;
@@ -901,47 +949,10 @@ void HEIN::StaticModelComponent::Draw(
             }
 
             // Create input layout for this mesh part if not cached
-            if (!m_inputLayouts[part.get()])
-            {
-                auto& decl = part->vbDecl;
-                if (decl && !s_sharedVSBytecode.empty())
-                {
-                    std::vector<D3D11_INPUT_ELEMENT_DESC> modifiedDecl = *decl;
-                    for (auto& element : modifiedDecl)
-                    {
-                        if (_stricmp(element.SemanticName, "SV_Position") == 0)
-                        {
-                            element.SemanticName = "POSITION";
-                        }
-                    }
+            Microsoft::WRL::ComPtr<ID3D11InputLayout>& cachedLayout = m_inputLayouts[part.get()];
+            EnsureStaticPartInputLayout(device, *part, cachedLayout);
 
-                    device->CreateInputLayout(
-                        modifiedDecl.data(),
-                        (UINT)modifiedDecl.size(),
-                        s_sharedVSBytecode.data(),
-                        s_sharedVSBytecode.size(),
-                        m_inputLayouts[part.get()].ReleaseAndGetAddressOf()
-                    );
-                }
-
-                if (!m_inputLayouts[part.get()] && !s_sharedVSBytecode.empty())
-                {
-                    static const D3D11_INPUT_ELEMENT_DESC defaultLayout[] = {
-                        { "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, D3D11_APPEND_ALIGNED_ELEMENT, D3D11_INPUT_PER_VERTEX_DATA, 0 },
-                        { "NORMAL",   0, DXGI_FORMAT_R32G32B32_FLOAT, 0, D3D11_APPEND_ALIGNED_ELEMENT, D3D11_INPUT_PER_VERTEX_DATA, 0 },
-                        { "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT,    0, D3D11_APPEND_ALIGNED_ELEMENT, D3D11_INPUT_PER_VERTEX_DATA, 0 },
-                    };
-                    device->CreateInputLayout(
-                        defaultLayout,
-                        (UINT)_countof(defaultLayout),
-                        s_sharedVSBytecode.data(),
-                        s_sharedVSBytecode.size(),
-                        m_inputLayouts[part.get()].ReleaseAndGetAddressOf()
-                    );
-                }
-            }
-
-            if (m_inputLayouts[part.get()])
+            if (cachedLayout)
             {
                 context->IASetInputLayout(m_inputLayouts[part.get()].Get());
                 context->VSSetShader(m_vertexShader.Get(), nullptr, 0);
@@ -1077,6 +1088,12 @@ void HEIN::StaticModelComponent::DrawDepthOnly(
 
     context->VSSetShader(m_vertexShader.Get(), nullptr, 0);
     context->PSSetShader(nullptr, nullptr, 0);
+    context->RSSetState(gameContext.commonStates.CullNone());
+    ID3D11DepthStencilState* prepassDSS = (gameContext.postProcessSystem != nullptr)
+        ? gameContext.postProcessSystem->GetDepthPrepassDSS()
+        : gameContext.commonStates.DepthDefault();
+    context->OMSetDepthStencilState(prepassDSS, 0);
+    context->OMSetBlendState(gameContext.commonStates.Opaque(), nullptr, 0xFFFFFFFF);
 
     size_t meshCount = m_model->meshes.size();
     for (size_t i = 0; i < meshCount; ++i)
@@ -1107,21 +1124,22 @@ void HEIN::StaticModelComponent::DrawDepthOnly(
         {
             if (part->isAlpha) continue;
 
+            Microsoft::WRL::ComPtr<ID3D11InputLayout>& cachedLayout = m_inputLayouts[part.get()];
+            EnsureStaticPartInputLayout(device, *part, cachedLayout);
+            if (!cachedLayout) continue;
+
             UINT stride = part->vertexStride;
             UINT offset = 0;
             context->IASetVertexBuffers(0, 1, part->vertexBuffer.GetAddressOf(), &stride, &offset);
             context->IASetIndexBuffer(part->indexBuffer.Get(), part->indexFormat, 0);
             context->IASetPrimitiveTopology(part->primitiveType);
-
-            auto it = m_inputLayouts.find(part.get());
-            if (it != m_inputLayouts.end() && it->second)
-            {
-                context->IASetInputLayout(it->second.Get());
-            }
+            context->IASetInputLayout(cachedLayout.Get());
 
             context->DrawIndexed(part->indexCount, part->startIndex, part->vertexOffset);
         }
     }
+
+    context->RSSetState(gameContext.commonStates.CullCounterClockwise());
 }
 
 DirectX::SimpleMath::Vector3 HEIN::StaticModelComponent::GetBoneWorldPosition(

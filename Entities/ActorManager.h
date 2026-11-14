@@ -130,6 +130,7 @@ namespace HEIN
 		// Formula: M_world = M_local * M_parent_world (if parent exists)
 		void UpdateAllHierarchies();
 		void BuildRenderProxies();
+		void DispatchSkinningAll(GameContext& gameContext);
 		void DrawAll(
 			GameContext& gameContext,
 			const DirectX::SimpleMath::Matrix& view,

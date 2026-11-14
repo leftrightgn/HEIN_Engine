@@ -742,6 +742,12 @@ void HEIN::TerrainComponent::DrawDepthOnly(
 	context->VSSetShader(m_vertexShader.Get(), nullptr, 0);
 	context->VSSetConstantBuffers(0, 1, m_matrixBuffer.GetAddressOf());
 	context->PSSetShader(nullptr, nullptr, 0);
+	context->RSSetState(gameContext.commonStates.CullCounterClockwise());
+	ID3D11DepthStencilState* prepassDSS = (gameContext.postProcessSystem != nullptr)
+		? gameContext.postProcessSystem->GetDepthPrepassDSS()
+		: gameContext.commonStates.DepthDefault();
+	context->OMSetDepthStencilState(prepassDSS, 0);
+	context->OMSetBlendState(gameContext.commonStates.Opaque(), nullptr, 0xFFFFFFFF);
 
 	DirectX::BoundingFrustum worldFrustum;
 	DirectX::BoundingFrustum localFrustum(proj, true);

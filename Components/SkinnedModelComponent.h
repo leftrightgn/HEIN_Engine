@@ -94,13 +94,31 @@ namespace HEIN
 
 		void ApplyRootMotionDeltaToWorld(const DirectX::SimpleMath::Vector3& localDelta, float deltaTime);
 
+		struct SkinnedPartComputeResources
+		{
+			Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> bindPoseSRV;
+			Microsoft::WRL::ComPtr<ID3D11Buffer> outputVB;
+			Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> outputUAV;
+			uint32_t vertexCount = 0;
+		};
+
 		Microsoft::WRL::ComPtr<ID3D11VertexShader> m_vertexShader;
 		Microsoft::WRL::ComPtr<ID3D11PixelShader> m_pixelShader;
 		Microsoft::WRL::ComPtr<ID3D11InputLayout> m_inputLayout; // For CustomSkinned_VS.hlsl
 		std::map<void*, Microsoft::WRL::ComPtr<ID3D11InputLayout>> m_staticInputLayouts; // For non-skinned parts (uses void* to avoid missing includes)
+		std::map<void*, SkinnedPartComputeResources> m_skinnedPartResources;
 		Microsoft::WRL::ComPtr<ID3D11Buffer> m_cbMatrices;
 		Microsoft::WRL::ComPtr<ID3D11Buffer> m_cbLighting;
+		Microsoft::WRL::ComPtr<ID3D11Buffer> m_cbSkinning;
+		Microsoft::WRL::ComPtr<ID3D11Buffer> m_cbStaticMatrices;
 		Microsoft::WRL::ComPtr<ID3D11SamplerState> m_samplerState;
+		bool m_useComputeSkinning = true;
+		bool m_skinningDirty = true;
+
+		void InitializeComputeSkinningResources(ID3D11Device* device, ID3D11DeviceContext* context);
+		void PopulateMeshBonePalette(const DirectX::ModelMesh& mesh, DirectX::XMMATRIX* outBones) const;
+		const SkinnedPartComputeResources* FindComputePartResources(const DirectX::ModelMeshPart& part) const;
+		void BindPreSkinnedOutputBuffer(ID3D11DeviceContext* context, const SkinnedPartComputeResources& res, const DirectX::ModelMeshPart& part) const;
 
 	public:
 		static void PruneModelCache();
@@ -115,9 +133,18 @@ namespace HEIN
 
 		void Update(float deltaTime) override;
 
+		void DispatchSkinning(GameContext& gameContext);
+
 		void Draw(
 			GameContext& gameContext,
 			const DirectX::SimpleMath::Matrix& world, 
+			const DirectX::SimpleMath::Matrix& view,
+			const DirectX::SimpleMath::Matrix& proj
+		) override;
+
+		void DrawDepthOnly(
+			GameContext& gameContext,
+			const DirectX::SimpleMath::Matrix& world,
 			const DirectX::SimpleMath::Matrix& view,
 			const DirectX::SimpleMath::Matrix& proj
 		) override;
@@ -126,6 +153,9 @@ namespace HEIN
 			GameContext& gameContext, 
 			const DirectX::SimpleMath::Matrix& lightViewProj
 		) override;
+
+		bool IsComputeSkinningEnabled() const noexcept { return m_useComputeSkinning; }
+		void SetComputeSkinningEnabled(bool enabled) noexcept { m_useComputeSkinning = enabled; m_skinningDirty = true; }
 
 		DirectX::SimpleMath::Vector3 GetBoneWorldPosition(
 			const wchar_t* boneName,

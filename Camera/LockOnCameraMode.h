@@ -73,6 +73,14 @@ namespace HEIN
 		bool IsAutoRetargetOnDeath() const { return m_autoRetargetOnDeath; }
 		void SetAutoRetargetOnDeath(bool enable) { m_autoRetargetOnDeath = enable; }
 
+		static HEIN::ActorID FindBestLockOnTarget(
+			HEIN::ActorManager* manager,
+			HEIN::ActorID playerID,
+			const DirectX::SimpleMath::Vector3& camPos,
+			const DirectX::SimpleMath::Vector3& camForward,
+			float maxRange = MAX_LOCK_RANGE
+		);
+
 	private:
 
 		HEIN::ActorID FindSwitchTarget(float flickDirection) const;
