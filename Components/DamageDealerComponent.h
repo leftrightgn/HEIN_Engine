@@ -5,6 +5,7 @@
 #include <SimpleMath.h>
 #include <algorithm>
 #include <cstdint>
+#include <string>
 #include <unordered_set>
 
 namespace HEIN
@@ -38,6 +39,10 @@ namespace HEIN
 
 		DirectX::SimpleMath::Vector3 m_lastContactPoint = DirectX::SimpleMath::Vector3::Zero;
 		DirectX::SimpleMath::Vector3 m_lastContactNormal = DirectX::SimpleMath::Vector3::UnitY;
+
+		// Optional slot tag (e.g. "RightHand", "LeftHand") for selective dual-wield activation
+		std::string m_weaponSlot = "";
+		std::string m_activeSlotFilter = "";
 
 	public:
 		
@@ -88,6 +93,10 @@ namespace HEIN
 
 		const DirectX::SimpleMath::Vector3& GetLastContactNormal() const { return m_lastContactNormal; }
 		void SetLastContactNormal(const DirectX::SimpleMath::Vector3& normal) { m_lastContactNormal = normal; }
+
+		const std::string& GetWeaponSlot() const noexcept { return m_weaponSlot; }
+		void SetWeaponSlot(const std::string& slot) { m_weaponSlot = slot; }
+		void SetActiveSlotFilter(const std::string& filter) { m_activeSlotFilter = filter; }
 
 		// Per-Swing Hit Registry API (One Attack = One Time Damage)
 		void ClearHitList() { m_hitActorsThisSwing.clear(); }

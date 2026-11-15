@@ -89,6 +89,9 @@ namespace HEIN
 			const DirectX::SimpleMath::Matrix& /*view*/,
 			const DirectX::SimpleMath::Matrix& /*proj*/
 		) {}
+		/** @brief Checks if this component draws dynamic world-space elements outside owner bounds (e.g. projectiles, waves). */
+		virtual bool HasWorldSpaceDynamicDraw() const { return false; }
+
 		/** @brief Checks if this component requires 2D drawing. */
 		virtual bool Is2D() const { return false; }
 		

@@ -59,13 +59,23 @@ namespace HEIN
         {
             m_isMagnified = false;
             const_cast<GameContext&>(gameContext).showColliders = false;
-            if (gameContext.mainCamera != nullptr)
+            if (gameContext.mainCamera != nullptr && gameContext.isGameViewFocused)
             {
                 gameContext.mainCamera->UpdateMouseMode();
             }
+            else if (DirectX::Mouse::Get().GetState().positionMode != DirectX::Mouse::MODE_ABSOLUTE)
+            {
+                try
+                {
+                    DirectX::Mouse::Get().SetMode(DirectX::Mouse::MODE_ABSOLUTE);
+                }
+                catch (...)
+                {
+                    // Handle exception if setting mouse mode fails
+                }
+            }
             return;
         }
-
         m_isMagnified = (m_debugUI.GetViewportLayout() != EditorViewportLayout::GameViewOnly);
 
         HEIN::Actor* cameraActor = m_actorManager.GetActor(m_debugCameraID);
@@ -192,7 +202,7 @@ namespace HEIN
         if (cameraComp != nullptr)
         {
             float aspectRatio = (sceneVp.Height > 0.0f) ? (sceneVp.Width / sceneVp.Height) : 1.777f;
-            if (!gameContext.isGameViewFocused)
+            if (!gameContext.isGameViewFocused && DirectX::Mouse::Get().GetState().positionMode != DirectX::Mouse::MODE_ABSOLUTE)
             {
                 DirectX::Mouse::Get().SetMode(DirectX::Mouse::MODE_ABSOLUTE);
             }

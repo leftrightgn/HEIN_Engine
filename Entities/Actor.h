@@ -40,6 +40,7 @@ namespace HEIN
 
 		ActorID m_id;
 		ActorType m_type;
+		ActorManager* m_manager = nullptr;
 		ActorID m_ownerID = INVALID_ACTOR_ID;
 		ActorID m_parentID = INVALID_ACTOR_ID;
 		std::vector<ActorID> m_childrensID;
@@ -122,6 +123,10 @@ namespace HEIN
 
 		void SetActorType(ActorType type) { m_type = type; }
 		ActorType GetActorType() const { return m_type; }
+
+		ActorManager* GetActorManager() const noexcept { return m_manager; }
+		void SetActorManager(ActorManager* manager) noexcept { m_manager = manager; }
+		bool HasWorldSpaceDynamicDraw() const;
 
 		// Unity-style Visibility & Active controls
 		bool IsVisible() const { return m_isVisible; }

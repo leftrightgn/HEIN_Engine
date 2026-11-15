@@ -6,6 +6,7 @@
 #include "ImGui/imgui.h"
 #endif
 #include "Message/Messenger.h"
+#include <cstring>
 
 
 namespace HEIN
@@ -79,11 +80,23 @@ void HEIN::DamageDealerComponent::OnMessageAccepted(Message::MessageID messageID
 {
 	if (messageID == Message::SET_WEAPON_ACTIVE)
 	{
-		if (!m_isActive)
+		const bool slotMatches = m_activeSlotFilter.empty()
+			|| m_activeSlotFilter == "Both"
+			|| m_weaponSlot.empty()
+			|| m_activeSlotFilter == m_weaponSlot;
+		if (slotMatches)
 		{
+			if (!m_isActive)
+			{
+				m_hitActorsThisSwing.clear();
+			}
+			m_isActive = true;
+		}
+		else
+		{
+			m_isActive = false;
 			m_hitActorsThisSwing.clear();
 		}
-		m_isActive = true;
 	}
 	else if (messageID == Message::SET_WEAPON_INACTIVE)
 	{
@@ -114,6 +127,10 @@ nlohmann::json HEIN::DamageDealerComponent::Serialize()
     data["CausesStun"] = m_causesStun;
     data["KnockbackForce"] = m_knockbackForce;
     data["HitstopFrames"] = m_hitstopFrames;
+    if (!m_weaponSlot.empty())
+    {
+        data["WeaponSlot"] = m_weaponSlot;
+    }
     return data;
 }
 
@@ -133,6 +150,11 @@ void HEIN::DamageDealerComponent::Deserialize(const nlohmann::json& data)
         m_hitstopFrames = data["HitstopFrames"];
     else
         m_hitstopFrames = m_causesStun ? 8 : 5;
+
+    if (data.contains("WeaponSlot") && data["WeaponSlot"].is_string())
+        m_weaponSlot = data["WeaponSlot"].get<std::string>();
+    else
+        m_weaponSlot.clear();
 }
 
 #if HEIN_WITH_EDITOR
@@ -145,6 +167,13 @@ void HEIN::DamageDealerComponent::OnInspectorGUI(GameContext& /*gameContext*/)
         ImGui::SliderInt("Hitstop Frames (60fps)", &m_hitstopFrames, 0, 20);
         ImGui::Checkbox("Is Active", &m_isActive);
         ImGui::Checkbox("Causes Stun", &m_causesStun);
+
+        char slotBuf[64] = {};
+        strncpy_s(slotBuf, sizeof(slotBuf), m_weaponSlot.c_str(), _TRUNCATE);
+        if (ImGui::InputText("Weapon Slot", slotBuf, sizeof(slotBuf)))
+        {
+            m_weaponSlot = slotBuf;
+        }
 
         const char* damageTypeNames[] = { "Physical", "Magical", "Fire", "Poison", "Stun" };
         int currentType = static_cast<int>(m_damageType);

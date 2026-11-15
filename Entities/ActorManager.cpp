@@ -99,6 +99,7 @@ HEIN::Actor* HEIN::ActorManager::CreateActor(const std::wstring& tag)
 {
     ActorID newID = m_nextID++;
     auto newActor = std::make_unique<Actor>(newID, tag);
+    newActor->SetActorManager(this);
 
     Actor* ptr = newActor.get();
     m_actors[newID] = std::move(newActor);
@@ -276,6 +277,7 @@ void HEIN::ActorManager::BuildRenderProxies()
         proxy.canCull = (
             !proxy.isGhost
             && actor->GetActorType() != ActorType::Player
+            && !actor->HasWorldSpaceDynamicDraw()
             && proxy.terrain == nullptr
             && actor->IsFrustumCullingEnabled()
             && (!proxy.colliders.empty()

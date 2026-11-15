@@ -67,7 +67,7 @@ void HEIN::Actor::Draw(GameContext& gameContext, const DirectX::SimpleMath::Matr
 
 	// Frustum Culling (Colliders, or LightComponent if no colliders attached)
 	bool isPlayer = (m_type == ActorType::Player || m_type == ActorType::Ghost);
-	if (!isPlayer && gameContext.enableFrustumCulling && m_enableFrustumCulling)
+	if (!isPlayer && !HasWorldSpaceDynamicDraw() && gameContext.enableFrustumCulling && m_enableFrustumCulling)
 	{
 		std::vector<ColliderComponent*> colliders = GetComponents<ColliderComponent>();
 		LightComponent* lightComp = GetComponent<LightComponent>();
@@ -342,6 +342,11 @@ nlohmann::json HEIN::Actor::Serialize(ActorManager* manager)
 
 void HEIN::Actor::Deserialize(const nlohmann::json& actorData, ActorManager* manager)
 {
+	if (manager != nullptr)
+	{
+		m_manager = manager;
+	}
+
 	if (actorData.contains("Name"))
 	{
 		m_tag = StringUtils::ToWString(actorData["Name"].get<std::string>());
@@ -524,6 +529,19 @@ void HEIN::Actor::ToggleSkinnedModel()
 		m_activeSkinnedModelIndex,
 		models[m_activeSkinnedModelIndex]->IsRootMotionEnabled() ? "ENABLED" : "DISABLED");
 	OutputDebugStringA(buf);
+}
+
+bool HEIN::Actor::HasWorldSpaceDynamicDraw() const
+{
+	if (!m_isActive || !m_isVisible) return false;
+	for (const auto& comp : m_components)
+	{
+		if (comp && comp->HasWorldSpaceDynamicDraw())
+		{
+			return true;
+		}
+	}
+	return false;
 }
 
 template <>
