@@ -1045,23 +1045,9 @@ namespace HEIN
 		ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
 		if (ImGui::Begin("Particle View", nullptr, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse))
 		{
-			ImVec2 contentPos = ImGui::GetCursorScreenPos();
-			ImVec2 contentSize = ImGui::GetContentRegionAvail();
-
-			if (contentSize.x > 10.0f && contentSize.y > 10.0f)
+			ImVec2 availSize = ImGui::GetContentRegionAvail();
+			if (availSize.x > 10.0f && availSize.y > 10.0f)
 			{
-				m_particleContentSize = contentSize;
-				m_particleContentPos  = contentPos;
-
-				if (m_particleSRV != nullptr)
-				{
-					ImGui::Image(
-						reinterpret_cast<ImTextureID>(m_particleSRV),
-						contentSize
-					);
-				}
-
-				// Overlay UI controls on the particle viewport (orbit controls, solo toggles, trigger burst)
 				HEIN::Actor* selectedActor = m_selectedActor;
 				HEIN::ParticleComponent* particleComp = selectedActor ? selectedActor->GetComponent<HEIN::ParticleComponent>() : nullptr;
 				if (!particleComp && selectedActor)
@@ -1076,21 +1062,61 @@ namespace HEIN
 					}
 				}
 
-				if (particleComp)
-				{
-					particleComp->DrawParticleViewportOverlayUI(gameContext, contentPos, contentSize);
-				}
-				else
-				{
-					ImDrawList* dl = ImGui::GetWindowDrawList();
-					float bannerH = 26.0f;
-					dl->AddRectFilled(contentPos, ImVec2(contentPos.x + contentSize.x, contentPos.y + bannerH), IM_COL32(16, 20, 26, 220));
-					dl->AddText(ImVec2(contentPos.x + 10.0f, contentPos.y + 5.0f), IM_COL32(100, 215, 255, 255), "[ Particle Studio Viewport ]");
+				const bool showSplitInspector = (particleComp != nullptr && availSize.x >= 520.0f);
+				const float viewportW = showSplitInspector ? std::floor(availSize.x * 0.62f) : availSize.x;
 
-					const char* msg = "Select an Actor with a ParticleComponent to preview in studio.";
-					ImVec2 msgSize = ImGui::CalcTextSize(msg);
-					ImVec2 msgPos(contentPos.x + (contentSize.x - msgSize.x) * 0.5f, contentPos.y + (contentSize.y - msgSize.y) * 0.5f);
-					dl->AddText(msgPos, IM_COL32(180, 180, 180, 200), msg);
+				ImGui::BeginChild(
+					"ParticleStudioViewportPane",
+					ImVec2(viewportW, availSize.y),
+					false,
+					ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse
+				);
+				{
+					ImVec2 contentPos  = ImGui::GetCursorScreenPos();
+					ImVec2 contentSize = ImGui::GetContentRegionAvail();
+					if (contentSize.x > 10.0f && contentSize.y > 10.0f)
+					{
+						m_particleContentSize = contentSize;
+						m_particleContentPos  = contentPos;
+
+						if (m_particleSRV != nullptr)
+						{
+							ImGui::Image(
+								reinterpret_cast<ImTextureID>(m_particleSRV),
+								contentSize
+							);
+						}
+
+						if (particleComp)
+						{
+							particleComp->DrawParticleViewportOverlayUI(gameContext, contentPos, contentSize);
+						}
+						else
+						{
+							ImDrawList* dl = ImGui::GetWindowDrawList();
+							float bannerH = 26.0f;
+							dl->AddRectFilled(contentPos, ImVec2(contentPos.x + contentSize.x, contentPos.y + bannerH), IM_COL32(16, 20, 26, 220));
+							dl->AddText(ImVec2(contentPos.x + 10.0f, contentPos.y + 5.0f), IM_COL32(100, 215, 255, 255), "[ Particle Studio Viewport ]");
+
+							const char* msg = "Select an Actor with a ParticleComponent to edit & preview VFX.";
+							ImVec2 msgSize = ImGui::CalcTextSize(msg);
+							ImVec2 msgPos(contentPos.x + (contentSize.x - msgSize.x) * 0.5f, contentPos.y + (contentSize.y - msgSize.y) * 0.5f);
+							dl->AddText(msgPos, IM_COL32(180, 180, 180, 200), msg);
+						}
+					}
+				}
+				ImGui::EndChild();
+
+				if (showSplitInspector)
+				{
+					ImGui::SameLine(0.0f, 2.0f);
+					ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f, 8.0f));
+					if (ImGui::BeginChild("ParticleStudioInspectorPane", ImVec2(0.0f, availSize.y), true))
+					{
+						particleComp->DrawParticleStudioEditorUI(gameContext);
+					}
+					ImGui::EndChild();
+					ImGui::PopStyleVar();
 				}
 			}
 		}

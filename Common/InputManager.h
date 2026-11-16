@@ -30,7 +30,12 @@ namespace HEIN
 		CameraSpring,
 		EditorToggle,
 		HitboxDebugToggle,
-		Escape
+		Escape,
+		CycleSpell,
+		SpellSlot1,
+		SpellSlot2,
+		SpellSlot3,
+		SpellSlot4
 	};
 
 	enum class InputMouseButton
@@ -76,6 +81,8 @@ namespace HEIN
 
 		inline static std::unordered_map<InputAction, std::vector<InputBinding>> s_actionBindings;
 		inline static bool s_bindingsInitialized = false;
+		inline static float m_cycleSpellHoldTimer = 0.0f;
+		inline static bool  m_cycleSpellResetFired = false;
 
 	public:
 		InputManager() = default;

@@ -6,8 +6,10 @@
 //--------------------------------------------------------------------------------------
 #include "Particle_Common.hlsli"
 
-Texture2D    NoiseTex      : register(t0);
-SamplerState LinearSampler : register(s0);
+Texture2D    NoiseTex           : register(t0);
+Texture2D    ProceduralNoiseTex : register(t2);
+SamplerState LinearSampler      : register(s0);
+SamplerState LinearClampSampler : register(s1);
 
 // Style: Organic Noise-Eroded Droplet & Mist (Blood, Mud, Stone Debris, Poison)
 float4 EvalErodedDropletPS(VSOutput input)
@@ -107,6 +109,71 @@ float4 EvalSoftWispPS(VSOutput input)
 }
 
 // Style: Expanding Shock Ring / Pulse Halo (Parry Shockwave, Heavy Slam Ring, Portal Ripple)
+void ComputeShapeFrameParams(
+    float normAge,
+    float minPulseR,
+    float maxPulseR,
+    float baseWidth,
+    float minWidth,
+    out float outRadius,
+    out float outWidth)
+{
+    bool lockRadius = (EmitterOrient.z >= 0.5f);
+    if (lockRadius)
+    {
+        outRadius = min(maxPulseR, 0.84f);
+        outWidth  = max(minWidth, baseWidth * 0.55f);
+    }
+    else
+    {
+        outRadius = lerp(minPulseR, maxPulseR, saturate(normAge * 0.85f + 0.15f));
+        outWidth  = max(minWidth, baseWidth * (1.0f - normAge * 0.55f));
+    }
+}
+
+float4 FinalizeGeometricShapePS(
+    VSOutput input,
+    float2 uv,
+    float hollowDist,
+    float solidDist,
+    float ringWidth)
+{
+    float normAge    = saturate(input.Params.x);
+    float randOffset = input.Params.y;
+
+    float hollowMask = smoothstep(ringWidth, 0.0f, hollowDist);
+    float solidMask  = smoothstep(ringWidth, 0.0f, solidDist);
+
+    float fillFactor = saturate(ShaderParams.z);
+    float ringMask   = lerp(hollowMask, solidMask, fillFactor);
+
+    float2 noiseUV = uv * max(ShaderParams.y, 0.2f) + float2(randOffset, normAge * 0.5f);
+    float noiseVal = NoiseTex.Sample(LinearSampler, noiseUV).r;
+
+    bool hasExplicitFade = (EmitterOrient.w > 0.001f && EmitterOrient.w < 0.999f);
+    bool lockRadius      = (EmitterOrient.z >= 0.5f);
+    float ageAlpha       = (1.0f - normAge);
+    if (hasExplicitFade)
+    {
+        // Particle_VS already evaluates ScaleIn -> Plateau -> FadeOut alpha into input.Color.a
+        ageAlpha = 1.0f;
+    }
+    else if (lockRadius)
+    {
+        ageAlpha = smoothstep(0.0f, 0.10f, normAge) * (1.0f - smoothstep(0.75f, 1.0f, normAge));
+    }
+
+    float noiseMod = lockRadius ? (0.78f + 0.22f * noiseVal) : (0.55f + 0.45f * noiseVal);
+    float alpha = ringMask * noiseMod * ageAlpha;
+    if (alpha <= 0.01f)
+    {
+        discard;
+    }
+
+    float3 rgb = input.Color.rgb * max(ShaderParams.x, 0.5f) * (1.0f + ringMask * 0.65f);
+    return float4(rgb, saturate(input.Color.a * alpha));
+}
+
 float4 EvalShockRingPS(VSOutput input)
 {
     float2 uv = input.TexCoord;
@@ -116,79 +183,127 @@ float4 EvalShockRingPS(VSOutput input)
         discard;
     }
 
-    float normAge    = saturate(input.Params.x);
-    float randOffset = input.Params.y;
-
-    float ringRadius = lerp(0.25f, 0.88f, saturate(normAge * 0.85f + 0.15f));
-    float ringWidth  = max(0.06f, 0.22f * (1.0f - normAge * 0.55f));
-
-    // Continuous transition from hollow outer ring to solid filled circle:
-    float hollowDist = abs(r - ringRadius);
-    float hollowMask = smoothstep(ringWidth, 0.0f, hollowDist);
-    float solidDist  = r - ringRadius;
-    float solidMask  = smoothstep(ringWidth, 0.0f, solidDist);
-
-    float fillFactor = saturate(ShaderParams.z);
-    float ringMask   = lerp(hollowMask, solidMask, fillFactor);
-
-    float2 noiseUV = uv * max(ShaderParams.y, 0.2f) + float2(randOffset, normAge * 0.5f);
-    float noiseVal = NoiseTex.Sample(LinearSampler, noiseUV).r;
-
-    float alpha = ringMask * (0.55f + 0.45f * noiseVal) * (1.0f - normAge);
-    if (alpha <= 0.01f)
-    {
-        discard;
-    }
-
-    float3 rgb = input.Color.rgb * max(ShaderParams.x, 0.5f) * (1.0f + ringMask * 0.65f);
-    return float4(rgb, saturate(input.Color.a * alpha));
+    float ringRadius = 0.0f;
+    float ringWidth  = 0.0f;
+    ComputeShapeFrameParams(saturate(input.Params.x), 0.25f, 0.88f, 0.22f, 0.06f, ringRadius, ringWidth);
+    return FinalizeGeometricShapePS(input, uv, abs(r - ringRadius), r - ringRadius, ringWidth);
 }
 
 // Style: Expanding Square (CyberPunk / Tech Pulse)
 float4 EvalHaloSquarePS(VSOutput input)
 {
-    float2 uv = input.TexCoord;
+    float2 uv    = input.TexCoord;
     float2 absUV = abs(uv);
-    if (max(absUV.x, absUV.y) > 1.0f)
+    float  d     = max(absUV.x, absUV.y);
+    if (d > 1.0f)
     {
         discard;
     }
 
-    float normAge    = saturate(input.Params.x);
-    float randOffset = input.Params.y;
-
-    float squareRadius = lerp(0.25f, 0.88f, saturate(normAge * 0.85f + 0.15f));
-    float ringWidth    = max(0.06f, 0.22f * (1.0f - normAge * 0.55f));
-    float d            = max(absUV.x, absUV.y);
-
-    // Continuous transition from hollow outer square to solid filled square:
-    float hollowDist = abs(d - squareRadius);
-    float hollowMask = smoothstep(ringWidth, 0.0f, hollowDist);
-    float solidDist  = d - squareRadius;
-    float solidMask  = smoothstep(ringWidth, 0.0f, solidDist);
-
-    float fillFactor = saturate(ShaderParams.z);
-    float ringMask   = lerp(hollowMask, solidMask, fillFactor);
-
-    float2 noiseUV = uv * max(ShaderParams.y, 0.2f) + float2(randOffset, normAge * 0.5f);
-    float noiseVal = NoiseTex.Sample(LinearSampler, noiseUV).r;
-
-    float alpha = ringMask * (0.55f + 0.45f * noiseVal) * (1.0f - normAge);
-    if (alpha <= 0.01f)
-    {
-        discard;
-    }
-
-    float3 rgb = input.Color.rgb * max(ShaderParams.x, 0.5f) * (1.0f + ringMask * 0.65f);
-    return float4(rgb, saturate(input.Color.a * alpha));
+    float squareRadius = 0.0f;
+    float ringWidth    = 0.0f;
+    ComputeShapeFrameParams(saturate(input.Params.x), 0.25f, 0.88f, 0.22f, 0.06f, squareRadius, ringWidth);
+    return FinalizeGeometricShapePS(input, uv, abs(d - squareRadius), d - squareRadius, ringWidth);
 }
 
-// Style: Full RGBA Textured Sprite (Custom Texture bound to t0)
+float EvalSoftWipeMask(float coord01, float prog, float soft)
+{
+    float threshold = lerp(-soft, 1.0f + soft, prog);
+    float mask      = smoothstep(threshold + soft, threshold - soft, coord01);
+    mask            = (prog <= 0.0001f) ? 0.0f : mask;
+    return (prog >= 0.9999f) ? 1.0f : mask;
+}
+
+// Style: Full RGBA Textured Sprite with Image Reveal & UV FX (Custom Texture bound to t0, Noise to t2)
 float4 EvalTexturedSpritePS(VSOutput input)
 {
-    float2 texUV    = float2(input.TexCoord.x * 0.5f + 0.5f, -input.TexCoord.y * 0.5f + 0.5f);
-    float4 texColor = NoiseTex.Sample(LinearSampler, texUV);
-    float alpha     = saturate(input.Color.a * texColor.a);
+    float  normAge    = saturate(input.Params.x);
+    float  randOffset = input.Params.y;
+    float2 uvQuad     = input.TexCoord;
+    float2 baseUV     = float2(uvQuad.x * 0.5f + 0.5f, -uvQuad.y * 0.5f + 0.5f);
+
+    bool   useTileWrap = (abs(ImageUVParams.x - 1.0f) > 0.01f || abs(ImageUVParams.y - 1.0f) > 0.01f ||
+                          dot(ImageUVParams.zw, ImageUVParams.zw) > 0.0001f);
+    float2 texUV       = baseUV * ImageUVParams.xy + ImageUVParams.zw * normAge;
+
+    int cols = max((int)(ImageFlipParams.x + 0.5f), 1);
+    int rows = max((int)(ImageFlipParams.y + 0.5f), 1);
+    if (cols * rows > 1)
+    {
+        float totalFrames = (float)(cols * rows);
+        float frameIdx    = floor(fmod(normAge * ImageFlipParams.z * totalFrames, totalFrames));
+        float col         = fmod(frameIdx, (float)cols);
+        float row         = floor(frameIdx / (float)cols);
+        texUV = (frac(texUV) + float2(col, row)) / float2((float)cols, (float)rows);
+    }
+
+    float2 noiseUV = baseUV * max(ShaderParams.y, 0.2f) + float2(randOffset * 3.17f, normAge * 0.35f);
+    float2 noiseRG = ProceduralNoiseTex.Sample(LinearSampler, noiseUV).rg;
+    if (ImageFxParams1.z > 0.0001f)
+    {
+        texUV += (noiseRG - 0.5f) * ImageFxParams1.z;
+    }
+
+    float4 texColor = useTileWrap
+        ? NoiseTex.Sample(LinearSampler, texUV)
+        : NoiseTex.Sample(LinearClampSampler, texUV);
+
+    bool  useLuma     = (StyleFlags.y > 0.5f);
+    bool  reverseWipe = (StyleFlags.z > 0.5f);
+    float srcAlpha    = useLuma ? max(texColor.r, max(texColor.g, texColor.b)) : texColor.a;
+
+    int   revealMode = (int)(ImageFxParams0.x + 0.5f);
+    float revealMask = 1.0f;
+    if (revealMode > 0)
+    {
+        float prog    = saturate((normAge - ImageFxParams0.y) / max(ImageFxParams0.z - ImageFxParams0.y, 0.001f));
+        float soft    = max(ImageFxParams0.w, 0.002f);
+        float coord01 = 0.0f;
+
+        if (revealMode == 1 || revealMode == 2)
+        {
+            float signedX = (revealMode == 1) ? uvQuad.x : -uvQuad.x;
+            coord01 = frac(atan2(signedX, uvQuad.y) / 6.2831853f - ImageFxParams1.x + 1.0f);
+        }
+        else if (revealMode == 3)
+        {
+            coord01 = abs(atan2(uvQuad.x, uvQuad.y)) / 3.14159265f;
+        }
+        else if (revealMode == 4)
+        {
+            coord01 = saturate(length(uvQuad));
+        }
+        else if (revealMode == 5)
+        {
+            coord01 = 1.0f - saturate(length(uvQuad));
+        }
+        else if (revealMode == 6)
+        {
+            coord01 = baseUV.x;
+        }
+        else if (revealMode == 7)
+        {
+            coord01 = 1.0f - baseUV.y;
+        }
+        else
+        {
+            coord01 = 1.0f - noiseRG.r;
+        }
+
+        revealMask = EvalSoftWipeMask(coord01, prog, soft);
+        if (reverseWipe)
+        {
+            revealMask = 1.0f - revealMask;
+        }
+    }
+
+    if (ImageFxParams1.y > 0.001f)
+    {
+        float erode = normAge * ImageFxParams1.y;
+        revealMask *= smoothstep(erode, erode + 0.25f, noiseRG.r);
+    }
+
+    float alpha = saturate(input.Color.a * srcAlpha * revealMask);
     if (alpha <= 0.01f)
     {
         discard;
@@ -197,7 +312,6 @@ float4 EvalTexturedSpritePS(VSOutput input)
     float3 rgb = input.Color.rgb * texColor.rgb * max(ShaderParams.x, 0.2f);
     return float4(rgb, alpha);
 }
-
 // Style: Expanding Shockwave Diamond
 float4 EvalDiamondPS(VSOutput input)
 {
@@ -209,32 +323,15 @@ float4 EvalDiamondPS(VSOutput input)
         discard;
     }
 
-    float normAge    = saturate(input.Params.x);
-    float randOffset = input.Params.y;
-
-    float diamondRadius = lerp(0.20f, 0.88f, saturate(normAge * 0.85f + 0.15f));
-    float ringWidth     = max(0.06f, 0.22f * (1.0f - normAge * 0.55f));
-
-    // True perpendicular Euclidean distance to the expanding diamond perimeter:
-    float hollowDist = abs(diamondCoord - diamondRadius) * 0.70710678f;
-    float hollowMask = smoothstep(ringWidth, 0.0f, hollowDist);
-    float solidDist  = (diamondCoord - diamondRadius) * 0.70710678f;
-    float solidMask  = smoothstep(ringWidth, 0.0f, solidDist);
-
-    float fillFactor = saturate(ShaderParams.z);
-    float ringMask   = lerp(hollowMask, solidMask, fillFactor);
-
-    float2 noiseUV = uv * max(ShaderParams.y, 0.2f) + float2(randOffset, normAge * 0.5f);
-    float noiseVal = NoiseTex.Sample(LinearSampler, noiseUV).r;
-
-    float alpha = ringMask * (0.55f + 0.45f * noiseVal) * (1.0f - normAge);
-    if (alpha <= 0.01f)
-    {
-        discard;
-    }
-
-    float3 rgb = input.Color.rgb * max(ShaderParams.x, 0.5f) * (1.0f + ringMask * 0.65f);
-    return float4(rgb, saturate(input.Color.a * alpha));
+    float diamondRadius = 0.0f;
+    float ringWidth     = 0.0f;
+    ComputeShapeFrameParams(saturate(input.Params.x), 0.20f, 0.88f, 0.22f, 0.06f, diamondRadius, ringWidth);
+    return FinalizeGeometricShapePS(
+        input,
+        uv,
+        abs(diamondCoord - diamondRadius) * 0.70710678f,
+        (diamondCoord - diamondRadius) * 0.70710678f,
+        ringWidth);
 }
 
 // Style: Expanding Octagon (8-Sided Shockwave / Seal)
@@ -248,76 +345,33 @@ float4 EvalOctagonPS(VSOutput input)
         discard;
     }
 
-    float normAge    = saturate(input.Params.x);
-    float randOffset = input.Params.y;
-
-    float octagonRadius = lerp(0.22f, 0.88f, saturate(normAge * 0.85f + 0.15f));
-    float ringWidth     = max(0.06f, 0.22f * (1.0f - normAge * 0.55f));
-
-
-    float hollowDist = abs(octagonCoord - octagonRadius);
-    float hollowMask = smoothstep(ringWidth, 0.0f, hollowDist);
-    float solidDist  = octagonCoord - octagonRadius;
-    float solidMask  = smoothstep(ringWidth, 0.0f, solidDist);
-
-    float fillFactor = saturate(ShaderParams.z);
-    float ringMask   = lerp(hollowMask, solidMask, fillFactor);
-
-    float2 noiseUV = uv * max(ShaderParams.y, 0.2f) + float2(randOffset, normAge * 0.5f);
-    float noiseVal = NoiseTex.Sample(LinearSampler, noiseUV).r;
-
-    float alpha = ringMask * (0.55f + 0.45f * noiseVal) * (1.0f - normAge);
-    if (alpha <= 0.01f)
-    {
-        discard;
-    }
-
-    float3 rgb = input.Color.rgb * max(ShaderParams.x, 0.5f) * (1.0f + ringMask * 0.65f);
-    return float4(rgb, saturate(input.Color.a * alpha));
+    float octagonRadius = 0.0f;
+    float ringWidth     = 0.0f;
+    ComputeShapeFrameParams(saturate(input.Params.x), 0.22f, 0.88f, 0.22f, 0.06f, octagonRadius, ringWidth);
+    return FinalizeGeometricShapePS(input, uv, abs(octagonCoord - octagonRadius), octagonCoord - octagonRadius, ringWidth);
 }
 
 // Style: 4-Point Parry Star / Hit Spark
 float4 EvalFourPointStarPS(VSOutput input)
 {
-    float2 uv = input.TexCoord;
-    float2 absUV = abs(uv);
-    float starCoord = sqrt(absUV.x) + sqrt(absUV.y);
+    float2 uv        = input.TexCoord;
+    float2 absUV     = abs(uv);
+    float  starCoord = sqrt(absUV.x) + sqrt(absUV.y);
     if (starCoord > 1.0f)
     {
         discard;
     }
-    
-    float normAge = saturate(input.Params.x);
-    float randOffset = input.Params.y;
-    
-    float starRadius = lerp(0.22f, 0.88f, saturate(normAge * 0.85f + 0.15f));
-    float ringWidth = max(0.06f, 0.22f * (1.0f - normAge * 0.55f));
 
-    float hollowDist = abs(starCoord - starRadius);
-    float hollowMask = smoothstep(ringWidth, 0.0f, hollowDist);
-    float solidDist = starCoord - starRadius;
-    float solidMask = smoothstep(ringWidth, 0.0f, solidDist);
-
-    float fillFactor = saturate(ShaderParams.z);
-    float ringMask = lerp(hollowMask, solidMask, fillFactor);
-
-    float2 noiseUV = uv * max(ShaderParams.y, 0.2f) + float2(randOffset, normAge * 0.5f);
-    float noiseVal = NoiseTex.Sample(LinearSampler, noiseUV).r;
-
-    float alpha = ringMask * (0.55f + 0.45f * noiseVal) * (1.0f - normAge);
-    if (alpha <= 0.01f)
-    {
-        discard;
-    }
-
-    float3 rgb = input.Color.rgb * max(ShaderParams.x, 0.5f) * (1.0f + ringMask * 0.65f);
-    return float4(rgb, saturate(input.Color.a * alpha));
+    float starRadius = 0.0f;
+    float ringWidth  = 0.0f;
+    ComputeShapeFrameParams(saturate(input.Params.x), 0.22f, 0.88f, 0.22f, 0.06f, starRadius, ringWidth);
+    return FinalizeGeometricShapePS(input, uv, abs(starCoord - starRadius), starCoord - starRadius, ringWidth);
 }
 
 // Style: Expanding Cross / Plus Sign
 float4 EvalCrossPS(VSOutput input)
 {
-    float2 uv = input.TexCoord;
+    float2 uv    = input.TexCoord;
     float2 absUV = abs(uv);
 
     // 3.571428f = 1.0f / 0.28f (makes arm thickness 28% of arm length).
@@ -328,32 +382,12 @@ float4 EvalCrossPS(VSOutput input)
         discard;
     }
 
-    float normAge = saturate(input.Params.x);
-    float randOffset = input.Params.y;
+    float crossRadius = 0.0f;
+    float ringWidth   = 0.0f;
+    ComputeShapeFrameParams(saturate(input.Params.x), 0.25f, 0.88f, 0.14f, 0.04f, crossRadius, ringWidth);
 
-    float crossRadius = lerp(0.25f, 0.88f, saturate(normAge * 0.85f + 0.15f));
-    float ringWidth = max(0.04f, 0.14f * (1.0f - normAge * 0.55f));
-
-    // True 1:1 distance so the side walls and end caps have equal outline thickness:
     float signedDist = max(min(absUV.x, absUV.y) - crossRadius * 0.28f, max(absUV.x, absUV.y) - crossRadius);
-    float hollowDist = abs(signedDist);
-    float hollowMask = smoothstep(ringWidth, 0.0f, hollowDist);
-    float solidMask = smoothstep(ringWidth, 0.0f, signedDist);
-
-    float fillFactor = saturate(ShaderParams.z);
-    float ringMask = lerp(hollowMask, solidMask, fillFactor);
-
-    float2 noiseUV = uv * max(ShaderParams.y, 0.2f) + float2(randOffset, normAge * 0.5f);
-    float noiseVal = NoiseTex.Sample(LinearSampler, noiseUV).r;
-
-    float alpha = ringMask * (0.55f + 0.45f * noiseVal) * (1.0f - normAge);
-    if (alpha <= 0.01f)
-    {
-        discard;
-    }
-
-    float3 rgb = input.Color.rgb * max(ShaderParams.x, 0.5f) * (1.0f + ringMask * 0.65f);
-    return float4(rgb, saturate(input.Color.a * alpha));
+    return FinalizeGeometricShapePS(input, uv, abs(signedDist), signedDist, ringWidth);
 }
 
 // Style: Expanding Hexagon (6-Sided Sci-Fi / Magic Barrier Shield)
@@ -367,38 +401,17 @@ float4 EvalHexagonPS(VSOutput input)
         discard;
     }
 
-    float normAge    = saturate(input.Params.x);
-    float randOffset = input.Params.y;
-
-    float hexagonRadius = lerp(0.22f, 0.88f, saturate(normAge * 0.85f + 0.15f));
-    float ringWidth     = max(0.06f, 0.22f * (1.0f - normAge * 0.55f));
-
-    float hollowDist = abs(hexagonCoord - hexagonRadius);
-    float hollowMask = smoothstep(ringWidth, 0.0f, hollowDist);
-    float solidDist  = hexagonCoord - hexagonRadius;
-    float solidMask  = smoothstep(ringWidth, 0.0f, solidDist);
-
-    float fillFactor = saturate(ShaderParams.z);
-    float ringMask   = lerp(hollowMask, solidMask, fillFactor);
-
-    float2 noiseUV = uv * max(ShaderParams.y, 0.2f) + float2(randOffset, normAge * 0.5f);
-    float noiseVal = NoiseTex.Sample(LinearSampler, noiseUV).r;
-
-    float alpha = ringMask * (0.55f + 0.45f * noiseVal) * (1.0f - normAge);
-    if (alpha <= 0.01f)
-    {
-        discard;
-    }
-
-    float3 rgb = input.Color.rgb * max(ShaderParams.x, 0.5f) * (1.0f + ringMask * 0.65f);
-    return float4(rgb, saturate(input.Color.a * alpha));
+    float hexagonRadius = 0.0f;
+    float ringWidth     = 0.0f;
+    ComputeShapeFrameParams(saturate(input.Params.x), 0.22f, 0.88f, 0.22f, 0.06f, hexagonRadius, ringWidth);
+    return FinalizeGeometricShapePS(input, uv, abs(hexagonCoord - hexagonRadius), hexagonCoord - hexagonRadius, ringWidth);
 }
 
 // Style: Expanding Triangle (3-Sided Rune / Sigil / Warning Pulse)
 float4 EvalTrianglePS(VSOutput input)
 {
-    float2 uv = input.TexCoord;
-    float absX = abs(uv.x);
+    float2 uv   = input.TexCoord;
+    float  absX = abs(uv.x);
 
     // 1 flat bottom wall (-uv.y) + 2 angled 60-degree top walls = 3 equal sides!
     float triangleCoord = max(-uv.y, absX * 0.8660254f + uv.y * 0.5f);
@@ -407,32 +420,10 @@ float4 EvalTrianglePS(VSOutput input)
         discard;
     }
 
-    float normAge = saturate(input.Params.x);
-    float randOffset = input.Params.y;
-
-    float triangleRadius = lerp(0.18f, 0.65f, saturate(normAge * 0.85f + 0.15f));
-    float ringWidth = max(0.05f, 0.18f * (1.0f - normAge * 0.55f));
-
-    // Continuous transition from hollow outer triangle to solid filled triangle:
-    float hollowDist = abs(triangleCoord - triangleRadius);
-    float hollowMask = smoothstep(ringWidth, 0.0f, hollowDist);
-    float solidDist = triangleCoord - triangleRadius;
-    float solidMask = smoothstep(ringWidth, 0.0f, solidDist);
-
-    float fillFactor = saturate(ShaderParams.z);
-    float ringMask = lerp(hollowMask, solidMask, fillFactor);
-
-    float2 noiseUV = uv * max(ShaderParams.y, 0.2f) + float2(randOffset, normAge * 0.5f);
-    float noiseVal = NoiseTex.Sample(LinearSampler, noiseUV).r;
-
-    float alpha = ringMask * (0.55f + 0.45f * noiseVal) * (1.0f - normAge);
-    if (alpha <= 0.01f)
-    {
-        discard;
-    }
-
-    float3 rgb = input.Color.rgb * max(ShaderParams.x, 0.5f) * (1.0f + ringMask * 0.65f);
-    return float4(rgb, saturate(input.Color.a * alpha));
+    float triangleRadius = 0.0f;
+    float ringWidth      = 0.0f;
+    ComputeShapeFrameParams(saturate(input.Params.x), 0.18f, 0.65f, 0.18f, 0.05f, triangleRadius, ringWidth);
+    return FinalizeGeometricShapePS(input, uv, abs(triangleCoord - triangleRadius), triangleCoord - triangleRadius, ringWidth);
 }
 
 float4 main(VSOutput input) : SV_Target

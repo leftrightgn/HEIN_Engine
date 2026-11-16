@@ -35,6 +35,7 @@ namespace HEIN
 	static Microsoft::WRL::ComPtr<ID3D11VertexShader>       s_universalParticleVS;
 	static Microsoft::WRL::ComPtr<ID3D11PixelShader>        s_multiStyleParticlePS;
 	static Microsoft::WRL::ComPtr<ID3D11SamplerState>       s_linearWrapSampler;
+	static Microsoft::WRL::ComPtr<ID3D11SamplerState>       s_linearClampSampler;
 	static Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> s_sharedNoiseSRV;
 	static Microsoft::WRL::ComPtr<ID3D11VertexShader>       s_universalTrailVS;
 	static Microsoft::WRL::ComPtr<ID3D11PixelShader>        s_universalTrailPS;
@@ -58,6 +59,7 @@ namespace HEIN
 			s_universalParticleVS.Reset();
 			s_multiStyleParticlePS.Reset();
 			s_linearWrapSampler.Reset();
+			s_linearClampSampler.Reset();
 			s_sharedNoiseSRV.Reset();
 			s_universalTrailVS.Reset();
 			s_universalTrailPS.Reset();
@@ -257,19 +259,22 @@ namespace HEIN
 			}
 		}
 
-		// - Linear Wrap Sampler State
-		if (!s_linearWrapSampler)
+		// - Linear Wrap & Clamp Sampler States
+		auto ensureLinearSampler = [&](D3D11_TEXTURE_ADDRESS_MODE addressMode, Microsoft::WRL::ComPtr<ID3D11SamplerState>& outSampler)
 		{
+			if (outSampler) return;
 			D3D11_SAMPLER_DESC sampDesc = {};
 			sampDesc.Filter         = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
-			sampDesc.AddressU       = D3D11_TEXTURE_ADDRESS_WRAP;
-			sampDesc.AddressV       = D3D11_TEXTURE_ADDRESS_WRAP;
-			sampDesc.AddressW       = D3D11_TEXTURE_ADDRESS_WRAP;
+			sampDesc.AddressU       = addressMode;
+			sampDesc.AddressV       = addressMode;
+			sampDesc.AddressW       = addressMode;
 			sampDesc.ComparisonFunc = D3D11_COMPARISON_NEVER;
 			sampDesc.MinLOD         = 0.0f;
 			sampDesc.MaxLOD         = D3D11_FLOAT32_MAX;
-			device->CreateSamplerState(&sampDesc, s_linearWrapSampler.ReleaseAndGetAddressOf());
-		}
+			device->CreateSamplerState(&sampDesc, outSampler.ReleaseAndGetAddressOf());
+		};
+		ensureLinearSampler(D3D11_TEXTURE_ADDRESS_WRAP, s_linearWrapSampler);
+		ensureLinearSampler(D3D11_TEXTURE_ADDRESS_CLAMP, s_linearClampSampler);
 
 		// - Shared Procedural Noise Texture
 		if (!s_sharedNoiseSRV)
@@ -621,6 +626,7 @@ namespace HEIN
 		m_gameplayPool.highWaterCount = 0;
 		m_gameplayPool.gpuDirty       = true;
 		m_gameplayTrail.Clear();
+		m_pendingGameplayEmissions.clear();
 
 #if HEIN_WITH_EDITOR
 		for (auto& s : m_previewPool.cpuSeeds)
@@ -633,6 +639,7 @@ namespace HEIN
 		m_previewPool.highWaterCount = 0;
 		m_previewPool.gpuDirty       = true;
 		m_previewTrail.Clear();
+		m_pendingPreviewEmissions.clear();
 #endif
 	}
 
@@ -656,9 +663,74 @@ namespace HEIN
 		}
 	}
 
+	void ParticleComponent::ComputeOrthonormalBasis(
+		const DirectX::SimpleMath::Vector3& forwardDir,
+		DirectX::SimpleMath::Vector3& outRight,
+		DirectX::SimpleMath::Vector3& outUp)
+	{
+		DirectX::SimpleMath::Vector3 fwd = forwardDir;
+		if (fwd.LengthSquared() < 0.0001f)
+		{
+			fwd = DirectX::SimpleMath::Vector3::UnitZ;
+		}
+		fwd.Normalize();
+
+		DirectX::SimpleMath::Vector3 upRef = (std::abs(fwd.y) > 0.95f)
+			? DirectX::SimpleMath::Vector3::UnitZ
+			: DirectX::SimpleMath::Vector3::UnitY;
+
+		outRight = upRef.Cross(fwd);
+		if (outRight.LengthSquared() < 0.0001f)
+		{
+			outRight = DirectX::SimpleMath::Vector3::Right;
+		}
+		outRight.Normalize();
+
+		outUp = fwd.Cross(outRight);
+		outUp.Normalize();
+	}
+
+	void ParticleComponent::ProcessPendingEmissions(
+		std::vector<PendingSlotEmission>& queue,
+		GPUParticlePool& pool,
+		float deltaTime)
+	{
+		if (queue.empty()) return;
+
+		for (size_t i = 0; i < queue.size(); )
+		{
+			queue[i].remainingDelay -= deltaTime;
+			if (queue[i].remainingDelay <= 0.0f)
+			{
+				PendingSlotEmission entry = queue[i];
+				queue.erase(queue.begin() + static_cast<ptrdiff_t>(i));
+
+				DirectX::SimpleMath::Vector3 emitPos = entry.worldPos;
+				DirectX::SimpleMath::Vector3 emitDir = entry.dir;
+				if (entry.followOwnerActor && m_owner)
+				{
+					DirectX::SimpleMath::Vector3 resolvedDir = entry.dir;
+					ResolveActorEmitTransform(m_owner, entry.localOffset, entry.followOwnerForward, emitPos, resolvedDir);
+					if (entry.followOwnerForward)
+					{
+						emitDir = resolvedDir;
+					}
+				}
+
+				SpawnSlotIntoPool(pool, entry.slotIndex, emitPos, emitDir, entry.intensityMultiplier, -1, entry.localRotationDeg);
+			}
+			else
+			{
+				++i;
+			}
+		}
+	}
+
 	void ParticleComponent::Update(float deltaTime)
 	{
 		if (!m_owner || !m_owner->IsActive()) return;
+
+		ProcessPendingEmissions(m_pendingGameplayEmissions, m_gameplayPool, deltaTime);
 
 		// - Update Continuous Rate-Over-Time Emitter Slots
 		for (size_t i = 0; i < m_emitters.size(); ++i)
@@ -673,13 +745,24 @@ namespace HEIN
 				slot.emissionAccumulator -= static_cast<float>(toSpawn);
 
 				DirectX::SimpleMath::Vector3 worldPos = DirectX::SimpleMath::Vector3::Zero;
+				DirectX::SimpleMath::Vector3 emitDir = DirectX::SimpleMath::Vector3::UnitY;
 				if (auto* transform = m_owner->GetComponent<TransformComponent>())
 				{
-					worldPos = transform->GetWorldMatrix().Translation();
+					const DirectX::SimpleMath::Matrix worldMat = transform->GetWorldMatrix();
+					worldPos = worldMat.Translation();
+					if (slot.orientationMode == ParticleOrientationMode::EmitterForwardPlane)
+					{
+						emitDir = worldMat.Forward();
+						emitDir.y = 0.0f;
+						if (emitDir.LengthSquared() < 0.0001f) emitDir = DirectX::SimpleMath::Vector3::UnitZ;
+					}
 				}
-				worldPos.y += m_impactHeightOffset;
+				if (slot.orientationMode != ParticleOrientationMode::EmitterForwardPlane)
+				{
+					worldPos.y += m_impactHeightOffset;
+				}
 
-				SpawnSlotIntoPool(m_gameplayPool, i, worldPos, DirectX::SimpleMath::Vector3::UnitY, 1.0f, toSpawn);
+				SpawnSlotIntoPool(m_gameplayPool, i, worldPos, emitDir, 1.0f, toSpawn);
 			}
 		}
 	}
@@ -785,16 +868,61 @@ namespace HEIN
 		}
 	}
 
+	static void ComputeRotatedPlaneBasis(
+		ParticleOrientationMode orientMode,
+		const DirectX::SimpleMath::Vector3& baseDir,
+		const DirectX::SimpleMath::Vector3& anchorRight,
+		const DirectX::SimpleMath::Vector3& anchorUp,
+		const DirectX::SimpleMath::Vector3& anchorFwd,
+		const DirectX::SimpleMath::Vector3& eulerDeg,
+		DirectX::SimpleMath::Vector3& outPlaneRight,
+		DirectX::SimpleMath::Vector3& outPlaneUp,
+		DirectX::SimpleMath::Vector3& outEmitForward)
+	{
+		using namespace DirectX::SimpleMath;
+		const bool isWorldFlat = (orientMode == ParticleOrientationMode::WorldFlatXZ);
+		const bool hasRot      = (eulerDeg.LengthSquared() > 1e-6f);
+
+		const Matrix rotMat = hasRot
+			? Matrix::CreateFromYawPitchRoll(
+				DirectX::XMConvertToRadians(eulerDeg.y),
+				DirectX::XMConvertToRadians(eulerDeg.x),
+				DirectX::XMConvertToRadians(eulerDeg.z))
+			: Matrix::Identity;
+
+		if (isWorldFlat)
+		{
+			outPlaneRight = Vector3::TransformNormal(Vector3::Right, rotMat);
+			outPlaneUp    = Vector3::TransformNormal(Vector3::UnitZ, rotMat);
+			const Vector3 rotatedNormal = Vector3::TransformNormal(Vector3::Up, rotMat);
+			outEmitForward = hasRot ? rotatedNormal : baseDir;
+		}
+		else
+		{
+			const Vector3 lx = Vector3::TransformNormal(Vector3::Right, rotMat);
+			const Vector3 ly = Vector3::TransformNormal(Vector3::Up,    rotMat);
+			const Vector3 lz = Vector3::TransformNormal(Vector3::UnitZ, rotMat);
+			outPlaneRight  = anchorRight * lx.x + anchorUp * lx.y + anchorFwd * lx.z;
+			outPlaneUp     = anchorRight * ly.x + anchorUp * ly.y + anchorFwd * ly.z;
+			outEmitForward = anchorRight * lz.x + anchorUp * lz.y + anchorFwd * lz.z;
+		}
+
+		outPlaneRight.Normalize();
+		outPlaneUp.Normalize();
+		outEmitForward.Normalize();
+	}
+
 	void ParticleComponent::SpawnSlotIntoPool(
 		GPUParticlePool& pool,
 		size_t slotIndex,
 		const DirectX::SimpleMath::Vector3& worldPos,
 		const DirectX::SimpleMath::Vector3& dir,
 		float intensityMultiplier,
-		int overrideCount)
+		int overrideCount,
+		const DirectX::SimpleMath::Vector3& extraRotationDeg)
 	{
 		if (slotIndex >= m_emitters.size()) return;
-		const auto& slot = m_emitters[slotIndex];
+		auto& slot = m_emitters[slotIndex];
 		if (!slot.enabled) return;
 
 		float clampedIntensity = std::clamp(intensityMultiplier, 0.35f, 3.0f);
@@ -804,6 +932,38 @@ namespace HEIN
 			baseDir = DirectX::SimpleMath::Vector3::UnitY;
 		}
 		baseDir.Normalize();
+
+		DirectX::SimpleMath::Vector3 anchorRight, anchorUp;
+		ComputeOrthonormalBasis(baseDir, anchorRight, anchorUp);
+
+		const bool isForwardPlane = (slot.orientationMode == ParticleOrientationMode::EmitterForwardPlane);
+		const DirectX::SimpleMath::Vector3 originWorld = isForwardPlane
+			? (worldPos + anchorRight * slot.localOffset.x + anchorUp * slot.localOffset.y + baseDir * slot.localOffset.z)
+			: (worldPos + slot.localOffset);
+
+		const DirectX::SimpleMath::Vector3 totalRotDeg = slot.localRotationDeg + extraRotationDeg;
+		DirectX::SimpleMath::Vector3 emitFwd = baseDir;
+		ComputeRotatedPlaneBasis(
+			slot.orientationMode,
+			baseDir,
+			anchorRight,
+			anchorUp,
+			baseDir,
+			totalRotDeg,
+			slot.runtimeRight,
+			slot.runtimeUp,
+			emitFwd
+		);
+
+		const DirectX::SimpleMath::Vector3& planeU = slot.runtimeRight;
+		const DirectX::SimpleMath::Vector3& planeV = slot.runtimeUp;
+
+		static constexpr int kHexAxialCoords[19][2] = {
+			{  0,  0 },
+			{  1,  0 }, {  0,  1 }, { -1,  1 }, { -1,  0 }, {  0, -1 }, {  1, -1 },
+			{  2,  0 }, {  1,  1 }, {  0,  2 }, { -1,  2 }, { -2,  2 }, { -2,  1 },
+			{ -2,  0 }, { -1, -1 }, {  0, -2 }, {  1, -2 }, {  2, -2 }, {  2, -1 }
+		};
 
 		int spawnCount = (overrideCount > 0) ? overrideCount : static_cast<int>(std::round(slot.burstCount * clampedIntensity));
 		spawnCount = std::clamp(spawnCount, 1, static_cast<int>(kMaxParticles / 4));
@@ -818,12 +978,58 @@ namespace HEIN
 				RandomRange(-slot.spawnRadius, slot.spawnRadius),
 				RandomRange(-slot.spawnRadius, slot.spawnRadius)
 			);
+			bool hasInitialVelOverride = false;
+			DirectX::SimpleMath::Vector3 initialVelOverride = DirectX::SimpleMath::Vector3::Zero;
+
 			if (slot.shape == ParticleSpawnShape::Point)
 			{
 				offset = DirectX::SimpleMath::Vector3::Zero;
 			}
+			else if (slot.shape == ParticleSpawnShape::CircleRing)
+			{
+				float angle = (spawnCount > 1)
+					? (6.2831853f * static_cast<float>(i) / static_cast<float>(spawnCount))
+					: 0.0f;
+				if (slot.spreadCone > 0.001f)
+				{
+					angle += RandomRange(-slot.spreadCone * 0.1f, slot.spreadCone * 0.1f);
+				}
+				offset = (planeU * std::cos(angle) + planeV * std::sin(angle)) * slot.spawnRadius;
+			}
+			else if (slot.shape == ParticleSpawnShape::HexLattice)
+			{
+				const int idx = i % 19;
+				const int q = kHexAxialCoords[idx][0];
+				const int r = kHexAxialCoords[idx][1];
+				const float tilePitch = slot.sizeStart * 1.68f * sizeScale;
+				const float lx = tilePitch * (static_cast<float>(q) + static_cast<float>(r) * 0.5f);
+				const float ly = tilePitch * (static_cast<float>(r) * 0.8660254f);
+				const DirectX::SimpleMath::Vector3 targetOffset = planeU * lx + planeV * ly;
 
-			DirectX::SimpleMath::Vector3 launchDir = baseDir;
+				if (slot.spawnRadius > 0.01f && slot.drag > 0.5f)
+				{
+					DirectX::SimpleMath::Vector3 scatterDir = targetOffset;
+					if (scatterDir.LengthSquared() < 0.0001f)
+					{
+						scatterDir = emitFwd;
+					}
+					else
+					{
+						scatterDir.Normalize();
+					}
+					const float scatterDist = slot.spawnRadius * RandomRange(0.75f, 1.25f);
+					const DirectX::SimpleMath::Vector3 scatterVec = scatterDir * scatterDist;
+					offset = targetOffset + scatterVec;
+					initialVelOverride = -scatterVec * slot.drag;
+					hasInitialVelOverride = true;
+				}
+				else
+				{
+					offset = targetOffset;
+				}
+			}
+
+			DirectX::SimpleMath::Vector3 launchDir = emitFwd;
 			if (slot.shape == ParticleSpawnShape::Sphere)
 			{
 				launchDir = DirectX::SimpleMath::Vector3(
@@ -847,7 +1053,7 @@ namespace HEIN
 					RandomRange(-slot.spreadCone * 0.35f, slot.spreadCone),
 					RandomRange(-slot.spreadCone, slot.spreadCone)
 				);
-				launchDir = baseDir + jitter;
+				launchDir = emitFwd + jitter;
 			}
 
 			if (launchDir.LengthSquared() > 0.0001f)
@@ -857,14 +1063,33 @@ namespace HEIN
 
 			float speed    = RandomRange(slot.speedMin, slot.speedMax) * speedScale;
 			float lifetime = (std::max)(0.04f, RandomRange(slot.lifetimeMin, slot.lifetimeMax));
-			float sFactor  = RandomRange(0.75f, 1.25f) * sizeScale;
+			float sFactor  = (slot.shape == ParticleSpawnShape::HexLattice || slot.lockShapeRadius)
+				? sizeScale
+				: (RandomRange(0.75f, 1.25f) * sizeScale);
+
+			DirectX::SimpleMath::Vector3 finalVel = DirectX::SimpleMath::Vector3::Zero;
+			if (hasInitialVelOverride)
+			{
+				finalVel = initialVelOverride;
+			}
+			else
+			{
+				finalVel = (slot.shape == ParticleSpawnShape::Point && slot.speedMax <= 0.25f)
+					? DirectX::SimpleMath::Vector3::Zero
+					: (launchDir * speed);
+
+				if (std::abs(slot.radialVelocity) > 0.001f && offset.LengthSquared() > 0.0001f)
+				{
+					DirectX::SimpleMath::Vector3 radialDir = offset;
+					radialDir.Normalize();
+					finalVel += radialDir * (slot.radialVelocity * speedScale);
+				}
+			}
 
 			GPUParticleSeed seed;
-			seed.spawnPos      = worldPos + slot.localOffset + offset;
+			seed.spawnPos      = originWorld + offset;
 			seed.spawnTime     = pool.simTime;
-			seed.initialVel    = (slot.shape == ParticleSpawnShape::Point && slot.speedMax <= 0.25f)
-				? DirectX::SimpleMath::Vector3::Zero
-				: (launchDir * speed);
+			seed.initialVel    = finalVel;
 			seed.lifetime      = lifetime;
 			seed.startColor    = slot.startColor;
 			seed.endColor      = slot.endColor;
@@ -875,7 +1100,7 @@ namespace HEIN
 			seed.stretchFactor = slot.stretchFactor;
 			seed.randomSeed    = RandomRange(0.0f, 1.0f);
 			seed.slotIndex     = static_cast<uint32_t>(slotIndex);
-			seed.seedPadding   = 0.0f;
+			seed.spinSpeed     = DirectX::XMConvertToRadians(slot.rotationSpeedDeg);
 
 			pool.cpuSeeds[pool.nextCursor] = seed;
 			pool.highWaterCount = (std::min)(kMaxParticles, (std::max)(pool.highWaterCount, pool.nextCursor + 1));
@@ -885,32 +1110,118 @@ namespace HEIN
 		pool.gpuDirty = true;
 	}
 
-	void ParticleComponent::EmitCue(
+	void ParticleComponent::ResolveActorEmitTransform(
+		Actor* owner,
+		const DirectX::SimpleMath::Vector3& localOffset,
+		bool useActorForward,
+		DirectX::SimpleMath::Vector3& outWorldPos,
+		DirectX::SimpleMath::Vector3& outEmitDir)
+	{
+		DirectX::SimpleMath::Vector3 actorPos   = DirectX::SimpleMath::Vector3::Zero;
+		DirectX::SimpleMath::Vector3 actorFwd   = DirectX::SimpleMath::Vector3::UnitZ;
+		DirectX::SimpleMath::Vector3 actorRight = DirectX::SimpleMath::Vector3::Right;
+
+		if (owner)
+		{
+			if (auto* transform = owner->GetComponent<TransformComponent>())
+			{
+				const DirectX::SimpleMath::Matrix worldMat = transform->GetWorldMatrix();
+				actorPos = worldMat.Translation();
+				actorFwd = worldMat.Forward();
+				actorFwd.y = 0.0f;
+				if (actorFwd.LengthSquared() > 0.0001f) actorFwd.Normalize();
+				else actorFwd = DirectX::SimpleMath::Vector3::UnitZ;
+
+				actorRight = DirectX::SimpleMath::Vector3::UnitY.Cross(actorFwd);
+				if (actorRight.LengthSquared() > 0.0001f) actorRight.Normalize();
+				else actorRight = DirectX::SimpleMath::Vector3::Right;
+			}
+		}
+
+		outWorldPos = actorPos
+			+ actorRight * localOffset.x
+			+ DirectX::SimpleMath::Vector3(0.0f, localOffset.y, 0.0f)
+			+ actorFwd * localOffset.z;
+		outEmitDir = useActorForward ? actorFwd : DirectX::SimpleMath::Vector3::UnitY;
+	}
+
+	void ParticleComponent::DispatchCueEmission(
 		const std::string& cueName,
-		const DirectX::SimpleMath::Vector3& worldPos,
-		const DirectX::SimpleMath::Vector3& impactDir,
-		float intensityMultiplier)
+		const PendingSlotEmission& basePending)
 	{
 		if (cueName.empty()) return;
 
 		for (size_t i = 0; i < m_emitters.size(); ++i)
 		{
-			if (m_emitters[i].enabled && m_emitters[i].triggerCue == cueName)
+			if (!m_emitters[i].enabled || m_emitters[i].triggerCue != cueName) continue;
+
+			if (m_emitters[i].startDelay <= 0.001f)
 			{
-				SpawnSlotIntoPool(m_gameplayPool, i, worldPos, impactDir, intensityMultiplier);
+				SpawnSlotIntoPool(
+					m_gameplayPool,
+					i,
+					basePending.worldPos,
+					basePending.dir,
+					basePending.intensityMultiplier,
+					-1,
+					basePending.localRotationDeg
+				);
+			}
+			else
+			{
+				PendingSlotEmission pending = basePending;
+				pending.slotIndex      = i;
+				pending.remainingDelay = m_emitters[i].startDelay;
+				m_pendingGameplayEmissions.push_back(pending);
 			}
 		}
+	}
+
+	void ParticleComponent::EmitCue(
+		const std::string& cueName,
+		const DirectX::SimpleMath::Vector3& worldPos,
+		const DirectX::SimpleMath::Vector3& impactDir,
+		float intensityMultiplier,
+		const DirectX::SimpleMath::Vector3& localRotationDeg)
+	{
+		PendingSlotEmission base;
+		base.worldPos            = worldPos;
+		base.dir                 = impactDir;
+		base.localRotationDeg    = localRotationDeg;
+		base.followOwnerActor    = false;
+		base.intensityMultiplier = intensityMultiplier;
+		DispatchCueEmission(cueName, base);
+	}
+
+	void ParticleComponent::EmitCueFollowingActor(
+		const std::string& cueName,
+		const DirectX::SimpleMath::Vector3& localOffset,
+		bool useActorForward,
+		float intensityMultiplier,
+		const DirectX::SimpleMath::Vector3& localRotationDeg)
+	{
+		if (cueName.empty()) return;
+
+		PendingSlotEmission base;
+		ResolveActorEmitTransform(m_owner, localOffset, useActorForward, base.worldPos, base.dir);
+		base.localOffset         = localOffset;
+		base.localRotationDeg    = localRotationDeg;
+		base.followOwnerActor    = true;
+		base.followOwnerForward  = useActorForward;
+		base.intensityMultiplier = intensityMultiplier;
+		DispatchCueEmission(cueName, base);
 	}
 
 	void ParticleComponent::EmitSlot(
 		size_t slotIndex,
 		const DirectX::SimpleMath::Vector3& worldPos,
 		const DirectX::SimpleMath::Vector3& impactDir,
-		float intensityMultiplier)
+		float intensityMultiplier,
+		const DirectX::SimpleMath::Vector3& localRotationDeg)
 	{
 		if (slotIndex < m_emitters.size())
 		{
-			SpawnSlotIntoPool(m_gameplayPool, slotIndex, worldPos, impactDir, intensityMultiplier);
+			SpawnSlotIntoPool(m_gameplayPool, slotIndex, worldPos, impactDir, intensityMultiplier, -1, localRotationDeg);
 		}
 	}
 
@@ -973,11 +1284,15 @@ namespace HEIN
 		context->VSSetShaderResources(1, 1, vsSRVs);
 
 		context->PSSetConstantBuffers(0, 1, m_cbParticleFrame.GetAddressOf());
-		ID3D11SamplerState* samplers[] = { s_linearWrapSampler.Get() };
-		context->PSSetSamplers(0, 1, samplers);
+		ID3D11SamplerState* samplers[] = { s_linearWrapSampler.Get(), s_linearClampSampler.Get() };
+		context->PSSetSamplers(0, 2, samplers);
+		ID3D11ShaderResourceView* proceduralNoiseSRV = s_sharedNoiseSRV.Get();
+		context->PSSetShaderResources(2, 1, &proceduralNoiseSRV);
 
 		context->RSSetState(states.CullNone());
 		context->OMSetDepthStencilState(states.DepthRead(), 0);
+
+		static_assert(sizeof(CB_ParticleFrame) % 16 == 0, "CB_ParticleFrame must remain 16-byte aligned.");
 
 		for (size_t slotIdx = 0; slotIdx < m_emitters.size(); ++slotIdx)
 		{
@@ -1008,6 +1323,8 @@ namespace HEIN
 			D3D11_MAPPED_SUBRESOURCE mappedCB = {};
 			if (SUCCEEDED(context->Map(m_cbParticleFrame.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mappedCB)))
 			{
+				const float revStart = std::clamp(slot.imageRevealStart, 0.0f, 0.99f);
+				const float revEnd   = (std::max)(revStart + 0.001f, std::clamp(slot.imageRevealEnd, 0.01f, 1.0f));
 				auto* cb = static_cast<CB_ParticleFrame*>(mappedCB.pData);
 				cb->ViewProj        = DirectX::XMMatrixTranspose(viewProj);
 				cb->CameraRight     = camRight;
@@ -1022,6 +1339,47 @@ namespace HEIN
 					slot.shaderParams.z,
 					static_cast<float>(slot.proceduralStyle)
 				);
+				cb->EmitterOrient = DirectX::SimpleMath::Vector4(
+					static_cast<float>(slot.orientationMode),
+					std::clamp(slot.scaleInPortion, 0.0f, 0.95f),
+					slot.lockShapeRadius ? 1.0f : 0.0f,
+					std::clamp(slot.fadeOutStart, 0.0f, 0.99f)
+				);
+				cb->PlaneRight     = slot.runtimeRight;
+				cb->VortexStrength = slot.vortexOrbitSpeed;
+				cb->PlaneUp        = slot.runtimeUp;
+				cb->UseMidColor    = slot.useMidColor ? 1.0f : 0.0f;
+				cb->MidColor       = slot.midColor;
+				cb->StyleFlags     = DirectX::SimpleMath::Vector4(
+					slot.randomInitialRotation ? 1.0f : 0.0f,
+					static_cast<float>(slot.imageAlphaMode),
+					slot.imageReverseWipe ? 1.0f : 0.0f,
+					0.0f
+				);
+				cb->ImageFxParams0 = DirectX::SimpleMath::Vector4(
+					static_cast<float>(slot.imageRevealMode),
+					revStart,
+					revEnd,
+					(std::max)(slot.imageRevealSoftness, 0.002f)
+				);
+				cb->ImageFxParams1 = DirectX::SimpleMath::Vector4(
+					slot.imageRevealAngleDeg / 360.0f,
+					(std::max)(slot.imageDissolveStrength, 0.0f),
+					(std::max)(slot.imageUVDistort, 0.0f),
+					0.0f
+				);
+				cb->ImageUVParams = DirectX::SimpleMath::Vector4(
+					slot.imageUVScale.x,
+					slot.imageUVScale.y,
+					slot.imageUVScroll.x,
+					slot.imageUVScroll.y
+				);
+				cb->ImageFlipParams = DirectX::SimpleMath::Vector4(
+					static_cast<float>((std::max)(1, slot.imageFlipbookCols)),
+					static_cast<float>((std::max)(1, slot.imageFlipbookRows)),
+					slot.imageFlipbookCycles,
+					0.0f
+				);
 				context->Unmap(m_cbParticleFrame.Get(), 0);
 			}
 			if (pool.highWaterCount > 0)
@@ -1033,6 +1391,7 @@ namespace HEIN
 		ID3D11ShaderResourceView* nullSRV = nullptr;
 		context->VSSetShaderResources(1, 1, &nullSRV);
 		context->PSSetShaderResources(0, 1, &nullSRV);
+		context->PSSetShaderResources(2, 1, &nullSRV);
 	}
 
 	void ParticleComponent::DrawTrailBuffer(
@@ -1290,6 +1649,260 @@ void ParticleComponent::ApplyDefaultCombatPreset()
 		LoadAsset("Resources/Data/VFX/BloodflameSlashTrail.json");
 	}
 
+	void ParticleComponent::ApplyStagedMagicCirclePreset()
+	{
+		m_assetPath.clear();
+		m_emitters.clear();
+		m_impactHeightOffset = 0.1f;
+
+		ParticleEmitterSlot outerRing;
+		outerRing.slotName        = "MagicCircle_OuterRing";
+		outerRing.triggerCue      = "CastSigil";
+		outerRing.proceduralStyle = ParticleProceduralStyle::ShockRing;
+		outerRing.blendMode       = ParticleBlendMode::Additive;
+		outerRing.shape           = ParticleSpawnShape::Point;
+		outerRing.orientationMode = ParticleOrientationMode::WorldFlatXZ;
+		outerRing.startDelay      = 0.0f;
+		outerRing.lockShapeRadius = true;
+		outerRing.scaleInPortion  = 0.14f;
+		outerRing.fadeOutStart    = 0.72f;
+		outerRing.rotationSpeedDeg = 32.0f;
+		outerRing.burstCount      = 1;
+		outerRing.localOffset     = DirectX::SimpleMath::Vector3(0.0f, 0.12f, 0.0f);
+		outerRing.speedMin        = 0.0f;
+		outerRing.speedMax        = 0.0f;
+		outerRing.lifetimeMin     = 1.50f;
+		outerRing.lifetimeMax     = 1.50f;
+		outerRing.gravity         = 0.0f;
+		outerRing.sizeStart       = 3.1f;
+		outerRing.sizeEnd         = 3.1f;
+		outerRing.startColor      = DirectX::SimpleMath::Vector4(0.18f, 0.72f, 1.0f, 0.95f);
+		outerRing.useMidColor     = true;
+		outerRing.midColor        = DirectX::SimpleMath::Vector4(0.55f, 0.95f, 1.0f, 0.95f);
+		outerRing.endColor        = DirectX::SimpleMath::Vector4(0.10f, 0.45f, 1.0f, 0.0f);
+		outerRing.shaderParams    = DirectX::SimpleMath::Vector4(2.4f, 2.5f, 0.08f, 3.0f);
+		m_emitters.push_back(outerRing);
+
+		ParticleEmitterSlot innerHex = outerRing;
+		innerHex.slotName         = "MagicCircle_InnerHex";
+		innerHex.proceduralStyle  = ParticleProceduralStyle::Hexagon;
+		innerHex.startDelay       = 0.14f;
+		innerHex.rotationSpeedDeg = -48.0f;
+		innerHex.localOffset      = DirectX::SimpleMath::Vector3(0.0f, 0.14f, 0.0f);
+		innerHex.lifetimeMin      = 1.36f;
+		innerHex.lifetimeMax      = 1.36f;
+		innerHex.sizeStart        = 2.35f;
+		innerHex.sizeEnd          = 2.35f;
+		innerHex.shaderParams     = DirectX::SimpleMath::Vector4(2.2f, 2.2f, 0.05f, 10.0f);
+		m_emitters.push_back(innerHex);
+
+		ParticleEmitterSlot triSigil = outerRing;
+		triSigil.slotName         = "MagicCircle_TriangleSigil";
+		triSigil.proceduralStyle  = ParticleProceduralStyle::Triangle;
+		triSigil.startDelay       = 0.28f;
+		triSigil.rotationSpeedDeg = 72.0f;
+		triSigil.localOffset      = DirectX::SimpleMath::Vector3(0.0f, 0.16f, 0.0f);
+		triSigil.lifetimeMin      = 1.22f;
+		triSigil.lifetimeMax      = 1.22f;
+		triSigil.sizeStart        = 1.75f;
+		triSigil.sizeEnd          = 1.75f;
+		triSigil.shaderParams     = DirectX::SimpleMath::Vector4(2.6f, 2.0f, 0.04f, 11.0f);
+		m_emitters.push_back(triSigil);
+
+		ParticleEmitterSlot coreStar = outerRing;
+		coreStar.slotName         = "MagicCircle_CoreStar";
+		coreStar.proceduralStyle  = ParticleProceduralStyle::FourPointStar;
+		coreStar.startDelay       = 0.42f;
+		coreStar.rotationSpeedDeg = -110.0f;
+		coreStar.localOffset      = DirectX::SimpleMath::Vector3(0.0f, 0.18f, 0.0f);
+		coreStar.lifetimeMin      = 1.08f;
+		coreStar.lifetimeMax      = 1.08f;
+		coreStar.sizeStart        = 0.95f;
+		coreStar.sizeEnd          = 1.15f;
+		coreStar.shaderParams     = DirectX::SimpleMath::Vector4(3.2f, 1.8f, 0.25f, 8.0f);
+		m_emitters.push_back(coreStar);
+
+		ParticleEmitterSlot risingEmbers;
+		risingEmbers.slotName         = "MagicCircle_RisingWisps";
+		risingEmbers.triggerCue       = "CastSigil";
+		risingEmbers.proceduralStyle  = ParticleProceduralStyle::SoftWisp;
+		risingEmbers.blendMode        = ParticleBlendMode::Additive;
+		risingEmbers.shape            = ParticleSpawnShape::CircleRing;
+		risingEmbers.orientationMode  = ParticleOrientationMode::BillboardCamera;
+		risingEmbers.startDelay       = 0.18f;
+		risingEmbers.burstCount       = 24;
+		risingEmbers.spawnRadius      = 2.35f;
+		risingEmbers.spreadCone       = 0.6f;
+		risingEmbers.speedMin         = 1.8f;
+		risingEmbers.speedMax         = 4.2f;
+		risingEmbers.lifetimeMin      = 0.70f;
+		risingEmbers.lifetimeMax      = 1.15f;
+		risingEmbers.drag             = 1.2f;
+		risingEmbers.gravity          = -1.5f;
+		risingEmbers.vortexOrbitSpeed = 2.0f;
+		risingEmbers.sizeStart        = 0.22f;
+		risingEmbers.sizeEnd          = 0.04f;
+		risingEmbers.startColor       = DirectX::SimpleMath::Vector4(0.45f, 0.90f, 1.0f, 0.9f);
+		risingEmbers.endColor         = DirectX::SimpleMath::Vector4(0.15f, 0.40f, 1.0f, 0.0f);
+		risingEmbers.shaderParams     = DirectX::SimpleMath::Vector4(2.8f, 2.0f, 0.6f, 2.0f);
+		m_emitters.push_back(risingEmbers);
+	}
+
+	void ParticleComponent::ApplyHexShieldPreset()
+	{
+		m_assetPath.clear();
+		m_emitters.clear();
+
+		ParticleEmitterSlot hexGrid;
+		hexGrid.slotName        = "HexShield_LatticeCombine";
+		hexGrid.triggerCue      = "OnBlock";
+		hexGrid.proceduralStyle = ParticleProceduralStyle::Hexagon;
+		hexGrid.blendMode       = ParticleBlendMode::Additive;
+		hexGrid.shape           = ParticleSpawnShape::HexLattice;
+		hexGrid.orientationMode = ParticleOrientationMode::EmitterForwardPlane;
+		hexGrid.startDelay      = 0.0f;
+		hexGrid.lockShapeRadius = true;
+		hexGrid.scaleInPortion  = 0.14f;
+		hexGrid.fadeOutStart    = 0.68f;
+		hexGrid.burstCount      = 19;
+		hexGrid.spawnRadius     = 1.35f;
+		hexGrid.localOffset     = DirectX::SimpleMath::Vector3(0.0f, 1.45f, 1.40f);
+		hexGrid.drag            = 10.5f;
+		hexGrid.gravity         = 0.0f;
+		hexGrid.lifetimeMin     = 0.85f;
+		hexGrid.lifetimeMax     = 0.85f;
+		hexGrid.sizeStart       = 0.42f;
+		hexGrid.sizeEnd         = 0.42f;
+		hexGrid.startColor      = DirectX::SimpleMath::Vector4(0.25f, 0.85f, 1.0f, 0.90f);
+		hexGrid.useMidColor     = true;
+		hexGrid.midColor        = DirectX::SimpleMath::Vector4(0.65f, 0.98f, 1.0f, 0.85f);
+		hexGrid.endColor        = DirectX::SimpleMath::Vector4(0.10f, 0.45f, 1.0f, 0.0f);
+		hexGrid.shaderParams    = DirectX::SimpleMath::Vector4(2.6f, 2.4f, 0.32f, 10.0f);
+		m_emitters.push_back(hexGrid);
+
+		ParticleEmitterSlot rimRing;
+		rimRing.slotName         = "HexShield_RimHalo";
+		rimRing.triggerCue       = "OnBlock";
+		rimRing.proceduralStyle  = ParticleProceduralStyle::ShockRing;
+		rimRing.blendMode        = ParticleBlendMode::Additive;
+		rimRing.shape            = ParticleSpawnShape::Point;
+		rimRing.orientationMode  = ParticleOrientationMode::EmitterForwardPlane;
+		rimRing.startDelay       = 0.14f;
+		rimRing.lockShapeRadius  = true;
+		rimRing.scaleInPortion   = 0.12f;
+		rimRing.fadeOutStart     = 0.70f;
+		rimRing.rotationSpeedDeg = 40.0f;
+		rimRing.burstCount       = 1;
+		rimRing.localOffset      = DirectX::SimpleMath::Vector3(0.0f, 1.45f, 1.42f);
+		rimRing.speedMin         = 0.0f;
+		rimRing.speedMax         = 0.0f;
+		rimRing.gravity          = 0.0f;
+		rimRing.lifetimeMin      = 0.72f;
+		rimRing.lifetimeMax      = 0.72f;
+		rimRing.sizeStart        = 1.80f;
+		rimRing.sizeEnd          = 1.92f;
+		rimRing.startColor       = DirectX::SimpleMath::Vector4(0.45f, 0.95f, 1.0f, 0.95f);
+		rimRing.endColor         = DirectX::SimpleMath::Vector4(0.15f, 0.55f, 1.0f, 0.0f);
+		rimRing.shaderParams     = DirectX::SimpleMath::Vector4(2.8f, 2.0f, 0.06f, 3.0f);
+		m_emitters.push_back(rimRing);
+	}
+
+	void ParticleComponent::ApplyMeteorVFXPreset()
+	{
+		m_assetPath.clear();
+		m_emitters.clear();
+
+		ParticleEmitterSlot flameTrail;
+		flameTrail.slotName              = "Meteor_FlameTrail";
+		flameTrail.triggerCue            = "MeteorTrail";
+		flameTrail.proceduralStyle       = ParticleProceduralStyle::SoftWisp;
+		flameTrail.blendMode             = ParticleBlendMode::Additive;
+		flameTrail.shape                 = ParticleSpawnShape::Sphere;
+		flameTrail.orientationMode       = ParticleOrientationMode::VelocityStretched;
+		flameTrail.randomInitialRotation = true;
+		flameTrail.burstCount            = 5;
+		flameTrail.spawnRadius           = 0.55f;
+		flameTrail.speedMin              = 2.0f;
+		flameTrail.speedMax              = 6.5f;
+		flameTrail.lifetimeMin           = 0.25f;
+		flameTrail.lifetimeMax           = 0.45f;
+		flameTrail.drag                  = 2.0f;
+		flameTrail.gravity               = -3.5f;
+		flameTrail.stretchFactor         = 0.04f;
+		flameTrail.sizeStart             = 0.95f;
+		flameTrail.sizeEnd               = 0.20f;
+		flameTrail.startColor            = DirectX::SimpleMath::Vector4(1.0f, 0.85f, 0.25f, 0.95f);
+		flameTrail.useMidColor           = true;
+		flameTrail.midColor              = DirectX::SimpleMath::Vector4(1.0f, 0.35f, 0.06f, 0.75f);
+		flameTrail.endColor              = DirectX::SimpleMath::Vector4(0.30f, 0.05f, 0.02f, 0.0f);
+		flameTrail.shaderParams          = DirectX::SimpleMath::Vector4(3.0f, 2.2f, 0.65f, 2.0f);
+		m_emitters.push_back(flameTrail);
+
+		ParticleEmitterSlot smokeTrail = flameTrail;
+		smokeTrail.slotName        = "Meteor_DarkSmoke";
+		smokeTrail.proceduralStyle = ParticleProceduralStyle::ErodedDroplet;
+		smokeTrail.blendMode       = ParticleBlendMode::AlphaBlend;
+		smokeTrail.orientationMode = ParticleOrientationMode::BillboardCamera;
+		smokeTrail.burstCount      = 3;
+		smokeTrail.spawnRadius     = 0.65f;
+		smokeTrail.speedMin        = 1.0f;
+		smokeTrail.speedMax        = 3.5f;
+		smokeTrail.lifetimeMin     = 0.45f;
+		smokeTrail.lifetimeMax     = 0.80f;
+		smokeTrail.sizeStart       = 0.85f;
+		smokeTrail.sizeEnd         = 1.45f;
+		smokeTrail.useMidColor     = false;
+		smokeTrail.startColor      = DirectX::SimpleMath::Vector4(0.18f, 0.14f, 0.14f, 0.70f);
+		smokeTrail.endColor        = DirectX::SimpleMath::Vector4(0.08f, 0.08f, 0.09f, 0.0f);
+		smokeTrail.shaderParams    = DirectX::SimpleMath::Vector4(0.9f, 2.0f, 0.75f, 0.0f);
+		m_emitters.push_back(smokeTrail);
+
+		ParticleEmitterSlot shockwave;
+		shockwave.slotName        = "Meteor_ImpactRing";
+		shockwave.triggerCue      = "MeteorImpact";
+		shockwave.proceduralStyle = ParticleProceduralStyle::ShockRing;
+		shockwave.blendMode       = ParticleBlendMode::Additive;
+		shockwave.shape           = ParticleSpawnShape::Point;
+		shockwave.orientationMode = ParticleOrientationMode::WorldFlatXZ;
+		shockwave.burstCount      = 1;
+		shockwave.localOffset     = DirectX::SimpleMath::Vector3(0.0f, 0.25f, 0.0f);
+		shockwave.speedMin        = 0.0f;
+		shockwave.speedMax        = 0.0f;
+		shockwave.gravity         = 0.0f;
+		shockwave.lifetimeMin     = 0.55f;
+		shockwave.lifetimeMax     = 0.55f;
+		shockwave.sizeStart       = 1.5f;
+		shockwave.sizeEnd         = 7.5f;
+		shockwave.startColor      = DirectX::SimpleMath::Vector4(1.0f, 0.60f, 0.15f, 1.0f);
+		shockwave.endColor        = DirectX::SimpleMath::Vector4(0.8f, 0.15f, 0.04f, 0.0f);
+		shockwave.shaderParams    = DirectX::SimpleMath::Vector4(3.2f, 2.4f, 0.15f, 3.0f);
+		m_emitters.push_back(shockwave);
+
+		ParticleEmitterSlot blastDebris;
+		blastDebris.slotName              = "Meteor_ImpactDebris";
+		blastDebris.triggerCue            = "MeteorImpact";
+		blastDebris.proceduralStyle       = ParticleProceduralStyle::StreakSpark;
+		blastDebris.blendMode             = ParticleBlendMode::Additive;
+		blastDebris.shape                 = ParticleSpawnShape::Hemisphere;
+		blastDebris.orientationMode       = ParticleOrientationMode::VelocityStretched;
+		blastDebris.randomInitialRotation = false;
+		blastDebris.burstCount            = 36;
+		blastDebris.spawnRadius           = 0.8f;
+		blastDebris.speedMin              = 10.0f;
+		blastDebris.speedMax              = 28.0f;
+		blastDebris.lifetimeMin           = 0.35f;
+		blastDebris.lifetimeMax           = 0.75f;
+		blastDebris.drag                  = 2.6f;
+		blastDebris.gravity               = 28.0f;
+		blastDebris.stretchFactor         = 0.06f;
+		blastDebris.sizeStart             = 0.55f;
+		blastDebris.sizeEnd               = 0.12f;
+		blastDebris.startColor            = DirectX::SimpleMath::Vector4(1.0f, 0.75f, 0.20f, 1.0f);
+		blastDebris.endColor              = DirectX::SimpleMath::Vector4(0.95f, 0.22f, 0.05f, 0.0f);
+		blastDebris.shaderParams          = DirectX::SimpleMath::Vector4(3.4f, 1.8f, 0.5f, 1.0f);
+		m_emitters.push_back(blastDebris);
+	}
+
 	void ParticleComponent::OnCombatImpact(const CombatImpactDesc& impact)
 	{
 		std::string targetCue = "OnDamage";
@@ -1426,8 +2039,34 @@ void ParticleComponent::ApplyDefaultCombatPreset()
 			s["SizeEnd"]           = slot.sizeEnd;
 			s["StartColor"]        = { slot.startColor.x, slot.startColor.y, slot.startColor.z, slot.startColor.w };
 			s["EndColor"]          = { slot.endColor.x, slot.endColor.y, slot.endColor.z, slot.endColor.w };
-			s["ShaderParams"]      = { slot.shaderParams.x, slot.shaderParams.y, slot.shaderParams.z, slot.shaderParams.w };
-			s["ProceduralStyle"]   = static_cast<int>(slot.proceduralStyle);
+			s["ShaderParams"]          = { slot.shaderParams.x, slot.shaderParams.y, slot.shaderParams.z, slot.shaderParams.w };
+			s["ProceduralStyle"]       = static_cast<int>(slot.proceduralStyle);
+			s["OrientationMode"]       = static_cast<int>(slot.orientationMode);
+			s["LocalRotationDeg"]      = { slot.localRotationDeg.x, slot.localRotationDeg.y, slot.localRotationDeg.z };
+			s["StartDelay"]            = slot.startDelay;
+			s["LockShapeRadius"]       = slot.lockShapeRadius;
+			s["ScaleInPortion"]        = slot.scaleInPortion;
+			s["FadeOutStart"]          = slot.fadeOutStart;
+			s["RotationSpeedDeg"]      = slot.rotationSpeedDeg;
+			s["RandomInitialRotation"] = slot.randomInitialRotation;
+			s["RadialVelocity"]        = slot.radialVelocity;
+			s["VortexOrbitSpeed"]      = slot.vortexOrbitSpeed;
+			s["UseMidColor"]           = slot.useMidColor;
+			s["MidColor"]              = { slot.midColor.x, slot.midColor.y, slot.midColor.z, slot.midColor.w };
+			s["ImageRevealMode"]       = static_cast<int>(slot.imageRevealMode);
+			s["ImageAlphaMode"]        = static_cast<int>(slot.imageAlphaMode);
+			s["ImageReverseWipe"]      = slot.imageReverseWipe;
+			s["ImageRevealStart"]      = slot.imageRevealStart;
+			s["ImageRevealEnd"]        = slot.imageRevealEnd;
+			s["ImageRevealSoftness"]   = slot.imageRevealSoftness;
+			s["ImageRevealAngleDeg"]   = slot.imageRevealAngleDeg;
+			s["ImageDissolveStrength"] = slot.imageDissolveStrength;
+			s["ImageUVDistort"]        = slot.imageUVDistort;
+			s["ImageUVScale"]          = { slot.imageUVScale.x, slot.imageUVScale.y };
+			s["ImageUVScroll"]         = { slot.imageUVScroll.x, slot.imageUVScroll.y };
+			s["ImageFlipbookCols"]     = slot.imageFlipbookCols;
+			s["ImageFlipbookRows"]     = slot.imageFlipbookRows;
+			s["ImageFlipbookCycles"]   = slot.imageFlipbookCycles;
 			emittersArray.push_back(s);
 		}
 		j["Emitters"] = emittersArray;
@@ -1601,6 +2240,68 @@ void ParticleComponent::ApplyDefaultCombatPreset()
 				{
 					slot.proceduralStyle = static_cast<ParticleProceduralStyle>(s["ProceduralStyle"].get<int>());
 				}
+				if (s.contains("OrientationMode") && s["OrientationMode"].is_number())
+				{
+					slot.orientationMode = static_cast<ParticleOrientationMode>(s["OrientationMode"].get<int>());
+				}
+				auto readJsonVec2 = [&](const char* key, DirectX::SimpleMath::Vector2& dst)
+				{
+					if (s.contains(key) && s[key].is_array() && s[key].size() >= 2)
+					{
+						dst.x = s[key][0].is_number() ? s[key][0].get<float>() : dst.x;
+						dst.y = s[key][1].is_number() ? s[key][1].get<float>() : dst.y;
+					}
+				};
+				auto readJsonVec3 = [&](const char* key, DirectX::SimpleMath::Vector3& dst)
+				{
+					if (s.contains(key) && s[key].is_array() && s[key].size() >= 3)
+					{
+						dst.x = s[key][0].is_number() ? s[key][0].get<float>() : dst.x;
+						dst.y = s[key][1].is_number() ? s[key][1].get<float>() : dst.y;
+						dst.z = s[key][2].is_number() ? s[key][2].get<float>() : dst.z;
+					}
+				};
+				readJsonVec3("LocalRotationDeg", slot.localRotationDeg);
+				if (s.contains("StartDelay") && s["StartDelay"].is_number()) slot.startDelay = s["StartDelay"].get<float>();
+				if (s.contains("LockShapeRadius") && s["LockShapeRadius"].is_boolean()) slot.lockShapeRadius = s["LockShapeRadius"].get<bool>();
+				if (s.contains("ScaleInPortion") && s["ScaleInPortion"].is_number()) slot.scaleInPortion = s["ScaleInPortion"].get<float>();
+				if (s.contains("FadeOutStart") && s["FadeOutStart"].is_number()) slot.fadeOutStart = s["FadeOutStart"].get<float>();
+				if (s.contains("RotationSpeedDeg") && s["RotationSpeedDeg"].is_number()) slot.rotationSpeedDeg = s["RotationSpeedDeg"].get<float>();
+				if (s.contains("RandomInitialRotation") && s["RandomInitialRotation"].is_boolean()) slot.randomInitialRotation = s["RandomInitialRotation"].get<bool>();
+				if (s.contains("RadialVelocity") && s["RadialVelocity"].is_number()) slot.radialVelocity = s["RadialVelocity"].get<float>();
+				if (s.contains("VortexOrbitSpeed") && s["VortexOrbitSpeed"].is_number()) slot.vortexOrbitSpeed = s["VortexOrbitSpeed"].get<float>();
+				if (s.contains("UseMidColor") && s["UseMidColor"].is_boolean()) slot.useMidColor = s["UseMidColor"].get<bool>();
+				if (s.contains("MidColor") && s["MidColor"].is_array() && s["MidColor"].size() >= 4)
+				{
+					slot.midColor = DirectX::SimpleMath::Vector4(
+						s["MidColor"][0].is_number() ? s["MidColor"][0].get<float>() : 1.0f,
+						s["MidColor"][1].is_number() ? s["MidColor"][1].get<float>() : 1.0f,
+						s["MidColor"][2].is_number() ? s["MidColor"][2].get<float>() : 1.0f,
+						s["MidColor"][3].is_number() ? s["MidColor"][3].get<float>() : 1.0f
+					);
+				}
+				if (s.contains("ImageRevealMode") && s["ImageRevealMode"].is_number())
+				{
+					int rm = std::clamp(s["ImageRevealMode"].get<int>(), 0, static_cast<int>(ParticleImageRevealMode::NoiseDissolve));
+					slot.imageRevealMode = static_cast<ParticleImageRevealMode>(rm);
+				}
+				if (s.contains("ImageAlphaMode") && s["ImageAlphaMode"].is_number())
+				{
+					int am = std::clamp(s["ImageAlphaMode"].get<int>(), 0, static_cast<int>(ParticleImageAlphaMode::LuminanceAsAlpha));
+					slot.imageAlphaMode = static_cast<ParticleImageAlphaMode>(am);
+				}
+				if (s.contains("ImageReverseWipe") && s["ImageReverseWipe"].is_boolean()) slot.imageReverseWipe = s["ImageReverseWipe"].get<bool>();
+				if (s.contains("ImageRevealStart") && s["ImageRevealStart"].is_number()) slot.imageRevealStart = s["ImageRevealStart"].get<float>();
+				if (s.contains("ImageRevealEnd") && s["ImageRevealEnd"].is_number()) slot.imageRevealEnd = s["ImageRevealEnd"].get<float>();
+				if (s.contains("ImageRevealSoftness") && s["ImageRevealSoftness"].is_number()) slot.imageRevealSoftness = s["ImageRevealSoftness"].get<float>();
+				if (s.contains("ImageRevealAngleDeg") && s["ImageRevealAngleDeg"].is_number()) slot.imageRevealAngleDeg = s["ImageRevealAngleDeg"].get<float>();
+				if (s.contains("ImageDissolveStrength") && s["ImageDissolveStrength"].is_number()) slot.imageDissolveStrength = s["ImageDissolveStrength"].get<float>();
+				if (s.contains("ImageUVDistort") && s["ImageUVDistort"].is_number()) slot.imageUVDistort = s["ImageUVDistort"].get<float>();
+				readJsonVec2("ImageUVScale", slot.imageUVScale);
+				readJsonVec2("ImageUVScroll", slot.imageUVScroll);
+				if (s.contains("ImageFlipbookCols") && s["ImageFlipbookCols"].is_number()) slot.imageFlipbookCols = (std::max)(1, s["ImageFlipbookCols"].get<int>());
+				if (s.contains("ImageFlipbookRows") && s["ImageFlipbookRows"].is_number()) slot.imageFlipbookRows = (std::max)(1, s["ImageFlipbookRows"].get<int>());
+				if (s.contains("ImageFlipbookCycles") && s["ImageFlipbookCycles"].is_number()) slot.imageFlipbookCycles = s["ImageFlipbookCycles"].get<float>();
 				m_emitters.push_back(slot);
 			}
 		}
@@ -1673,14 +2374,9 @@ void ParticleComponent::ApplyDefaultCombatPreset()
 		}
 	}
 
-	void ParticleComponent::OnInspectorGUI(GameContext& gameContext)
-	{
 #if HEIN_WITH_EDITOR
-		ImGui::PushID(this);
-
-		ImGui::TextColored(ImVec4(0.4f, 0.85f, 1.0f, 1.0f), "Unified Modular Particle & Trail System");
-		ImGui::Separator();
-
+	void ParticleComponent::DrawVFXAssetToolbarUI(GameContext& gameContext)
+	{
 		char assetPathBuf[256];
 		strncpy_s(assetPathBuf, m_assetPath.c_str(), sizeof(assetPathBuf) - 1);
 		if (ImGui::InputText("VFX Asset Path", assetPathBuf, sizeof(assetPathBuf)))
@@ -1713,6 +2409,7 @@ void ParticleComponent::ApplyDefaultCombatPreset()
 
 		const char* kPresetPaths[] = {
 			"Resources/Data/VFX/CombatImpact.json",
+			"Resources/Data/VFX/Mage_SpellVFX.json",
 			"Resources/Data/VFX/GoldenSlashTrail.json",
 			"Resources/Data/VFX/BloodflameSlashTrail.json",
 			"Resources/Data/VFX/ColdSteelTrail.json",
@@ -1722,6 +2419,7 @@ void ParticleComponent::ApplyDefaultCombatPreset()
 		};
 		const char* kPresetNames[] = {
 			"Combat Impact (Blood/Sparks/Parry)",
+			"Mage Spell VFX (Sigils/Hex/Meteor)",
 			"Golden Slash Trail",
 			"Bloodflame Slash Trail",
 			"Cold Steel Trail",
@@ -1735,6 +2433,400 @@ void ParticleComponent::ApplyDefaultCombatPreset()
 			m_assetPath = kPresetPaths[s_presetIdx];
 			LoadAsset(m_assetPath);
 		}
+
+		ImGui::TextDisabled("Built-In Templates:");
+		if (ImGui::SmallButton("Combat")) ApplyDefaultCombatPreset();
+		ImGui::SameLine();
+		if (ImGui::SmallButton("Magic Circle")) { ApplyStagedMagicCirclePreset(); m_previewCueFilter = "CastSigil"; }
+		ImGui::SameLine();
+		if (ImGui::SmallButton("Hex Shield")) { ApplyHexShieldPreset(); m_previewCueFilter = "OnBlock"; }
+		ImGui::SameLine();
+		if (ImGui::SmallButton("Meteor VFX")) { ApplyMeteorVFXPreset(); m_previewCueFilter = "MeteorTrail"; }
+		ImGui::SameLine();
+		if (ImGui::SmallButton("Soul Ghost")) ApplySoulGhostPreset();
+		ImGui::SameLine();
+		if (ImGui::SmallButton("Stone")) ApplyStoneDebrisPreset();
+		ImGui::SameLine();
+		if (ImGui::SmallButton("Fire")) ApplyFireEmberPreset();
+	}
+
+	bool ParticleComponent::DrawSingleEmitterSlotInspectorUI(GameContext& gameContext, size_t i)
+	{
+		if (i >= m_emitters.size()) return true;
+		auto& slot = m_emitters[i];
+		ImGui::PushID(static_cast<int>(i));
+
+		char nameBuf[64];
+		strncpy_s(nameBuf, slot.slotName.c_str(), sizeof(nameBuf) - 1);
+		if (ImGui::InputText("Slot Name", nameBuf, sizeof(nameBuf)))
+		{
+			slot.slotName = nameBuf;
+		}
+
+		char cueBuf[64];
+		strncpy_s(cueBuf, slot.triggerCue.c_str(), sizeof(cueBuf) - 1);
+		if (ImGui::InputText("Trigger Cue", cueBuf, sizeof(cueBuf)))
+		{
+			slot.triggerCue = cueBuf;
+		}
+		if (ImGui::SmallButton("OnDamage")) slot.triggerCue = "OnDamage";
+		ImGui::SameLine();
+		if (ImGui::SmallButton("OnBlock")) slot.triggerCue = "OnBlock";
+		ImGui::SameLine();
+		if (ImGui::SmallButton("OnParry")) slot.triggerCue = "OnParry";
+		ImGui::SameLine();
+		if (ImGui::SmallButton("CastSigil")) slot.triggerCue = "CastSigil";
+		ImGui::SameLine();
+		if (ImGui::SmallButton("MeteorTrail")) slot.triggerCue = "MeteorTrail";
+		ImGui::SameLine();
+		if (ImGui::SmallButton("MeteorImpact")) slot.triggerCue = "MeteorImpact";
+
+		ImGui::Checkbox("Enabled", &slot.enabled);
+		ImGui::SameLine();
+		ImGui::Checkbox("Looping", &slot.looping);
+		ImGui::DragFloat("Start Delay", &slot.startDelay, 0.02f, 0.0f, 5.0f, "%.2fs");
+		if (slot.looping)
+		{
+			ImGui::DragFloat("Rate Over Time", &slot.rateOverTime, 0.5f, 0.0f, 200.0f, "%.1f /s");
+		}
+
+		ImGui::Separator();
+		ImGui::TextColored(ImVec4(0.55f, 0.85f, 1.0f, 1.0f), "Rendering & Orientation");
+		char shaderBuf[64];
+		strncpy_s(shaderBuf, slot.shaderName.c_str(), sizeof(shaderBuf) - 1);
+		if (ImGui::InputText("Pixel Shader (.cso)", shaderBuf, sizeof(shaderBuf)))
+		{
+			slot.shaderName = shaderBuf;
+		}
+		ImGui::SameLine();
+		if (ImGui::Button("Browse##Shader"))
+		{
+			HWND windowHandle = gameContext.deviceResources.GetWindow();
+			std::wstring file = HEIN::EditorUtils::OpenFileDialog(
+				L"Shader Files\0*.cso;*.hlsl\0All Files\0*.*\0", windowHandle);
+			if (!file.empty())
+			{
+				std::wstring rel = HEIN::EditorUtils::MakeRelativePath(file);
+				std::string relStr = StringUtils::ToString(rel);
+				std::replace(relStr.begin(), relStr.end(), '\\', '/');
+				size_t lastSlash = relStr.find_last_of("/\\");
+				slot.shaderName = (lastSlash != std::string::npos) ? relStr.substr(lastSlash + 1) : relStr;
+			}
+		}
+
+		int styleIdx = static_cast<int>(slot.proceduralStyle);
+		const char* styleNames[] = {
+			"Eroded Droplet (Blood / Mud / Debris)",
+			"Streak Spark (Sparks / Clash / Lightning)",
+			"Soft Wisp (Fire / Souls / Embers)",
+			"Shock Ring (Parry / Magic Circle Ring)",
+			"Square (CyberPunk vibe)",
+			"Textured Sprite (Custom RGBA)",
+			"Diamond Shape",
+			"Octagon (8-Sided Shockwave / Seal)",
+			"4-Point Parry Star / Hit Spark",
+			"Expanding Cross / Plus Sign",
+			"Hexagon (6-Sided Magic Barrier / Tile)",
+			"Triangle (3-Sided Rune / Sigil)"
+		};
+		if (ImGui::Combo("Procedural Style", &styleIdx, styleNames, IM_ARRAYSIZE(styleNames)))
+		{
+			slot.proceduralStyle = static_cast<ParticleProceduralStyle>(styleIdx);
+		}
+
+		if (slot.proceduralStyle == ParticleProceduralStyle::TexturedSprite)
+		{
+			ImGui::TextColored(ImVec4(0.35f, 0.9f, 1.0f, 1.0f), "Sprite Texture File (.png / .dds / .jpg):");
+			char texBuf[256];
+			strncpy_s(texBuf, slot.customTexturePath.c_str(), sizeof(texBuf) - 1);
+			ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 145.0f);
+			if (ImGui::InputText("##CustomSpriteTex", texBuf, sizeof(texBuf)))
+			{
+				slot.customTexturePath = texBuf;
+				std::replace(slot.customTexturePath.begin(), slot.customTexturePath.end(), '\\', '/');
+				if (ID3D11Device* device = gameContext.deviceResources.GetD3DDevice())
+				{
+					if (!slot.customTexturePath.empty()) ResolveTextureSRV(device, slot.customTexturePath);
+				}
+			}
+			ImGui::SameLine();
+			if (ImGui::Button("Browse##SpriteTex"))
+			{
+				HWND windowHandle = gameContext.deviceResources.GetWindow();
+				std::wstring file = HEIN::EditorUtils::OpenFileDialog(
+					L"Texture Files\0*.png;*.dds;*.jpg;*.jpeg;*.bmp;*.tga\0All Files\0*.*\0", windowHandle);
+				if (!file.empty())
+				{
+					std::wstring rel = HEIN::EditorUtils::MakeRelativePath(file);
+					std::string relStr = StringUtils::ToString(rel);
+					std::replace(relStr.begin(), relStr.end(), '\\', '/');
+					slot.customTexturePath = relStr;
+					if (ID3D11Device* device = gameContext.deviceResources.GetD3DDevice())
+					{
+						ResolveTextureSRV(device, slot.customTexturePath);
+					}
+				}
+			}
+			if (!slot.customTexturePath.empty())
+			{
+				ImGui::SameLine();
+				if (ImGui::Button("Clear##SpriteTex")) slot.customTexturePath.clear();
+				if (ID3D11Device* device = gameContext.deviceResources.GetD3DDevice())
+				{
+					if (ID3D11ShaderResourceView* srv = ResolveTextureSRV(device, slot.customTexturePath))
+					{
+						ImGui::SameLine();
+						ImGui::Image(reinterpret_cast<ImTextureID>(srv), ImVec2(20.0f, 20.0f));
+					}
+				}
+			}
+
+			ImGui::Separator();
+			ImGui::TextColored(ImVec4(0.55f, 0.85f, 1.0f, 1.0f), "Image VFX Techniques (Reveal / UV / Flipbook)");
+
+			int revealIdx = static_cast<int>(slot.imageRevealMode);
+			const char* revealNames[] = {
+				"None (Full Image)",
+				"Clockwise Sweep (0->360)",
+				"Anti-Clockwise Sweep (360->0)",
+				"Symmetric Dual-Arc Sweep",
+				"Radial Iris (Center-Out)",
+				"Radial Contract (Edge-In)",
+				"Linear Wipe (Left->Right)",
+				"Linear Wipe (Bottom->Top)",
+				"Noise Dissolve"
+			};
+			if (ImGui::Combo("Reveal Technique", &revealIdx, revealNames, IM_ARRAYSIZE(revealNames)))
+			{
+				slot.imageRevealMode = static_cast<ParticleImageRevealMode>(revealIdx);
+			}
+
+			int alphaIdx = static_cast<int>(slot.imageAlphaMode);
+			const char* alphaNames[] = {
+				"Texture RGBA Alpha",
+				"Brightness / Luminance (Black BG)"
+			};
+			if (ImGui::Combo("Alpha Source", &alphaIdx, alphaNames, IM_ARRAYSIZE(alphaNames)))
+			{
+				slot.imageAlphaMode = static_cast<ParticleImageAlphaMode>(alphaIdx);
+			}
+
+			if (slot.imageRevealMode != ParticleImageRevealMode::None)
+			{
+				ImGui::Checkbox("Reverse / Erase Wipe", &slot.imageReverseWipe);
+				ImGui::SliderFloat("Reveal Start Age", &slot.imageRevealStart, 0.0f, 0.98f, "%.2f");
+				if (ImGui::SliderFloat("Reveal End Age", &slot.imageRevealEnd, 0.01f, 1.0f, "%.2f"))
+				{
+					if (slot.imageRevealEnd < slot.imageRevealStart + 0.01f)
+					{
+						slot.imageRevealEnd = (std::min)(1.0f, slot.imageRevealStart + 0.01f);
+					}
+				}
+				ImGui::SliderFloat("Reveal Softness", &slot.imageRevealSoftness, 0.005f, 0.35f, "%.3f");
+				if (slot.imageRevealMode == ParticleImageRevealMode::Clockwise ||
+					slot.imageRevealMode == ParticleImageRevealMode::AntiClockwise ||
+					slot.imageRevealMode == ParticleImageRevealMode::DualArcSymmetry)
+				{
+					ImGui::DragFloat("Start Angle (deg)", &slot.imageRevealAngleDeg, 2.0f, -360.0f, 360.0f, "%.0f deg");
+				}
+			}
+
+			ImGui::SliderFloat("End Noise Dissolve", &slot.imageDissolveStrength, 0.0f, 1.5f, "%.2f");
+			ImGui::SliderFloat("Noise UV Distort", &slot.imageUVDistort, 0.0f, 0.35f, "%.3f");
+			ImGui::DragFloat2("UV Scale / Tile", &slot.imageUVScale.x, 0.05f, 0.1f, 16.0f, "%.2f");
+			ImGui::DragFloat2("UV Scroll Speed", &slot.imageUVScroll.x, 0.05f, -10.0f, 10.0f, "%.2f");
+
+			int flipGrid[2] = { slot.imageFlipbookCols, slot.imageFlipbookRows };
+			if (ImGui::DragInt2("Flipbook Grid (Cols x Rows)", flipGrid, 0.1f, 1, 16))
+			{
+				slot.imageFlipbookCols = (std::max)(1, flipGrid[0]);
+				slot.imageFlipbookRows = (std::max)(1, flipGrid[1]);
+			}
+			if (slot.imageFlipbookCols * slot.imageFlipbookRows > 1)
+			{
+				ImGui::DragFloat("Flipbook Cycles", &slot.imageFlipbookCycles, 0.05f, 0.1f, 16.0f, "%.2f");
+			}
+		}
+		else if (ImGui::TreeNode("Optional: Custom Noise Texture Override"))
+		{
+			char texBuf[256];
+			strncpy_s(texBuf, slot.customTexturePath.c_str(), sizeof(texBuf) - 1);
+			if (ImGui::InputText("Noise Texture", texBuf, sizeof(texBuf)))
+			{
+				slot.customTexturePath = texBuf;
+				std::replace(slot.customTexturePath.begin(), slot.customTexturePath.end(), '\\', '/');
+				if (ID3D11Device* device = gameContext.deviceResources.GetD3DDevice())
+				{
+					if (!slot.customTexturePath.empty()) ResolveTextureSRV(device, slot.customTexturePath);
+				}
+			}
+			ImGui::SameLine();
+			if (ImGui::Button("Browse##CustomNoiseTex"))
+			{
+				HWND windowHandle = gameContext.deviceResources.GetWindow();
+				std::wstring file = HEIN::EditorUtils::OpenFileDialog(
+					L"Texture Files\0*.png;*.dds;*.jpg;*.jpeg;*.bmp;*.tga\0All Files\0*.*\0", windowHandle);
+				if (!file.empty())
+				{
+					std::wstring rel = HEIN::EditorUtils::MakeRelativePath(file);
+					std::string relStr = StringUtils::ToString(rel);
+					std::replace(relStr.begin(), relStr.end(), '\\', '/');
+					slot.customTexturePath = relStr;
+					if (ID3D11Device* device = gameContext.deviceResources.GetD3DDevice())
+					{
+						ResolveTextureSRV(device, slot.customTexturePath);
+					}
+				}
+			}
+			if (!slot.customTexturePath.empty())
+			{
+				ImGui::SameLine();
+				if (ImGui::Button("Clear##CustomNoiseTex")) slot.customTexturePath.clear();
+			}
+			ImGui::TreePop();
+		}
+
+		int blendIdx = static_cast<int>(slot.blendMode);
+		const char* blendNames[] = { "AlphaBlend (Eroded / Debris)", "Additive (Sparks / Glow / Runes)" };
+		if (ImGui::Combo("Blend Mode", &blendIdx, blendNames, 2))
+		{
+			slot.blendMode = static_cast<ParticleBlendMode>(blendIdx);
+		}
+
+		int orientIdx = static_cast<int>(slot.orientationMode);
+		const char* orientNames[] = {
+			"Billboard Camera",
+			"Velocity Stretched",
+			"World Flat XZ (Ground Circle)",
+			"Emitter Forward Plane (Shield / Sigil)"
+		};
+		if (ImGui::Combo("Orientation Mode", &orientIdx, orientNames, 4))
+		{
+			slot.orientationMode = static_cast<ParticleOrientationMode>(orientIdx);
+		}
+		ImGui::DragFloat3("Local Rotation (deg)", &slot.localRotationDeg.x, 1.0f, -180.0f, 180.0f, "%.1f deg");
+
+		ImGui::Checkbox("Lock Shape Radius (Steady Rune / Hex)", &slot.lockShapeRadius);
+		ImGui::DragFloat("Spin Speed (deg/s)", &slot.rotationSpeedDeg, 2.0f, -720.0f, 720.0f, "%.0f deg/s");
+		ImGui::Checkbox("Random Initial Roll", &slot.randomInitialRotation);
+
+		ImGui::Separator();
+		ImGui::TextColored(ImVec4(0.55f, 0.85f, 1.0f, 1.0f), "Emission & Shape");
+		int shapeIdx = static_cast<int>(slot.shape);
+		const char* shapeNames[] = {
+			"Cone (Directional)",
+			"Sphere (3D Burst)",
+			"Hemisphere (Upward)",
+			"Point (Flash / Ring)",
+			"Circle Ring (Perimeter)",
+			"Hex Lattice (Honeycomb Combine)"
+		};
+		if (ImGui::Combo("Emission Shape", &shapeIdx, shapeNames, IM_ARRAYSIZE(shapeNames)))
+		{
+			slot.shape = static_cast<ParticleSpawnShape>(shapeIdx);
+		}
+
+		ImGui::DragInt("Burst Count", &slot.burstCount, 1, 1, 128);
+		ImGui::DragFloat("Spread Cone", &slot.spreadCone, 0.05f, 0.0f, 3.14f, "%.2f rad");
+		ImGui::DragFloat("Spawn Radius / Scatter", &slot.spawnRadius, 0.05f, 0.0f, 10.0f, "%.2f m");
+		ImGui::DragFloat3("Local Offset", &slot.localOffset.x, 0.05f);
+
+		ImGui::Separator();
+		ImGui::TextColored(ImVec4(0.55f, 0.85f, 1.0f, 1.0f), "Kinematics (Evaluated on GPU)");
+		ImGui::DragFloatRange2("Speed Min / Max", &slot.speedMin, &slot.speedMax, 0.5f, 0.0f, 150.0f, "Min: %.1f", "Max: %.1f");
+		ImGui::DragFloatRange2("Lifetime Min / Max", &slot.lifetimeMin, &slot.lifetimeMax, 0.02f, 0.02f, 10.0f, "Min: %.2fs", "Max: %.2fs");
+		ImGui::DragFloat("Air Drag (k)", &slot.drag, 0.1f, 0.0f, 30.0f, "%.1f");
+		ImGui::DragFloat("Gravity Accel", &slot.gravity, 0.5f, -50.0f, 150.0f, "%.1f m/s2");
+		ImGui::DragFloat("Velocity Stretch", &slot.stretchFactor, 0.005f, 0.0f, 0.5f, "%.3f");
+		ImGui::DragFloat("Radial Velocity", &slot.radialVelocity, 0.25f, -50.0f, 50.0f, "%.2f m/s");
+		ImGui::DragFloat("Vortex Orbit Speed", &slot.vortexOrbitSpeed, 0.1f, -20.0f, 20.0f, "%.2f rad/s");
+
+		ImGui::Separator();
+		ImGui::TextColored(ImVec4(0.55f, 0.85f, 1.0f, 1.0f), "Over Lifetime & Shader Parameters");
+		ImGui::SliderFloat("Scale-In Portion", &slot.scaleInPortion, 0.0f, 0.90f, "%.2f");
+		ImGui::SliderFloat("Fade-Out Start", &slot.fadeOutStart, 0.0f, 0.98f, "%.2f");
+		ImGui::DragFloat("Size Start", &slot.sizeStart, 0.02f, 0.01f, 15.0f, "%.2f");
+		ImGui::DragFloat("Size End", &slot.sizeEnd, 0.02f, 0.0f, 15.0f, "%.2f");
+		ImGui::ColorEdit4("Start Color", &slot.startColor.x, ImGuiColorEditFlags_Float);
+		ImGui::Checkbox("Use Mid Color (3-Stop Gradient)", &slot.useMidColor);
+		if (slot.useMidColor)
+		{
+			ImGui::ColorEdit4("Mid Color", &slot.midColor.x, ImGuiColorEditFlags_Float);
+		}
+		ImGui::ColorEdit4("End Color", &slot.endColor.x, ImGuiColorEditFlags_Float);
+		ImGui::DragFloat("Emissive Intensity", &slot.shaderParams.x, 0.1f, 0.1f, 10.0f, "%.1f");
+		if (slot.proceduralStyle == ParticleProceduralStyle::TexturedSprite)
+		{
+			ImGui::DragFloat("Noise Scale (Distort / Dissolve)", &slot.shaderParams.y, 0.05f, 0.1f, 10.0f, "%.2f");
+			ImGui::TextColored(ImVec4(0.4f, 0.85f, 0.4f, 1.0f), "Sprite Modulation: Start/Mid/End Color modulates texture RGBA");
+		}
+		else if (slot.proceduralStyle == ParticleProceduralStyle::Square ||
+			slot.proceduralStyle == ParticleProceduralStyle::ShockRing ||
+			slot.proceduralStyle == ParticleProceduralStyle::Diamond ||
+			slot.proceduralStyle == ParticleProceduralStyle::FourPointStar ||
+			slot.proceduralStyle == ParticleProceduralStyle::Octagon ||
+			slot.proceduralStyle == ParticleProceduralStyle::Cross ||
+			slot.proceduralStyle == ParticleProceduralStyle::Hexagon ||
+			slot.proceduralStyle == ParticleProceduralStyle::Triangle)
+		{
+			ImGui::DragFloat("Noise Scale", &slot.shaderParams.y, 0.05f, 0.1f, 10.0f, "%.2f");
+			ImGui::SliderFloat("Shape Fill (0=Hollow, 1=Solid)", &slot.shaderParams.z, 0.0f, 1.0f, "%.2f");
+		}
+		else
+		{
+			ImGui::DragFloat("Noise Scale", &slot.shaderParams.y, 0.05f, 0.1f, 10.0f, "%.2f");
+			ImGui::DragFloat("Erosion / Ring Sharpness", &slot.shaderParams.z, 0.05f, 0.0f, 5.0f, "%.2f");
+		}
+
+		if (ImGui::Button("Test Emit (Scene)"))
+		{
+			DirectX::SimpleMath::Vector3 origin = DirectX::SimpleMath::Vector3::Zero;
+			if (m_owner)
+			{
+				if (auto* transform = m_owner->GetComponent<TransformComponent>())
+				{
+					origin = transform->GetWorldMatrix().Translation();
+				}
+			}
+			origin.y += m_impactHeightOffset;
+			EmitSlot(i, origin, DirectX::SimpleMath::Vector3::UnitZ, 1.0f);
+		}
+		ImGui::SameLine();
+		if (ImGui::Button("Duplicate"))
+		{
+			ParticleEmitterSlot copy = slot;
+			copy.slotName += "_Copy";
+			m_emitters.insert(m_emitters.begin() + static_cast<ptrdiff_t>(i + 1), copy);
+			m_selectedSlotIndex = static_cast<int>(i + 1);
+			ImGui::PopID();
+			return false;
+		}
+		ImGui::SameLine();
+		if (ImGui::Button("Delete Slot"))
+		{
+			m_emitters.erase(m_emitters.begin() + static_cast<ptrdiff_t>(i));
+			if (m_selectedSlotIndex >= static_cast<int>(m_emitters.size()))
+			{
+				m_selectedSlotIndex = std::max(0, static_cast<int>(m_emitters.size()) - 1);
+			}
+			ImGui::PopID();
+			return false;
+		}
+
+		ImGui::PopID();
+		return true;
+	}
+#endif
+
+	void ParticleComponent::OnInspectorGUI(GameContext& gameContext)
+	{
+#if HEIN_WITH_EDITOR
+		ImGui::PushID(this);
+
+		ImGui::TextColored(ImVec4(0.4f, 0.85f, 1.0f, 1.0f), "Unified Modular Particle & Trail System");
+		ImGui::Separator();
+
+		DrawVFXAssetToolbarUI(gameContext);
 		ImGui::Separator();
 
 		ImGui::DragFloat("Impact Height Offset", &m_impactHeightOffset, 0.1f, -20.0f, 50.0f, "%.2f m");
@@ -1743,14 +2835,6 @@ void ParticleComponent::ApplyDefaultCombatPreset()
 		// - Module A: GPU Billboard Emitters Section
 		if (ImGui::CollapsingHeader("GPU Billboard Emitters", ImGuiTreeNodeFlags_DefaultOpen))
 		{
-			if (ImGui::Button("Preset: Default Combat")) ApplyDefaultCombatPreset();
-			ImGui::SameLine();
-			if (ImGui::Button("Preset: Soul Ghost")) ApplySoulGhostPreset();
-			ImGui::SameLine();
-			if (ImGui::Button("Preset: Stone")) ApplyStoneDebrisPreset();
-			ImGui::SameLine();
-			if (ImGui::Button("Preset: Fire")) ApplyFireEmberPreset();
-
 			if (ImGui::Button("+ Add Emitter Slot"))
 			{
 				ParticleEmitterSlot newSlot;
@@ -1760,271 +2844,13 @@ void ParticleComponent::ApplyDefaultCombatPreset()
 
 			for (size_t i = 0; i < m_emitters.size(); ++i)
 			{
-				auto& slot = m_emitters[i];
-				ImGui::PushID(static_cast<int>(i));
-
-				std::string headerName = slot.slotName + " [" + slot.triggerCue + "]###Slot_" + std::to_string(i);
+				std::string headerName = m_emitters[i].slotName + " [" + m_emitters[i].triggerCue + "]###Slot_" + std::to_string(i);
 				if (ImGui::TreeNode(headerName.c_str()))
 				{
-					char nameBuf[64];
-					strncpy_s(nameBuf, slot.slotName.c_str(), sizeof(nameBuf) - 1);
-					if (ImGui::InputText("Slot Name", nameBuf, sizeof(nameBuf)))
-					{
-						slot.slotName = nameBuf;
-					}
-
-					char cueBuf[64];
-					strncpy_s(cueBuf, slot.triggerCue.c_str(), sizeof(cueBuf) - 1);
-					if (ImGui::InputText("Trigger Cue", cueBuf, sizeof(cueBuf)))
-					{
-						slot.triggerCue = cueBuf;
-					}
-					ImGui::SameLine();
-					if (ImGui::SmallButton("OnDamage")) slot.triggerCue = "OnDamage";
-					ImGui::SameLine();
-					if (ImGui::SmallButton("OnBlock")) slot.triggerCue = "OnBlock";
-					ImGui::SameLine();
-					if (ImGui::SmallButton("OnParry")) slot.triggerCue = "OnParry";
-
-					ImGui::Checkbox("Enabled", &slot.enabled);
-					ImGui::SameLine();
-					ImGui::Checkbox("Looping", &slot.looping);
-					if (slot.looping)
-					{
-						ImGui::DragFloat("Rate Over Time", &slot.rateOverTime, 0.5f, 0.0f, 200.0f, "%.1f /s");
-					}
-
-					char shaderBuf[64];
-					strncpy_s(shaderBuf, slot.shaderName.c_str(), sizeof(shaderBuf) - 1);
-					if (ImGui::InputText("Pixel Shader (.cso / .hlsl)", shaderBuf, sizeof(shaderBuf)))
-					{
-						slot.shaderName = shaderBuf;
-					}
-					ImGui::SameLine();
-					if (ImGui::Button("Browse##Shader"))
-					{
-						HWND windowHandle = gameContext.deviceResources.GetWindow();
-						std::wstring file = HEIN::EditorUtils::OpenFileDialog(
-							L"Shader Files\0*.cso;*.hlsl\0All Files\0*.*\0", windowHandle);
-						if (!file.empty())
-						{
-							std::wstring rel = HEIN::EditorUtils::MakeRelativePath(file);
-							std::string relStr = StringUtils::ToString(rel);
-							std::replace(relStr.begin(), relStr.end(), '\\', '/');
-							size_t lastSlash = relStr.find_last_of("/\\");
-							slot.shaderName = (lastSlash != std::string::npos) ? relStr.substr(lastSlash + 1) : relStr;
-						}
-					}
-
-					int styleIdx = static_cast<int>(slot.proceduralStyle);
-					const char* styleNames[] = {
-						"Eroded Droplet (Blood / Mud / Debris)",
-						"Streak Spark (Sparks / Clash / Lightning)",
-						"Soft Wisp (Fire / Souls / Embers)",
-						"Shock Ring (Parry / Blast Wave)",
-						"Square (CyberPunk vibe)",
-						"Textured Sprite (Custom RGBA)",
-						"Diamond Shape",
-						"Octagon (8-Sided Shockwave / Seal)",
-						"4-Point Parry Star / Hit Spark",
-						"Expanding Cross / Plus Sign",
-						"Hexagon (6-Sided Sci-Fi / Magic Barrier Shield)",
-						"Triangle (3-Sided Rune / Sigil / Warning Pulse)"
-					};
-					if (ImGui::Combo("Procedural Style", &styleIdx, styleNames, IM_ARRAYSIZE(styleNames)))
-					{
-						slot.proceduralStyle = static_cast<ParticleProceduralStyle>(styleIdx);
-					}
-
-					// Dynamic Texture Section based on chosen style
-					if (slot.proceduralStyle == ParticleProceduralStyle::TexturedSprite)
-					{
-						ImGui::Spacing();
-						ImGui::TextColored(ImVec4(0.35f, 0.9f, 1.0f, 1.0f), "Sprite Texture File (.png / .dds / .jpg):");
-						char texBuf[256];
-						strncpy_s(texBuf, slot.customTexturePath.c_str(), sizeof(texBuf) - 1);
-						ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 145.0f);
-						if (ImGui::InputText("##CustomSpriteTex", texBuf, sizeof(texBuf)))
-						{
-							slot.customTexturePath = texBuf;
-							std::replace(slot.customTexturePath.begin(), slot.customTexturePath.end(), '\\', '/');
-							ID3D11Device* device = gameContext.deviceResources.GetD3DDevice();
-							if (device && !slot.customTexturePath.empty())
-							{
-								ResolveTextureSRV(device, slot.customTexturePath);
-							}
-						}
-						ImGui::SameLine();
-						if (ImGui::Button("Browse##SpriteTex"))
-						{
-							HWND windowHandle = gameContext.deviceResources.GetWindow();
-							std::wstring file = HEIN::EditorUtils::OpenFileDialog(
-								L"Texture Files\0*.png;*.dds;*.jpg;*.jpeg;*.bmp;*.tga\0All Files\0*.*\0", windowHandle);
-							if (!file.empty())
-							{
-								std::wstring rel = HEIN::EditorUtils::MakeRelativePath(file);
-								std::string relStr = StringUtils::ToString(rel);
-								std::replace(relStr.begin(), relStr.end(), '\\', '/');
-								slot.customTexturePath = relStr;
-
-								ID3D11Device* device = gameContext.deviceResources.GetD3DDevice();
-								if (device)
-								{
-									ResolveTextureSRV(device, slot.customTexturePath);
-								}
-							}
-						}
-						if (!slot.customTexturePath.empty())
-						{
-							ImGui::SameLine();
-							if (ImGui::Button("Clear##SpriteTex"))
-							{
-								slot.customTexturePath.clear();
-							}
-
-							ID3D11Device* device = gameContext.deviceResources.GetD3DDevice();
-							if (device)
-							{
-								ID3D11ShaderResourceView* srv = ResolveTextureSRV(device, slot.customTexturePath);
-								if (srv)
-								{
-									ImGui::SameLine();
-									ImGui::Image(reinterpret_cast<ImTextureID>(srv), ImVec2(20.0f, 20.0f));
-								}
-							}
-						}
-						else
-						{
-							ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.35f, 1.0f), "No texture selected. Click Browse to pick a sprite.");
-						}
-						ImGui::Spacing();
-					}
-					else
-					{
-						if (ImGui::TreeNode("Optional: Custom Noise Texture Override"))
-						{
-							char texBuf[256];
-							strncpy_s(texBuf, slot.customTexturePath.c_str(), sizeof(texBuf) - 1);
-							if (ImGui::InputText("Noise Texture", texBuf, sizeof(texBuf)))
-							{
-								slot.customTexturePath = texBuf;
-								std::replace(slot.customTexturePath.begin(), slot.customTexturePath.end(), '\\', '/');
-								ID3D11Device* device = gameContext.deviceResources.GetD3DDevice();
-								if (device && !slot.customTexturePath.empty())
-								{
-									ResolveTextureSRV(device, slot.customTexturePath);
-								}
-							}
-							ImGui::SameLine();
-							if (ImGui::Button("Browse##CustomNoiseTex"))
-							{
-								HWND windowHandle = gameContext.deviceResources.GetWindow();
-								std::wstring file = HEIN::EditorUtils::OpenFileDialog(
-									L"Texture Files\0*.png;*.dds;*.jpg;*.jpeg;*.bmp;*.tga\0All Files\0*.*\0", windowHandle);
-								if (!file.empty())
-								{
-									std::wstring rel = HEIN::EditorUtils::MakeRelativePath(file);
-									std::string relStr = StringUtils::ToString(rel);
-									std::replace(relStr.begin(), relStr.end(), '\\', '/');
-									slot.customTexturePath = relStr;
-
-									ID3D11Device* device = gameContext.deviceResources.GetD3DDevice();
-									if (device)
-									{
-										ResolveTextureSRV(device, slot.customTexturePath);
-									}
-								}
-							}
-							if (!slot.customTexturePath.empty())
-							{
-								ImGui::SameLine();
-								if (ImGui::Button("Clear##CustomNoiseTex"))
-								{
-									slot.customTexturePath.clear();
-								}
-							}
-							ImGui::TreePop();
-						}
-					}
-
-					int blendIdx = static_cast<int>(slot.blendMode);
-					const char* blendNames[] = { "AlphaBlend (Eroded / Debris)", "Additive (Sparks / Fire / Wisps)" };
-					if (ImGui::Combo("Blend Mode", &blendIdx, blendNames, 2))
-					{
-						slot.blendMode = static_cast<ParticleBlendMode>(blendIdx);
-					}
-
-					int shapeIdx = static_cast<int>(slot.shape);
-					const char* shapeNames[] = { "Cone (Directional)", "Sphere (3D Burst)", "Hemisphere (Upward)", "Point (Flash / Ring)" };
-					if (ImGui::Combo("Emission Shape", &shapeIdx, shapeNames, 4))
-					{
-						slot.shape = static_cast<ParticleSpawnShape>(shapeIdx);
-					}
-
-					ImGui::DragInt("Burst Count", &slot.burstCount, 1, 1, 128);
-					ImGui::DragFloat("Spread Cone", &slot.spreadCone, 0.05f, 0.0f, 3.14f, "%.2f rad");
-					ImGui::DragFloat("Spawn Radius", &slot.spawnRadius, 0.05f, 0.0f, 5.0f, "%.2f m");
-					ImGui::DragFloat3("Local Offset", &slot.localOffset.x, 0.05f);
-
-					ImGui::Separator();
-					ImGui::Text("Kinematics (Evaluated on GPU)");
-					ImGui::DragFloatRange2("Speed Min / Max", &slot.speedMin, &slot.speedMax, 0.5f, 0.0f, 150.0f, "Min: %.1f", "Max: %.1f");
-					ImGui::DragFloatRange2("Lifetime Min / Max", &slot.lifetimeMin, &slot.lifetimeMax, 0.02f, 0.02f, 5.0f, "Min: %.2fs", "Max: %.2fs");
-					ImGui::DragFloat("Air Drag (k)", &slot.drag, 0.1f, 0.0f, 20.0f, "%.1f");
-					ImGui::DragFloat("Gravity Accel", &slot.gravity, 0.5f, -50.0f, 150.0f, "%.1f m/s²");
-					ImGui::DragFloat("Velocity Stretch Factor", &slot.stretchFactor, 0.005f, 0.0f, 0.5f, "%.3f");
-
-					ImGui::Separator();
-					ImGui::Text("Over Lifetime & Shader Parameters");
-					ImGui::DragFloat("Size Start", &slot.sizeStart, 0.02f, 0.01f, 10.0f, "%.2f");
-					ImGui::DragFloat("Size End", &slot.sizeEnd, 0.02f, 0.0f, 10.0f, "%.2f");
-					ImGui::ColorEdit4("Start Color", &slot.startColor.x, ImGuiColorEditFlags_Float);
-					ImGui::ColorEdit4("End Color", &slot.endColor.x, ImGuiColorEditFlags_Float);
-					ImGui::DragFloat("Emissive Intensity", &slot.shaderParams.x, 0.1f, 0.1f, 10.0f, "%.1f");
-					if (slot.proceduralStyle == ParticleProceduralStyle::TexturedSprite)
-					{
-						ImGui::TextColored(ImVec4(0.4f, 0.85f, 0.4f, 1.0f), "Sprite Modulation: Start/End Color modulates texture RGBA");
-					}
-					else if (slot.proceduralStyle == ParticleProceduralStyle::Square ||
-						slot.proceduralStyle == ParticleProceduralStyle::ShockRing ||
-						slot.proceduralStyle == ParticleProceduralStyle::Diamond ||
-						slot.proceduralStyle == ParticleProceduralStyle::FourPointStar ||
-						slot.proceduralStyle == ParticleProceduralStyle::Octagon ||
-						slot.proceduralStyle == ParticleProceduralStyle::Cross ||
-						slot.proceduralStyle == ParticleProceduralStyle::Hexagon ||
-						slot.proceduralStyle == ParticleProceduralStyle::Triangle )
-					{
-						ImGui::DragFloat("Noise Scale", &slot.shaderParams.y, 0.05f, 0.1f, 10.0f, "%.2f");
-						ImGui::SliderFloat("Shape Fill (0=Hollow, 1=Solid)", &slot.shaderParams.z, 0.0f, 1.0f, "%.2f");
-					}
-					else
-					{
-						ImGui::DragFloat("Noise Scale", &slot.shaderParams.y, 0.05f, 0.1f, 10.0f, "%.2f");
-						ImGui::DragFloat("Erosion / Ring Sharpness", &slot.shaderParams.z, 0.05f, 0.0f, 5.0f, "%.2f");
-					}
-
-					if (ImGui::Button("Test Emit This Slot"))
-					{
-						DirectX::SimpleMath::Vector3 origin = DirectX::SimpleMath::Vector3::Zero;
-						if (auto* transform = m_owner->GetComponent<TransformComponent>())
-						{
-							origin = transform->GetWorldMatrix().Translation();
-						}
-						origin.y += m_impactHeightOffset;
-						EmitSlot(i, origin, DirectX::SimpleMath::Vector3::UnitY, 1.0f);
-					}
-					ImGui::SameLine();
-					if (ImGui::Button("Delete Slot"))
-					{
-						m_emitters.erase(m_emitters.begin() + i);
-						ImGui::TreePop();
-						ImGui::PopID();
-						break;
-					}
-
+					bool kept = DrawSingleEmitterSlotInspectorUI(gameContext, i);
 					ImGui::TreePop();
+					if (!kept) break;
 				}
-				ImGui::PopID();
 			}
 		}
 
@@ -2136,17 +2962,49 @@ void ParticleComponent::ApplyDefaultCombatPreset()
 	}
 
 #if HEIN_WITH_EDITOR
+	void ParticleComponent::QueuePreviewSlotEmission(size_t slotIndex, const DirectX::SimpleMath::Vector3& baseDir)
+	{
+		if (slotIndex >= m_emitters.size() || !m_emitters[slotIndex].enabled) return;
+
+		const auto& slot = m_emitters[slotIndex];
+		const bool anchoredToGround =
+			(slot.orientationMode == ParticleOrientationMode::WorldFlatXZ ||
+			 slot.orientationMode == ParticleOrientationMode::EmitterForwardPlane);
+		const DirectX::SimpleMath::Vector3 studioOrigin = anchoredToGround
+			? DirectX::SimpleMath::Vector3(0.0f, 0.0f, 0.0f)
+			: DirectX::SimpleMath::Vector3(0.0f, 2.0f, 0.0f);
+		const DirectX::SimpleMath::Vector3 emitDir = (slot.orientationMode == ParticleOrientationMode::EmitterForwardPlane)
+			? DirectX::SimpleMath::Vector3::UnitZ
+			: baseDir;
+
+		if (slot.startDelay <= 0.001f)
+		{
+			SpawnSlotIntoPool(m_previewPool, slotIndex, studioOrigin, emitDir, m_previewIntensity);
+		}
+		else
+		{
+			PendingSlotEmission pending;
+			pending.slotIndex           = slotIndex;
+			pending.remainingDelay      = slot.startDelay;
+			pending.worldPos            = studioOrigin;
+			pending.dir                 = emitDir;
+			pending.followOwnerActor    = false;
+			pending.intensityMultiplier = m_previewIntensity;
+			m_pendingPreviewEmissions.push_back(pending);
+		}
+	}
+
 	void ParticleComponent::TriggerEditorPreviewBurst()
 	{
-		DirectX::SimpleMath::Vector3 studioOrigin = DirectX::SimpleMath::Vector3(0.0f, 2.0f, 0.0f);
-		DirectX::SimpleMath::Vector3 studioDir    = DirectX::SimpleMath::Vector3(0.0f, 0.45f, 1.0f);
+		DirectX::SimpleMath::Vector3 studioDir(0.0f, 0.45f, 1.0f);
 		studioDir.Normalize();
+		m_pendingPreviewEmissions.clear();
 
 		if (m_studioSoloMode == ParticleStudioSoloMode::SelectedSlot)
 		{
 			if (m_selectedSlotIndex >= 0 && m_selectedSlotIndex < static_cast<int>(m_emitters.size()))
 			{
-				SpawnSlotIntoPool(m_previewPool, static_cast<size_t>(m_selectedSlotIndex), studioOrigin, studioDir, m_previewIntensity);
+				QueuePreviewSlotEmission(static_cast<size_t>(m_selectedSlotIndex), studioDir);
 			}
 		}
 		else if (m_studioSoloMode == ParticleStudioSoloMode::CueFilter)
@@ -2155,23 +3013,21 @@ void ParticleComponent::ApplyDefaultCombatPreset()
 			{
 				if (m_emitters[i].enabled && m_emitters[i].triggerCue == m_previewCueFilter)
 				{
-					SpawnSlotIntoPool(m_previewPool, i, studioOrigin, studioDir, m_previewIntensity);
+					QueuePreviewSlotEmission(i, studioDir);
 				}
 			}
 		}
 		else if (m_studioSoloMode == ParticleStudioSoloMode::RibbonTrail)
 		{
-			// Reset slash phase for studio simulated slash arc
 			m_previewSlashPhase = 0.0f;
 		}
-		else // Auto
+		else
 		{
-			// Emit all active slots matching default cue
 			for (size_t i = 0; i < m_emitters.size(); ++i)
 			{
 				if (m_emitters[i].enabled)
 				{
-					SpawnSlotIntoPool(m_previewPool, i, studioOrigin, studioDir, m_previewIntensity);
+					QueuePreviewSlotEmission(i, studioDir);
 				}
 			}
 			m_previewSlashPhase = 0.0f;
@@ -2180,8 +3036,12 @@ void ParticleComponent::ApplyDefaultCombatPreset()
 
 	void ParticleComponent::UpdateEditorPreview(float unscaledDeltaTime)
 	{
+		if (m_previewPaused) return;
+
 		float dt = unscaledDeltaTime * m_previewTimeScale;
 		m_previewPool.simTime += dt;
+
+		ProcessPendingEmissions(m_pendingPreviewEmissions, m_previewPool, dt);
 
 		// - Count Active Preview Billboard Particles
 		size_t activeCount = 0;
@@ -2225,7 +3085,6 @@ void ParticleComponent::ApplyDefaultCombatPreset()
 				}
 			}
 
-			// Advance slash arc angle
 			m_previewSlashPhase += dt * 4.5f;
 			float angle = m_previewSlashPhase;
 
@@ -2247,8 +3106,21 @@ void ParticleComponent::ApplyDefaultCombatPreset()
 		ID3D11DeviceContext* context = gameContext.deviceResources.GetD3DDeviceContext();
 		if (!device || !context) return;
 
-		// - Update preview simulation state
 		UpdateEditorPreview(gameContext.timer.GetElapsedSeconds() > 0.0 ? static_cast<float>(gameContext.timer.GetElapsedSeconds()) : 0.016f);
+
+		if (m_previewShowRefMesh && gameContext.debugRenderer)
+		{
+			gameContext.debugRenderer->Begin(previewView, previewProj);
+			DirectX::BoundingSphere refBody(DirectX::SimpleMath::Vector3(0.0f, 1.4f, 0.0f), 1.0f);
+			gameContext.debugRenderer->DrawSphere(refBody, DirectX::XMVectorSet(0.25f, 0.65f, 0.85f, 0.55f));
+			gameContext.debugRenderer->DrawRing(
+				DirectX::SimpleMath::Vector3(0.0f, 0.05f, 0.0f),
+				DirectX::SimpleMath::Vector3(3.0f, 0.0f, 0.0f),
+				DirectX::SimpleMath::Vector3(0.0f, 0.0f, 3.0f),
+				DirectX::XMVectorSet(0.35f, 0.75f, 0.90f, 0.45f)
+			);
+			gameContext.debugRenderer->End();
+		}
 
 		// - Draw Billboard Emitters
 		if (m_studioSoloMode != ParticleStudioSoloMode::RibbonTrail)
@@ -2309,18 +3181,24 @@ void ParticleComponent::ApplyDefaultCombatPreset()
 			}
 		}
 
-		// - Control Strip Overlay (Top Left)
+		// - Compact Playback Control Strip (Top Left)
 		ImVec2 ctrlPos(contentPos.x + 10.0f, contentPos.y + bannerH + 8.0f);
 		ImGui::SetCursorScreenPos(ctrlPos);
 		ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.08f, 0.10f, 0.14f, 0.78f));
-		if (ImGui::BeginChild("ParticleOverlayControls", ImVec2(340.0f, 130.0f), true, ImGuiWindowFlags_NoScrollbar))
+		if (ImGui::BeginChild("ParticleOverlayControls", ImVec2(320.0f, 118.0f), true, ImGuiWindowFlags_NoScrollbar))
 		{
-			if (ImGui::Button("Burst Now"))
+			if (ImGui::Button("Replay"))
 			{
+				m_previewLoopTimer = 0.0f;
 				TriggerEditorPreviewBurst();
 			}
 			ImGui::SameLine();
-			ImGui::Checkbox("Auto-Loop", &m_previewAutoLoop);
+			if (ImGui::Button(m_previewPaused ? "Play" : "Pause"))
+			{
+				m_previewPaused = !m_previewPaused;
+			}
+			ImGui::SameLine();
+			ImGui::Checkbox("Loop", &m_previewAutoLoop);
 			ImGui::SameLine();
 			if (ImGui::SmallButton("Reset Cam"))
 			{
@@ -2328,27 +3206,141 @@ void ParticleComponent::ApplyDefaultCombatPreset()
 			}
 
 			int soloModeIdx = static_cast<int>(m_studioSoloMode);
-			const char* soloModeNames[] = { "Auto (All Active)", "Solo Selected Slot", "Solo Cue Filter", "Solo Ribbon Trail" };
-			if (ImGui::Combo("Studio Mode", &soloModeIdx, soloModeNames, 4))
+			const char* soloModeNames[] = { "Auto (All)", "Solo Selected", "Cue Filter", "Ribbon Trail" };
+			if (ImGui::Combo("Mode", &soloModeIdx, soloModeNames, 4))
 			{
 				m_studioSoloMode = static_cast<ParticleStudioSoloMode>(soloModeIdx);
 			}
 
-			if (m_studioSoloMode == ParticleStudioSoloMode::SelectedSlot && !m_emitters.empty())
-			{
-				ImGui::SliderInt("Slot", &m_selectedSlotIndex, 0, static_cast<int>(m_emitters.size() - 1));
-			}
-
 			ImGui::SliderFloat("Speed", &m_previewTimeScale, 0.05f, 2.0f, "%.2fx");
-			ImGui::SliderFloat("Interval", &m_previewLoopInterval, 0.1f, 3.0f, "%.2fs");
+			ImGui::SliderFloat("Interval", &m_previewLoopInterval, 0.2f, 4.0f, "%.2fs");
 		}
 		ImGui::EndChild();
 		ImGui::PopStyleColor();
 
 		// - Bottom Navigation Hint
-		const char* hint = "RMB: Orbit | MMB: Pan Y | Wheel: Zoom | Select Actor to inspect VFX";
-		ImVec2 hintSize = ImGui::CalcTextSize(hint);
-		dl->AddText(ImVec2(contentPos.x + contentSize.x - hintSize.x - 12.0f, contentPos.y + contentSize.y - hintSize.y - 6.0f), IM_COL32(175, 175, 175, 210), hint);
+		const char* hint = "RMB: Orbit | MMB: Pan Y | Wheel: Zoom | Active Preview: %zu";
+		char hintBuf[128];
+		snprintf(hintBuf, sizeof(hintBuf), hint, m_previewPool.activeCount);
+		ImVec2 hintSize = ImGui::CalcTextSize(hintBuf);
+		dl->AddText(ImVec2(contentPos.x + contentSize.x - hintSize.x - 12.0f, contentPos.y + contentSize.y - hintSize.y - 6.0f), IM_COL32(175, 175, 175, 210), hintBuf);
+	}
+
+	void ParticleComponent::DrawParticleStudioEditorUI(GameContext& gameContext)
+	{
+		ImGui::PushID(this);
+
+		ImGui::TextColored(ImVec4(0.45f, 0.88f, 1.0f, 1.0f), "Particle VFX Studio");
+		ImGui::Separator();
+
+		if (ImGui::CollapsingHeader("VFX Asset & Presets", ImGuiTreeNodeFlags_DefaultOpen))
+		{
+			DrawVFXAssetToolbarUI(gameContext);
+		}
+
+		if (ImGui::CollapsingHeader("Studio Playback & Cues", ImGuiTreeNodeFlags_DefaultOpen))
+		{
+			ImGui::Checkbox("Grid", &m_previewShowGrid);
+			ImGui::SameLine();
+			ImGui::Checkbox("Ref Sphere (2m)", &m_previewShowRefMesh);
+			ImGui::ColorEdit3("Studio BG", m_previewBgColor, ImGuiColorEditFlags_NoInputs);
+
+			std::vector<std::string> uniqueCues;
+			for (const auto& slot : m_emitters)
+			{
+				if (!slot.triggerCue.empty() &&
+					std::find(uniqueCues.begin(), uniqueCues.end(), slot.triggerCue) == uniqueCues.end())
+				{
+					uniqueCues.push_back(slot.triggerCue);
+				}
+			}
+
+			if (!uniqueCues.empty())
+			{
+				ImGui::TextDisabled("Preview Cue:");
+				for (size_t c = 0; c < uniqueCues.size(); ++c)
+				{
+					bool isSelectedCue = (m_studioSoloMode == ParticleStudioSoloMode::CueFilter && m_previewCueFilter == uniqueCues[c]);
+					if (isSelectedCue) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.20f, 0.55f, 0.85f, 1.0f));
+					if (ImGui::SmallButton(uniqueCues[c].c_str()))
+					{
+						m_previewCueFilter = uniqueCues[c];
+						m_studioSoloMode   = ParticleStudioSoloMode::CueFilter;
+						m_previewLoopTimer = 0.0f;
+						TriggerEditorPreviewBurst();
+					}
+					if (isSelectedCue) ImGui::PopStyleColor();
+					if (c + 1 < uniqueCues.size() && (c % 3) != 2) ImGui::SameLine();
+				}
+			}
+		}
+
+		ImGui::Separator();
+		ImGui::TextColored(ImVec4(0.55f, 0.88f, 1.0f, 1.0f), "Emitter Layer Stack (%zu)", m_emitters.size());
+		ImGui::SameLine();
+		if (ImGui::SmallButton("+ Add Layer"))
+		{
+			ParticleEmitterSlot newSlot;
+			newSlot.slotName = "Layer_" + std::to_string(m_emitters.size() + 1);
+			if (!m_previewCueFilter.empty()) newSlot.triggerCue = m_previewCueFilter;
+			m_emitters.push_back(newSlot);
+			m_selectedSlotIndex = static_cast<int>(m_emitters.size() - 1);
+		}
+
+		float listHeight = std::min(190.0f, std::max(72.0f, static_cast<float>(m_emitters.size()) * 26.0f + 12.0f));
+		if (ImGui::BeginChild("StudioLayerStack", ImVec2(0.0f, listHeight), true))
+		{
+			for (size_t i = 0; i < m_emitters.size(); ++i)
+			{
+				auto& slot = m_emitters[i];
+				ImGui::PushID(static_cast<int>(i));
+
+				ImGui::Checkbox("##En", &slot.enabled);
+				ImGui::SameLine();
+
+				if (ImGui::SmallButton("^") && i > 0)
+				{
+					std::swap(m_emitters[i], m_emitters[i - 1]);
+					m_selectedSlotIndex = static_cast<int>(i - 1);
+					ImGui::PopID();
+					break;
+				}
+				ImGui::SameLine();
+				if (ImGui::SmallButton("v") && i + 1 < m_emitters.size())
+				{
+					std::swap(m_emitters[i], m_emitters[i + 1]);
+					m_selectedSlotIndex = static_cast<int>(i + 1);
+					ImGui::PopID();
+					break;
+				}
+				ImGui::SameLine();
+
+				bool isSelected = (m_selectedSlotIndex == static_cast<int>(i));
+				std::string label = slot.slotName + " [" + slot.triggerCue + "]";
+				if (slot.startDelay > 0.001f)
+				{
+					char dBuf[32];
+					snprintf(dBuf, sizeof(dBuf), " (+%.2fs)", slot.startDelay);
+					label += dBuf;
+				}
+				if (ImGui::Selectable(label.c_str(), isSelected))
+				{
+					m_selectedSlotIndex = static_cast<int>(i);
+				}
+
+				ImGui::PopID();
+			}
+		}
+		ImGui::EndChild();
+
+		if (m_selectedSlotIndex >= 0 && m_selectedSlotIndex < static_cast<int>(m_emitters.size()))
+		{
+			ImGui::Separator();
+			ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.45f, 1.0f), "Layer Modules: %s", m_emitters[m_selectedSlotIndex].slotName.c_str());
+			DrawSingleEmitterSlotInspectorUI(gameContext, static_cast<size_t>(m_selectedSlotIndex));
+		}
+
+		ImGui::PopID();
 	}
 #endif
 }

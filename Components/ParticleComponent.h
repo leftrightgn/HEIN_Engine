@@ -58,7 +58,48 @@ namespace HEIN
 		Cone       = 0, ///< Directional cone around the impact / emission direction
 		Sphere     = 1, ///< Omnidirectional 3D sphere burst
 		Hemisphere = 2, ///< Upward-biased hemisphere burst
-		Point      = 3  ///< Exact point spawn (e.g., core flash or shock ring)
+		Point      = 3, ///< Exact point spawn (e.g., core flash or shock ring)
+		CircleRing = 4, ///< Uniform perimeter ring around spawnRadius on the local emitter plane
+		HexLattice = 5  ///< Deterministic pointy-top honeycomb hex grid around the emitter origin
+	};
+
+	/**
+	 * @enum ParticleOrientationMode
+	 * @brief Controls how each particle quad aligns in 3D space.
+	 */
+	enum class ParticleOrientationMode : int
+	{
+		BillboardCamera     = 0, ///< Always faces the active camera
+		VelocityStretched   = 1, ///< Aligned and elongated along particle velocity
+		WorldFlatXZ         = 2, ///< Flat horizontally on the ground XZ plane (magic circles, AoE runes)
+		EmitterForwardPlane = 3  ///< Locked perpendicular to the emitter forward direction (barrier shields, cast sigils)
+	};
+
+	/**
+	 * @enum ParticleImageRevealMode
+	 * @brief GPU procedural wipe and dissolve techniques for TexturedSprite image VFX emitters.
+	 */
+	enum class ParticleImageRevealMode : int
+	{
+		None             = 0, ///< Full image visible across lifetime
+		Clockwise        = 1, ///< Sweeps open clockwise around the center (0 -> 360 deg)
+		AntiClockwise    = 2, ///< Sweeps open counter-clockwise around the center
+		DualArcSymmetry  = 3, ///< Sweeps both left and right halves from top to bottom
+		RadialExpand     = 4, ///< Iris wipe expanding from center outward
+		RadialContract   = 5, ///< Iris wipe contracting from outer edge inward
+		LinearWipeLeft   = 6, ///< Linear directional wipe from left to right
+		LinearWipeBottom = 7, ///< Linear directional wipe from bottom to top
+		NoiseDissolve    = 8  ///< Procedural noise threshold dissolve / burn-in
+	};
+
+	/**
+	 * @enum ParticleImageAlphaMode
+	 * @brief Selects how TexturedSprite derives opacity from the loaded image texture.
+	 */
+	enum class ParticleImageAlphaMode : int
+	{
+		TextureAlpha     = 0, ///< Standard image RGBA alpha channel
+		LuminanceAsAlpha = 1  ///< Uses RGB brightness as alpha (ready for black-background sprites)
 	};
 
 	/**
@@ -99,7 +140,7 @@ namespace HEIN
 		float                        stretchFactor = 0.0f;
 		float                        randomSeed    = 0.0f;
 		uint32_t                     slotIndex     = 0;
-		float                        seedPadding   = 0.0f;
+		float                        spinSpeed     = 0.0f;
 	};
 
 	/**
@@ -116,6 +157,17 @@ namespace HEIN
 		DirectX::SimpleMath::Vector3 CameraForward;
 		float                        GravityAccel      = 9.8f;
 		DirectX::SimpleMath::Vector4 ShaderParams      = DirectX::SimpleMath::Vector4(1.0f, 1.85f, 0.78f, 0.0f);
+		DirectX::SimpleMath::Vector4 EmitterOrient     = DirectX::SimpleMath::Vector4(0.0f, 0.0f, 0.0f, 0.0f);
+		DirectX::SimpleMath::Vector3 PlaneRight        = DirectX::SimpleMath::Vector3::Right;
+		float                        VortexStrength    = 0.0f;
+		DirectX::SimpleMath::Vector3 PlaneUp           = DirectX::SimpleMath::Vector3::Up;
+		float                        UseMidColor       = 0.0f;
+		DirectX::SimpleMath::Vector4 MidColor          = DirectX::SimpleMath::Vector4::One;
+		DirectX::SimpleMath::Vector4 StyleFlags        = DirectX::SimpleMath::Vector4::Zero;
+		DirectX::SimpleMath::Vector4 ImageFxParams0    = DirectX::SimpleMath::Vector4(0.0f, 0.0f, 0.45f, 0.06f);
+		DirectX::SimpleMath::Vector4 ImageFxParams1    = DirectX::SimpleMath::Vector4::Zero;
+		DirectX::SimpleMath::Vector4 ImageUVParams     = DirectX::SimpleMath::Vector4(1.0f, 1.0f, 0.0f, 0.0f);
+		DirectX::SimpleMath::Vector4 ImageFlipParams   = DirectX::SimpleMath::Vector4(1.0f, 1.0f, 1.0f, 0.0f);
 	};
 
 	/**
@@ -162,8 +214,40 @@ namespace HEIN
 		DirectX::SimpleMath::Vector4 endColor     = DirectX::SimpleMath::Vector4(0.28f, 0.01f, 0.01f, 0.00f);
 		DirectX::SimpleMath::Vector4 shaderParams = DirectX::SimpleMath::Vector4(1.15f, 1.85f, 0.78f, 0.0f);
 
-		// - Runtime accumulator for continuous rate-over-time emission
-		float emissionAccumulator = 0.0f;
+		// - Orientation & Staged Sequence Module
+		ParticleOrientationMode      orientationMode       = ParticleOrientationMode::BillboardCamera;
+		DirectX::SimpleMath::Vector3 localRotationDeg      = DirectX::SimpleMath::Vector3::Zero;
+		float                        startDelay            = 0.0f;
+		bool                         lockShapeRadius       = false;
+		float                        scaleInPortion        = 0.0f;
+		float                        fadeOutStart          = 0.0f;
+		float                        rotationSpeedDeg      = 0.0f;
+		bool                         randomInitialRotation = false;
+		float                        radialVelocity        = 0.0f;
+		float                        vortexOrbitSpeed      = 0.0f;
+		bool                         useMidColor           = false;
+		DirectX::SimpleMath::Vector4 midColor              = DirectX::SimpleMath::Vector4(1.0f, 1.0f, 1.0f, 1.0f);
+
+		// - Textured Sprite Image VFX Module (Evaluated on GPU in Particle_PS.hlsl)
+		ParticleImageRevealMode      imageRevealMode       = ParticleImageRevealMode::None;
+		ParticleImageAlphaMode       imageAlphaMode        = ParticleImageAlphaMode::TextureAlpha;
+		bool                         imageReverseWipe      = false;
+		float                        imageRevealStart      = 0.0f;
+		float                        imageRevealEnd        = 0.45f;
+		float                        imageRevealSoftness   = 0.06f;
+		float                        imageRevealAngleDeg   = 0.0f;
+		float                        imageDissolveStrength = 0.0f;
+		float                        imageUVDistort        = 0.0f;
+		DirectX::SimpleMath::Vector2 imageUVScale          = DirectX::SimpleMath::Vector2::One;
+		DirectX::SimpleMath::Vector2 imageUVScroll         = DirectX::SimpleMath::Vector2::Zero;
+		int                          imageFlipbookCols     = 1;
+		int                          imageFlipbookRows     = 1;
+		float                        imageFlipbookCycles   = 1.0f;
+
+		// - Runtime accumulator & plane axes (not serialized)
+		float                        emissionAccumulator   = 0.0f;
+		DirectX::SimpleMath::Vector3 runtimeRight          = DirectX::SimpleMath::Vector3::Right;
+		DirectX::SimpleMath::Vector3 runtimeUp             = DirectX::SimpleMath::Vector3::Up;
 	};
 
 	/**
@@ -305,37 +389,60 @@ ActorManager* m_actorManager       = nullptr;
 uint32_t      m_registeredListenID = 0;
 std::string   m_assetPath;
 
-// - Module A: GPU Billboard Emitter Slots
-std::vector<ParticleEmitterSlot>     m_emitters;
-float                                m_impactHeightOffset = 8.5f;
-GPUParticlePool                      m_gameplayPool;
-Microsoft::WRL::ComPtr<ID3D11Buffer> m_cbParticleFrame;
+		struct PendingSlotEmission
+		{
+			size_t                       slotIndex           = 0;
+			float                        remainingDelay      = 0.0f;
+			DirectX::SimpleMath::Vector3 worldPos            = DirectX::SimpleMath::Vector3::Zero;
+			DirectX::SimpleMath::Vector3 dir                 = DirectX::SimpleMath::Vector3::UnitY;
+			DirectX::SimpleMath::Vector3 localOffset         = DirectX::SimpleMath::Vector3::Zero;
+			DirectX::SimpleMath::Vector3 localRotationDeg    = DirectX::SimpleMath::Vector3::Zero;
+			bool                         followOwnerActor    = false;
+			bool                         followOwnerForward  = false;
+			float                        intensityMultiplier = 1.0f;
+		};
 
-// - Module B: Ribbon / Trail Module
-ParticleTrailModule                  m_trail;
-TrailRingBuffer                      m_gameplayTrail;
-bool                                 m_isTrailEmitting = false;
-bool                                 m_alwaysEmitPreview = false;
+		// - Module A: GPU Billboard Emitter Slots
+		std::vector<ParticleEmitterSlot>     m_emitters;
+		std::vector<PendingSlotEmission>     m_pendingGameplayEmissions;
+		float                                m_impactHeightOffset = 8.5f;
+		GPUParticlePool                      m_gameplayPool;
+		Microsoft::WRL::ComPtr<ID3D11Buffer> m_cbParticleFrame;
+
+		// - Module B: Ribbon / Trail Module
+		ParticleTrailModule                  m_trail;
+		TrailRingBuffer                      m_gameplayTrail;
+		bool                                 m_isTrailEmitting = false;
+		bool                                 m_alwaysEmitPreview = false;
 		Microsoft::WRL::ComPtr<ID3D11Buffer> m_trailDynamicVB;
 		Microsoft::WRL::ComPtr<ID3D11Buffer> m_cbTrail;
 
 #if HEIN_WITH_EDITOR
 		// - Isolated Editor "Particle View" Studio State (Strictly decoupled from Scene View & Game View)
-		GPUParticlePool        m_previewPool;
-		TrailRingBuffer        m_previewTrail;
-		ParticleStudioSoloMode m_studioSoloMode      = ParticleStudioSoloMode::Auto;
-		int                    m_selectedSlotIndex   = 0;
-		std::string            m_previewCueFilter    = "OnDamage";
-		bool                   m_previewAutoLoop     = true;
-		float                  m_previewLoopInterval = 0.65f;
-		float                  m_previewLoopTimer    = 0.0f;
-		float                  m_previewTimeScale    = 1.0f;
-		float                  m_previewIntensity    = 1.0f;
-		float                  m_previewSlashPhase   = 0.0f;
-		float                  m_previewCamYaw       = 0.45f;
-		float                  m_previewCamPitch     = 0.30f;
-		float                  m_previewCamDist      = 24.0f;
-		DirectX::SimpleMath::Vector3 m_previewCamTarget = DirectX::SimpleMath::Vector3(0.0f, 2.0f, 0.0f);
+		GPUParticlePool                  m_previewPool;
+		TrailRingBuffer                  m_previewTrail;
+		std::vector<PendingSlotEmission> m_pendingPreviewEmissions;
+		ParticleStudioSoloMode           m_studioSoloMode      = ParticleStudioSoloMode::Auto;
+		int                              m_selectedSlotIndex   = 0;
+		std::string                      m_previewCueFilter    = "OnDamage";
+		bool                             m_previewAutoLoop     = true;
+		bool                             m_previewPaused       = false;
+		bool                             m_previewShowGrid     = true;
+		bool                             m_previewShowRefMesh  = false;
+		float                            m_previewBgColor[3]   = { 0.07f, 0.07f, 0.09f };
+		float                            m_previewLoopInterval = 0.65f;
+		float                            m_previewLoopTimer    = 0.0f;
+		float                            m_previewTimeScale    = 1.0f;
+		float                            m_previewIntensity    = 1.0f;
+		float                            m_previewSlashPhase   = 0.0f;
+		float                            m_previewCamYaw       = 0.45f;
+		float                            m_previewCamPitch     = 0.30f;
+		float                            m_previewCamDist      = 24.0f;
+		DirectX::SimpleMath::Vector3     m_previewCamTarget    = DirectX::SimpleMath::Vector3(0.0f, 2.0f, 0.0f);
+
+		void DrawVFXAssetToolbarUI(GameContext& gameContext);
+		bool DrawSingleEmitterSlotInspectorUI(GameContext& gameContext, size_t index);
+		void QueuePreviewSlotEmission(size_t slotIndex, const DirectX::SimpleMath::Vector3& baseDir);
 #endif
 
 		static void EnsureSharedResources(ID3D11Device* device);
@@ -347,15 +454,32 @@ bool                                 m_alwaysEmitPreview = false;
 		void EnsureTrailGPUResources(ID3D11Device* device);
 		void RegisterToWielderMessages();
 
+		static void ComputeOrthonormalBasis(
+			const DirectX::SimpleMath::Vector3& forwardDir,
+			DirectX::SimpleMath::Vector3& outRight,
+			DirectX::SimpleMath::Vector3& outUp
+		);
+
+		void ProcessPendingEmissions(
+			std::vector<PendingSlotEmission>& queue,
+			GPUParticlePool& pool,
+			float deltaTime
+		);
+
 		void SpawnSlotIntoPool(
 			GPUParticlePool& pool,
 			size_t slotIndex,
 			const DirectX::SimpleMath::Vector3& worldPos,
 			const DirectX::SimpleMath::Vector3& dir,
 			float intensityMultiplier,
-			int overrideCount = -1
+			int overrideCount = -1,
+			const DirectX::SimpleMath::Vector3& extraRotationDeg = DirectX::SimpleMath::Vector3::Zero
 		);
 
+		void DispatchCueEmission(
+			const std::string& cueName,
+			const PendingSlotEmission& basePending
+		);
 		void DrawParticlePool(
 			ID3D11Device* device,
 			ID3D11DeviceContext* context,
@@ -413,23 +537,43 @@ void EmitCue(
 	const std::string& cueName,
 	const DirectX::SimpleMath::Vector3& worldPos,
 	const DirectX::SimpleMath::Vector3& impactDir = DirectX::SimpleMath::Vector3::UnitY,
-	float intensityMultiplier = 1.0f
+	float intensityMultiplier = 1.0f,
+	const DirectX::SimpleMath::Vector3& localRotationDeg = DirectX::SimpleMath::Vector3::Zero
+);
+
+void EmitCueFollowingActor(
+	const std::string& cueName,
+	const DirectX::SimpleMath::Vector3& localOffset = DirectX::SimpleMath::Vector3::Zero,
+	bool useActorForward = false,
+	float intensityMultiplier = 1.0f,
+	const DirectX::SimpleMath::Vector3& localRotationDeg = DirectX::SimpleMath::Vector3::Zero
 );
 
 void EmitSlot(
 	size_t slotIndex,
 	const DirectX::SimpleMath::Vector3& worldPos,
 	const DirectX::SimpleMath::Vector3& impactDir = DirectX::SimpleMath::Vector3::UnitY,
-	float intensityMultiplier = 1.0f
+	float intensityMultiplier = 1.0f,
+	const DirectX::SimpleMath::Vector3& localRotationDeg = DirectX::SimpleMath::Vector3::Zero
+);
+
+static void ResolveActorEmitTransform(
+	Actor* owner,
+	const DirectX::SimpleMath::Vector3& localOffset,
+	bool useActorForward,
+	DirectX::SimpleMath::Vector3& outWorldPos,
+	DirectX::SimpleMath::Vector3& outEmitDir
 );
 
 void Clear();
-
 // - Emitter Slot Presets (Data-Driven Asset Loaders)
 void ApplyDefaultCombatPreset();
 void ApplySoulGhostPreset();
 void ApplyStoneDebrisPreset();
 void ApplyFireEmberPreset();
+void ApplyStagedMagicCirclePreset();
+void ApplyHexShieldPreset();
+void ApplyMeteorVFXPreset();
 
 // - Ribbon / Trail Module API & Presets
 ParticleTrailModule& GetTrailModule() { return m_trail; }
@@ -475,6 +619,11 @@ void SetOffsets(const DirectX::SimpleMath::Vector3& baseLocal, const DirectX::Si
 			const DirectX::SimpleMath::Matrix& previewProj
 		);
 		void DrawParticleViewportOverlayUI(GameContext& gameContext, const ImVec2& contentPos, const ImVec2& contentSize);
+		void DrawParticleStudioEditorUI(GameContext& gameContext);
+
+		bool IsPreviewGridVisible() const { return m_previewShowGrid; }
+		bool IsPreviewPaused() const { return m_previewPaused; }
+		const float* GetPreviewBgColor() const { return m_previewBgColor; }
 
 		float& GetPreviewCamYaw() { return m_previewCamYaw; }
 		float& GetPreviewCamPitch() { return m_previewCamPitch; }

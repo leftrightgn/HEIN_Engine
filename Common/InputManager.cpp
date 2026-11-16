@@ -37,6 +37,15 @@ namespace HEIN
 		s_actionBindings[InputAction::EditorToggle] = { InputBinding::FromKey(DirectX::Keyboard::Keys::F3) };
 		s_actionBindings[InputAction::HitboxDebugToggle] = { InputBinding::FromKey(DirectX::Keyboard::Keys::F1) };
 		s_actionBindings[InputAction::Escape] = { InputBinding::FromKey(DirectX::Keyboard::Keys::Escape) };
+
+		s_actionBindings[InputAction::CycleSpell] = {
+			InputBinding::FromKey(DirectX::Keyboard::Keys::R),
+			InputBinding::FromKey(DirectX::Keyboard::Keys::Up)
+		};
+		s_actionBindings[InputAction::SpellSlot1] = { InputBinding::FromKey(DirectX::Keyboard::Keys::D1) };
+		s_actionBindings[InputAction::SpellSlot2] = { InputBinding::FromKey(DirectX::Keyboard::Keys::D2) };
+		s_actionBindings[InputAction::SpellSlot3] = { InputBinding::FromKey(DirectX::Keyboard::Keys::D3) };
+		s_actionBindings[InputAction::SpellSlot4] = { InputBinding::FromKey(DirectX::Keyboard::Keys::D4) };
 	}
 
 	void InputManager::BindAction(InputAction action, DirectX::Keyboard::Keys key)
@@ -306,5 +315,36 @@ namespace HEIN
 		{
 			messenger->Notify(playerID, Message::PLAYER_ACTION_JUMP);
 		}
+
+		// Tap R / Up cycles to next spell; holding >= 0.45s resets directly to Slot 1
+		if (WasActionPressed(gameContext, InputAction::CycleSpell))
+		{
+			m_cycleSpellHoldTimer = 0.0f;
+			m_cycleSpellResetFired = false;
+		}
+		if (IsActionDown(gameContext, InputAction::CycleSpell))
+		{
+			const float dt = static_cast<float>(gameContext.timer.GetElapsedSeconds());
+			m_cycleSpellHoldTimer += (dt > 0.0f && dt < 0.25f) ? dt : 0.016f;
+			if (!m_cycleSpellResetFired && m_cycleSpellHoldTimer >= 0.45f)
+			{
+				m_cycleSpellResetFired = true;
+				messenger->Notify(playerID, Message::PLAYER_RESET_SPELL_SLOT);
+			}
+		}
+		if (WasActionReleased(gameContext, InputAction::CycleSpell))
+		{
+			if (!m_cycleSpellResetFired)
+			{
+				messenger->Notify(playerID, Message::PLAYER_CYCLE_SPELL);
+			}
+			m_cycleSpellHoldTimer = 0.0f;
+			m_cycleSpellResetFired = false;
+		}
+
+		if (WasActionPressed(gameContext, InputAction::SpellSlot1)) messenger->Notify(playerID, Message::PLAYER_SELECT_SPELL_1);
+		if (WasActionPressed(gameContext, InputAction::SpellSlot2)) messenger->Notify(playerID, Message::PLAYER_SELECT_SPELL_2);
+		if (WasActionPressed(gameContext, InputAction::SpellSlot3)) messenger->Notify(playerID, Message::PLAYER_SELECT_SPELL_3);
+		if (WasActionPressed(gameContext, InputAction::SpellSlot4)) messenger->Notify(playerID, Message::PLAYER_SELECT_SPELL_4);
 	}
 }

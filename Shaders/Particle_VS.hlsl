@@ -1,8 +1,8 @@
 //--------------------------------------------------------------------------------------
 // Particle_VS.hlsl
 // Universal Stateless GPU Particle Vertex Shader (StructuredBuffer + SV_VertexID)
-// Evaluates closed-form drag + gravity kinematics and expands camera-aligned /
-// velocity-stretched billboard quads entirely on the GPU with zero CPU loop.
+// Evaluates closed-form drag + gravity kinematics and expands 3D-oriented /
+// spinning quads entirely on the GPU with zero CPU loop.
 //--------------------------------------------------------------------------------------
 #include "Particle_Common.hlsli"
 
@@ -35,12 +35,15 @@ VSOutput main(uint vertexID : SV_VertexID)
         return output;
     }
 
-    float normAge = saturate(age / p.Lifetime);
+    float normAge    = saturate(age / p.Lifetime);
+    float orientMode = EmitterOrient.x;
+    float scaleIn    = EmitterOrient.y;
+    float fadeStart  = EmitterOrient.w;
 
     // Closed-form analytic integration of exponential air drag + gravity:
     // dv/dt = -k * v + g
     float k = max(p.Drag, 0.0f);
-    float3 worldPos;
+    float3 disp;
     float3 instVel;
     float3 gravityVec = float3(0.0f, -GravityAccel * p.GravityScale, 0.0f);
 
@@ -48,49 +51,118 @@ VSOutput main(uint vertexID : SV_VertexID)
     {
         float expTerm = exp(-k * age);
         float integ   = (1.0f - expTerm) / k;
-        worldPos = p.SpawnPos
-                 + p.InitialVel * integ
-                 + gravityVec * ((age - integ) / k);
-        instVel  = p.InitialVel * expTerm
-                 + gravityVec * integ;
+        disp    = p.InitialVel * integ + gravityVec * ((age - integ) / k);
+        instVel = p.InitialVel * expTerm + gravityVec * integ;
     }
     else
     {
-        worldPos = p.SpawnPos
-                 + p.InitialVel * age
-                 + 0.5f * gravityVec * (age * age);
-        instVel  = p.InitialVel + gravityVec * age;
+        disp    = p.InitialVel * age + 0.5f * gravityVec * (age * age);
+        instVel = p.InitialVel + gravityVec * age;
     }
 
-    float radius = lerp(p.StartSize, p.EndSize, normAge);
-    float4 color = lerp(p.StartColor, p.EndColor, normAge);
-
-    float3 axisLong = CameraUp * radius;
-    float3 axisLat  = CameraRight * radius;
-
-    float speedSq = dot(instVel, instVel);
-    if (p.StretchFactor > 0.0001f && speedSq > 0.01f)
+    if (abs(VortexStrength) > 0.0001f)
     {
-        float speed = sqrt(speedSq);
-        float3 velDir = instVel / speed;
-        float3 side = cross(CameraForward, velDir);
-        float sideLenSq = dot(side, side);
-        if (sideLenSq < 0.0001f)
+        float3 vortexAxis = (orientMode > 2.5f && dot(PlaneRight, PlaneRight) > 0.0001f && dot(PlaneUp, PlaneUp) > 0.0001f)
+                          ? normalize(cross(PlaneRight, PlaneUp))
+                          : float3(0.0f, 1.0f, 0.0f);
+        float angle = VortexStrength * age;
+        float vs, vc;
+        sincos(angle, vs, vc);
+        disp    = disp * vc + cross(vortexAxis, disp) * vs + vortexAxis * dot(vortexAxis, disp) * (1.0f - vc);
+        instVel = instVel * vc + cross(vortexAxis, instVel) * vs + vortexAxis * dot(vortexAxis, instVel) * (1.0f - vc);
+    }
+
+    float3 worldPos = p.SpawnPos + disp;
+
+    float radius = lerp(p.StartSize, p.EndSize, normAge);
+    if (scaleIn > 0.001f && normAge < scaleIn)
+    {
+        radius *= smoothstep(0.0f, scaleIn, normAge);
+    }
+
+    float4 color;
+    if (UseMidColor > 0.5f)
+    {
+        color = (normAge < 0.5f)
+              ? lerp(p.StartColor, MidColor, normAge * 2.0f)
+              : lerp(MidColor, p.EndColor, (normAge - 0.5f) * 2.0f);
+    }
+    else
+    {
+        color = lerp(p.StartColor, p.EndColor, normAge);
+    }
+
+    if (fadeStart > 0.001f && fadeStart < 0.999f)
+    {
+        float plateauAlpha = (UseMidColor > 0.5f)
+                           ? lerp(p.StartColor.a, MidColor.a, saturate(normAge / fadeStart))
+                           : p.StartColor.a;
+        if (normAge >= fadeStart)
         {
-            side = CameraRight;
+            float tFade = saturate((normAge - fadeStart) / max(1.0f - fadeStart, 0.001f));
+            float holdEndAlpha = (UseMidColor > 0.5f) ? MidColor.a : p.StartColor.a;
+            color.a = lerp(holdEndAlpha, p.EndColor.a, smoothstep(0.0f, 1.0f, tFade));
         }
         else
         {
-            side *= rsqrt(sideLenSq);
+            color.a = plateauAlpha;
         }
 
-        float stretchedLength = radius * (1.0f + p.StretchFactor * speed);
-        axisLong = velDir * stretchedLength;
-        axisLat  = side * radius;
+        if (scaleIn > 0.001f && normAge < scaleIn)
+        {
+            color.a *= smoothstep(0.0f, scaleIn, normAge);
+        }
     }
 
+    float3 axisLat  = CameraRight * radius;
+    float3 axisLong = CameraUp * radius;
+    float speedSq   = dot(instVel, instVel);
+
+    if (orientMode < 0.5f)
+    {
+        if (p.StretchFactor > 0.0001f && speedSq > 0.01f)
+        {
+            float speed = sqrt(speedSq);
+            float3 velDir = instVel / speed;
+            float3 side = cross(CameraForward, velDir);
+            float sideLenSq = dot(side, side);
+            side = (sideLenSq < 0.0001f) ? CameraRight : (side * rsqrt(sideLenSq));
+            axisLong = velDir * (radius * (1.0f + p.StretchFactor * speed));
+            axisLat  = side * radius;
+        }
+    }
+    else if (orientMode < 1.5f)
+    {
+        if (speedSq > 0.0001f)
+        {
+            float speed = sqrt(speedSq);
+            float3 velDir = instVel / speed;
+            float3 side = cross(CameraForward, velDir);
+            float sideLenSq = dot(side, side);
+            side = (sideLenSq < 0.0001f) ? CameraRight : (side * rsqrt(sideLenSq));
+            axisLong = velDir * (radius * max(1.0f, 1.0f + p.StretchFactor * speed));
+            axisLat  = side * radius;
+        }
+    }
+    else
+    {
+        float rightLenSq = dot(PlaneRight, PlaneRight);
+        float upLenSq    = dot(PlaneUp, PlaneUp);
+        float3 safeRight = (rightLenSq > 0.0001f) ? (PlaneRight * rsqrt(rightLenSq)) : CameraRight;
+        float3 safeUp    = (upLenSq > 0.0001f)    ? (PlaneUp * rsqrt(upLenSq))       : CameraUp;
+        axisLat  = safeRight * radius;
+        axisLong = safeUp * radius;
+    }
     float2 corner = kQuadCorners[cornerIndex];
-    float3 cornerWorldPos = worldPos + axisLat * corner.x + axisLong * corner.y;
+    float rollAngle = p.SpinSpeed * age + (StyleFlags.x > 0.5f ? p.RandomSeed * 6.2831853f : 0.0f);
+    float rs, rc;
+    sincos(rollAngle, rs, rc);
+    float2 rotCorner = float2(
+        corner.x * rc - corner.y * rs,
+        corner.x * rs + corner.y * rc
+    );
+
+    float3 cornerWorldPos = worldPos + axisLat * rotCorner.x + axisLong * rotCorner.y;
 
     output.Pos      = mul(float4(cornerWorldPos, 1.0f), ViewProj);
     output.Color    = color;

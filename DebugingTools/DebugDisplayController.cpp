@@ -477,9 +477,6 @@ namespace HEIN
             int targetW = std::max(1, static_cast<int>(vp.Width));
             int targetH = std::max(1, static_cast<int>(vp.Height));
             m_particleRenderTarget.Resize(device, targetW, targetH);
-            const float particleClearColor[4] = { 0.08f, 0.08f, 0.10f, 1.0f };
-            m_particleRenderTarget.Begin(context, particleClearColor);
-
             HEIN::Actor* selectedActor = m_debugUI.GetSelectedActor();
             HEIN::ParticleComponent* particleComp = selectedActor ? selectedActor->GetComponent<HEIN::ParticleComponent>() : nullptr;
             if (!particleComp && selectedActor)
@@ -493,6 +490,16 @@ namespace HEIN
                     }
                 }
             }
+
+            float particleClearColor[4] = { 0.08f, 0.08f, 0.10f, 1.0f };
+            if (particleComp)
+            {
+                const float* bg = particleComp->GetPreviewBgColor();
+                particleClearColor[0] = bg[0];
+                particleClearColor[1] = bg[1];
+                particleClearColor[2] = bg[2];
+            }
+            m_particleRenderTarget.Begin(context, particleClearColor);
 
             if (particleComp)
             {
@@ -512,7 +519,7 @@ namespace HEIN
                 DirectX::SimpleMath::Vector3 eye(camX, camY, camZ);
                 DirectX::SimpleMath::Matrix previewView = DirectX::SimpleMath::Matrix::CreateLookAt(eye, target, DirectX::SimpleMath::Vector3::UnitY);
 
-                if (gameContext.debugRenderer)
+                if (gameContext.debugRenderer && particleComp->IsPreviewGridVisible())
                 {
                     gameContext.debugRenderer->Begin(previewView, previewProj);
                     gameContext.debugRenderer->DrawGrid(
