@@ -21,7 +21,10 @@
 #include <cmath>
 #include <random>
 #include <algorithm>
+#include <filesystem>
 #include <fstream>
+#include <iomanip>
+#include <sstream>
 
 #if HEIN_WITH_EDITOR
 #include <ImGui/imgui.h>
@@ -43,7 +46,64 @@ namespace HEIN
 
 	static std::unordered_map<std::string, Microsoft::WRL::ComPtr<ID3D11PixelShader>>        s_customPixelShaders;
 	static std::unordered_map<std::string, Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>> s_customTextureSRVs;
+	static std::unordered_map<std::string, std::vector<ParticleEmitterSlot>>                 s_vfxAssetCache;
 	static ID3D11Device*                                                                    s_cachedDevice = nullptr;
+
+	static std::string NormalizeVFXAssetPath(std::string path)
+	{
+		std::replace(path.begin(), path.end(), '\\', '/');
+		if (path.rfind("Dual/", 0) == 0)
+		{
+			path = path.substr(5);
+		}
+		else if (path.rfind("../Dual/", 0) == 0)
+		{
+			path = path.substr(8);
+		}
+		return path;
+	}
+
+	static DirectX::SimpleMath::Vector4 TintColorPreserveLuminance(
+		const DirectX::SimpleMath::Vector4& baseColor,
+		const DirectX::SimpleMath::Vector4& tint)
+	{
+		const float lum = std::clamp(baseColor.x * 0.299f + baseColor.y * 0.587f + baseColor.z * 0.114f, 0.25f, 1.25f);
+		const float scale = 0.45f + 0.55f * lum;
+		return DirectX::SimpleMath::Vector4(
+			tint.x * scale,
+			tint.y * scale,
+			tint.z * scale,
+			baseColor.w * tint.w
+		);
+	}
+
+	static void ApplyColorOverrideToSlot(
+		ParticleEmitterSlot& slot,
+		const DirectX::SimpleMath::Vector4& tint)
+	{
+		slot.startColor = TintColorPreserveLuminance(slot.startColor, tint);
+		slot.midColor   = TintColorPreserveLuminance(slot.midColor, tint);
+		slot.endColor   = TintColorPreserveLuminance(slot.endColor, tint);
+	}
+
+	static std::string MakeRuntimeSlotGroupKey(
+		const std::string& assetPath,
+		const std::string& cueName,
+		const DirectX::SimpleMath::Vector4* colorOverride)
+	{
+		std::ostringstream oss;
+		oss << NormalizeVFXAssetPath(assetPath) << "|" << cueName << "|";
+		if (colorOverride)
+		{
+			oss << std::fixed << std::setprecision(3)
+				<< colorOverride->x << "," << colorOverride->y << "," << colorOverride->z << "," << colorOverride->w;
+		}
+		else
+		{
+			oss << "raw";
+		}
+		return oss.str();
+	}
 
 	static std::wstring ToWideString(const std::string& str)
 	{
@@ -616,28 +676,14 @@ namespace HEIN
 
 	void ParticleComponent::Clear()
 	{
-		for (auto& s : m_gameplayPool.cpuSeeds)
-		{
-			s.lifetime  = 0.0f;
-			s.spawnTime = -1000.0f;
-		}
-		m_gameplayPool.nextCursor     = 0;
-		m_gameplayPool.activeCount    = 0;
-		m_gameplayPool.highWaterCount = 0;
-		m_gameplayPool.gpuDirty       = true;
+		m_gameplayPool.Reset();
 		m_gameplayTrail.Clear();
 		m_pendingGameplayEmissions.clear();
+		ClearAdHocCueInstances();
 
 #if HEIN_WITH_EDITOR
-		for (auto& s : m_previewPool.cpuSeeds)
-		{
-			s.lifetime  = 0.0f;
-			s.spawnTime = -1000.0f;
-		}
-		m_previewPool.nextCursor     = 0;
-		m_previewPool.activeCount    = 0;
-		m_previewPool.highWaterCount = 0;
-		m_previewPool.gpuDirty       = true;
+		m_previewPool.Reset();
+		m_previewAdHocPool.Reset();
 		m_previewTrail.Clear();
 		m_pendingPreviewEmissions.clear();
 #endif
@@ -663,6 +709,37 @@ namespace HEIN
 		}
 	}
 
+	static void ResolveActorRigidAnchor(
+		Actor* owner,
+		DirectX::SimpleMath::Vector3& outPos,
+		DirectX::SimpleMath::Vector3& outRight,
+		DirectX::SimpleMath::Vector3& outUp,
+		DirectX::SimpleMath::Vector3& outFwd)
+	{
+		outPos   = DirectX::SimpleMath::Vector3::Zero;
+		outUp    = DirectX::SimpleMath::Vector3::UnitY;
+		outFwd   = DirectX::SimpleMath::Vector3::UnitZ;
+		outRight = outFwd.Cross(outUp);
+		outRight.Normalize();
+
+		if (owner)
+		{
+			if (auto* transform = owner->GetComponent<TransformComponent>())
+			{
+				const DirectX::SimpleMath::Matrix worldMat = transform->GetWorldMatrix();
+				outPos = worldMat.Translation();
+				outFwd = worldMat.Forward();
+				outFwd.y = 0.0f;
+				if (outFwd.LengthSquared() > 0.0001f) outFwd.Normalize();
+				else outFwd = DirectX::SimpleMath::Vector3::UnitZ;
+
+				outRight = outFwd.Cross(outUp);
+				if (outRight.LengthSquared() > 0.0001f) outRight.Normalize();
+				else outRight = DirectX::SimpleMath::Vector3::Right;
+			}
+		}
+	}
+
 	void ParticleComponent::ComputeOrthonormalBasis(
 		const DirectX::SimpleMath::Vector3& forwardDir,
 		DirectX::SimpleMath::Vector3& outRight,
@@ -679,14 +756,14 @@ namespace HEIN
 			? DirectX::SimpleMath::Vector3::UnitZ
 			: DirectX::SimpleMath::Vector3::UnitY;
 
-		outRight = upRef.Cross(fwd);
+		outRight = fwd.Cross(upRef);
 		if (outRight.LengthSquared() < 0.0001f)
 		{
 			outRight = DirectX::SimpleMath::Vector3::Right;
 		}
 		outRight.Normalize();
 
-		outUp = fwd.Cross(outRight);
+		outUp = outRight.Cross(fwd);
 		outUp.Normalize();
 	}
 
@@ -705,19 +782,50 @@ namespace HEIN
 				PendingSlotEmission entry = queue[i];
 				queue.erase(queue.begin() + static_cast<ptrdiff_t>(i));
 
+				const ParticleEmitterSlot* slotPtr = GetSlotConst(entry.slotIndex);
+				const bool hasValidSlot = (slotPtr != nullptr);
+				const bool isForwardSlot = hasValidSlot
+					&& (slotPtr->orientationMode == ParticleOrientationMode::EmitterForwardPlane);
+				const bool isAttachedSlot = hasValidSlot
+					&& slotPtr->attachToOwner
+					&& (m_owner != nullptr);
+
 				DirectX::SimpleMath::Vector3 emitPos = entry.worldPos;
 				DirectX::SimpleMath::Vector3 emitDir = entry.dir;
+				bool isLocalActorSpace = false;
+
 				if (entry.followOwnerActor && m_owner)
 				{
-					DirectX::SimpleMath::Vector3 resolvedDir = entry.dir;
-					ResolveActorEmitTransform(m_owner, entry.localOffset, entry.followOwnerForward, emitPos, resolvedDir);
-					if (entry.followOwnerForward)
+					const bool resolveForward = entry.followOwnerForward || isForwardSlot;
+					if (isAttachedSlot)
 					{
-						emitDir = resolvedDir;
+						emitPos = entry.localOffset;
+						emitDir = resolveForward
+							? DirectX::SimpleMath::Vector3::UnitZ
+							: DirectX::SimpleMath::Vector3::UnitY;
+						isLocalActorSpace = true;
+					}
+					else
+					{
+						DirectX::SimpleMath::Vector3 resolvedDir = entry.dir;
+						ResolveActorEmitTransform(m_owner, entry.localOffset, resolveForward, emitPos, resolvedDir);
+						if (resolveForward)
+						{
+							emitDir = resolvedDir;
+						}
 					}
 				}
 
-				SpawnSlotIntoPool(pool, entry.slotIndex, emitPos, emitDir, entry.intensityMultiplier, -1, entry.localRotationDeg);
+				SpawnSlotIntoPool(
+					pool,
+					entry.slotIndex,
+					emitPos,
+					emitDir,
+					entry.intensityMultiplier,
+					-1,
+					entry.localRotationDeg,
+					isLocalActorSpace
+				);
 			}
 			else
 			{
@@ -744,26 +852,75 @@ namespace HEIN
 				int toSpawn = static_cast<int>(std::floor(slot.emissionAccumulator));
 				slot.emissionAccumulator -= static_cast<float>(toSpawn);
 
+				const bool isForwardSlot = (slot.orientationMode == ParticleOrientationMode::EmitterForwardPlane);
 				DirectX::SimpleMath::Vector3 worldPos = DirectX::SimpleMath::Vector3::Zero;
-				DirectX::SimpleMath::Vector3 emitDir = DirectX::SimpleMath::Vector3::UnitY;
-				if (auto* transform = m_owner->GetComponent<TransformComponent>())
+				DirectX::SimpleMath::Vector3 emitDir  = DirectX::SimpleMath::Vector3::UnitY;
+				bool isLocalActorSpace = false;
+
+				if (slot.attachToOwner && m_owner)
 				{
-					const DirectX::SimpleMath::Matrix worldMat = transform->GetWorldMatrix();
-					worldPos = worldMat.Translation();
-					if (slot.orientationMode == ParticleOrientationMode::EmitterForwardPlane)
+					emitDir = isForwardSlot
+						? DirectX::SimpleMath::Vector3::UnitZ
+						: DirectX::SimpleMath::Vector3::UnitY;
+					isLocalActorSpace = true;
+				}
+				else
+				{
+					DirectX::SimpleMath::Vector3 aPos, aRight, aUp, aFwd;
+					ResolveActorRigidAnchor(m_owner, aPos, aRight, aUp, aFwd);
+					worldPos = aPos;
+					if (isForwardSlot)
 					{
-						emitDir = worldMat.Forward();
-						emitDir.y = 0.0f;
-						if (emitDir.LengthSquared() < 0.0001f) emitDir = DirectX::SimpleMath::Vector3::UnitZ;
+						emitDir = aFwd;
+					}
+					else
+					{
+						worldPos.y += m_impactHeightOffset;
 					}
 				}
-				if (slot.orientationMode != ParticleOrientationMode::EmitterForwardPlane)
-				{
-					worldPos.y += m_impactHeightOffset;
-				}
 
-				SpawnSlotIntoPool(m_gameplayPool, i, worldPos, emitDir, 1.0f, toSpawn);
+				SpawnSlotIntoPool(
+					m_gameplayPool,
+					i,
+					worldPos,
+					emitDir,
+					1.0f,
+					toSpawn,
+					DirectX::SimpleMath::Vector3::Zero,
+					isLocalActorSpace
+				);
 			}
+		}
+	}
+
+	void ParticleComponent::UpdatePoolActiveCounts(GPUParticlePool& pool) const
+	{
+		const size_t totalSlots = GetTotalSlotCount();
+		pool.slotActiveCounts.assign(totalSlots, 0);
+
+		const size_t scanLimit = (std::min)(pool.highWaterCount, kMaxParticles);
+		size_t activeCount = 0;
+		size_t maxActiveIdxPlusOne = 0;
+		for (size_t i = 0; i < scanLimit; ++i)
+		{
+			const auto& seed = pool.cpuSeeds[i];
+			const float age = pool.simTime - seed.spawnTime;
+			if (seed.lifetime > 0.001f && age >= 0.0f && age < seed.lifetime)
+			{
+				++activeCount;
+				maxActiveIdxPlusOne = i + 1;
+				if (seed.slotIndex < totalSlots)
+				{
+					++pool.slotActiveCounts[seed.slotIndex];
+				}
+			}
+		}
+
+		pool.activeCount = activeCount;
+		if (activeCount == 0)
+		{
+			pool.highWaterCount = 0;
+			pool.nextCursor = 0;
 		}
 	}
 
@@ -773,18 +930,8 @@ namespace HEIN
 
 		m_gameplayPool.simTime += deltaTime;
 
-		// - Count Active Billboard Particles
-		size_t activeCount = 0;
-		for (size_t i = 0; i < kMaxParticles; ++i)
-		{
-			const auto& seed = m_gameplayPool.cpuSeeds[i];
-			float age = m_gameplayPool.simTime - seed.spawnTime;
-			if (seed.lifetime > 0.001f && age >= 0.0f && age < seed.lifetime)
-			{
-				++activeCount;
-			}
-		}
-		m_gameplayPool.activeCount = activeCount;
+		// - Count Active Billboard Particles & Per-Slot Counts
+		UpdatePoolActiveCounts(m_gameplayPool);
 
 		// - Ribbon Trail Module LateUpdate (Only active if trail module enabled)
 		if (!m_trail.enabled) return;
@@ -912,6 +1059,34 @@ namespace HEIN
 		outEmitForward.Normalize();
 	}
 
+	ParticleEmitterSlot* ParticleComponent::GetSlotMutable(size_t unifiedIndex) noexcept
+	{
+		if (unifiedIndex < m_emitters.size())
+		{
+			return &m_emitters[unifiedIndex];
+		}
+		const size_t runtimeIdx = unifiedIndex - m_emitters.size();
+		if (runtimeIdx < m_runtimeSlots.size())
+		{
+			return &m_runtimeSlots[runtimeIdx];
+		}
+		return nullptr;
+	}
+
+	const ParticleEmitterSlot* ParticleComponent::GetSlotConst(size_t unifiedIndex) const noexcept
+	{
+		if (unifiedIndex < m_emitters.size())
+		{
+			return &m_emitters[unifiedIndex];
+		}
+		const size_t runtimeIdx = unifiedIndex - m_emitters.size();
+		if (runtimeIdx < m_runtimeSlots.size())
+		{
+			return &m_runtimeSlots[runtimeIdx];
+		}
+		return nullptr;
+	}
+
 	void ParticleComponent::SpawnSlotIntoPool(
 		GPUParticlePool& pool,
 		size_t slotIndex,
@@ -919,11 +1094,12 @@ namespace HEIN
 		const DirectX::SimpleMath::Vector3& dir,
 		float intensityMultiplier,
 		int overrideCount,
-		const DirectX::SimpleMath::Vector3& extraRotationDeg)
+		const DirectX::SimpleMath::Vector3& extraRotationDeg,
+		bool spawnIsActorLocal)
 	{
-		if (slotIndex >= m_emitters.size()) return;
-		auto& slot = m_emitters[slotIndex];
-		if (!slot.enabled) return;
+		ParticleEmitterSlot* slotPtr = GetSlotMutable(slotIndex);
+		if (!slotPtr || !slotPtr->enabled) return;
+		auto& slot = *slotPtr;
 
 		float clampedIntensity = std::clamp(intensityMultiplier, 0.35f, 3.0f);
 		DirectX::SimpleMath::Vector3 baseDir = dir;
@@ -933,22 +1109,81 @@ namespace HEIN
 		}
 		baseDir.Normalize();
 
-		DirectX::SimpleMath::Vector3 anchorRight, anchorUp;
-		ComputeOrthonormalBasis(baseDir, anchorRight, anchorUp);
+		const bool isForwardPlane  = (slot.orientationMode == ParticleOrientationMode::EmitterForwardPlane);
+		const bool isAttachedLocal = slot.attachToOwner && (&pool == &m_gameplayPool) && (m_owner != nullptr);
 
-		const bool isForwardPlane = (slot.orientationMode == ParticleOrientationMode::EmitterForwardPlane);
-		const DirectX::SimpleMath::Vector3 originWorld = isForwardPlane
-			? (worldPos + anchorRight * slot.localOffset.x + anchorUp * slot.localOffset.y + baseDir * slot.localOffset.z)
-			: (worldPos + slot.localOffset);
+		DirectX::SimpleMath::Vector3 emitBasePos = worldPos;
+		DirectX::SimpleMath::Vector3 anchorRight = DirectX::SimpleMath::Vector3::Right;
+		DirectX::SimpleMath::Vector3 anchorUp    = DirectX::SimpleMath::Vector3::UnitY;
+		DirectX::SimpleMath::Vector3 anchorFwd   = DirectX::SimpleMath::Vector3::UnitZ;
+
+		if (isAttachedLocal)
+		{
+			if (!spawnIsActorLocal)
+			{
+				DirectX::SimpleMath::Vector3 aPos, aRight, aUp, aFwd;
+				ResolveActorRigidAnchor(m_owner, aPos, aRight, aUp, aFwd);
+				const DirectX::SimpleMath::Vector3 relPos = worldPos - aPos;
+				emitBasePos = DirectX::SimpleMath::Vector3(
+					relPos.Dot(aRight),
+					relPos.Dot(aUp),
+					relPos.Dot(aFwd)
+				);
+				DirectX::SimpleMath::Vector3 localDir(
+					baseDir.Dot(aRight),
+					baseDir.Dot(aUp),
+					baseDir.Dot(aFwd)
+				);
+				if (localDir.LengthSquared() > 0.0001f)
+				{
+					localDir.Normalize();
+					baseDir = localDir;
+				}
+				else
+				{
+					baseDir = DirectX::SimpleMath::Vector3::UnitZ;
+				}
+			}
+
+			// Canonical actor-local coordinates map (Right, Up, Fwd) directly through AnchorWorld.
+			if ((baseDir - DirectX::SimpleMath::Vector3::UnitZ).LengthSquared() < 0.0001f)
+			{
+				anchorRight = DirectX::SimpleMath::Vector3::Right;
+				anchorUp    = DirectX::SimpleMath::Vector3::UnitY;
+				anchorFwd   = DirectX::SimpleMath::Vector3::UnitZ;
+			}
+			else
+			{
+				DirectX::SimpleMath::Vector3 upRef = (std::abs(baseDir.y) > 0.95f)
+					? DirectX::SimpleMath::Vector3::UnitZ
+					: DirectX::SimpleMath::Vector3::UnitY;
+				anchorRight = upRef.Cross(baseDir);
+				if (anchorRight.LengthSquared() < 0.0001f) anchorRight = DirectX::SimpleMath::Vector3::Right;
+				anchorRight.Normalize();
+				anchorUp  = baseDir.Cross(anchorRight);
+				anchorUp.Normalize();
+				anchorFwd = baseDir;
+			}
+		}
+		else
+		{
+			ComputeOrthonormalBasis(baseDir, anchorRight, anchorUp);
+			anchorFwd = baseDir;
+		}
+
+		const bool useLocalAxes = isAttachedLocal || isForwardPlane || slot.attachToOwner;
+		const DirectX::SimpleMath::Vector3 originWorld = useLocalAxes
+			? (emitBasePos + anchorRight * slot.localOffset.x + anchorUp * slot.localOffset.y + anchorFwd * slot.localOffset.z)
+			: (emitBasePos + slot.localOffset);
 
 		const DirectX::SimpleMath::Vector3 totalRotDeg = slot.localRotationDeg + extraRotationDeg;
-		DirectX::SimpleMath::Vector3 emitFwd = baseDir;
+		DirectX::SimpleMath::Vector3 emitFwd = anchorFwd;
 		ComputeRotatedPlaneBasis(
 			slot.orientationMode,
 			baseDir,
 			anchorRight,
 			anchorUp,
-			baseDir,
+			anchorFwd,
 			totalRotDeg,
 			slot.runtimeRight,
 			slot.runtimeUp,
@@ -1001,7 +1236,7 @@ namespace HEIN
 				const int idx = i % 19;
 				const int q = kHexAxialCoords[idx][0];
 				const int r = kHexAxialCoords[idx][1];
-				const float tilePitch = slot.sizeStart * 1.68f * sizeScale;
+				const float tilePitch = slot.sizeStart * 1.44f * sizeScale;
 				const float lx = tilePitch * (static_cast<float>(q) + static_cast<float>(r) * 0.5f);
 				const float ly = tilePitch * (static_cast<float>(r) * 0.8660254f);
 				const DirectX::SimpleMath::Vector3 targetOffset = planeU * lx + planeV * ly;
@@ -1117,32 +1352,133 @@ namespace HEIN
 		DirectX::SimpleMath::Vector3& outWorldPos,
 		DirectX::SimpleMath::Vector3& outEmitDir)
 	{
-		DirectX::SimpleMath::Vector3 actorPos   = DirectX::SimpleMath::Vector3::Zero;
-		DirectX::SimpleMath::Vector3 actorFwd   = DirectX::SimpleMath::Vector3::UnitZ;
-		DirectX::SimpleMath::Vector3 actorRight = DirectX::SimpleMath::Vector3::Right;
-
-		if (owner)
-		{
-			if (auto* transform = owner->GetComponent<TransformComponent>())
-			{
-				const DirectX::SimpleMath::Matrix worldMat = transform->GetWorldMatrix();
-				actorPos = worldMat.Translation();
-				actorFwd = worldMat.Forward();
-				actorFwd.y = 0.0f;
-				if (actorFwd.LengthSquared() > 0.0001f) actorFwd.Normalize();
-				else actorFwd = DirectX::SimpleMath::Vector3::UnitZ;
-
-				actorRight = DirectX::SimpleMath::Vector3::UnitY.Cross(actorFwd);
-				if (actorRight.LengthSquared() > 0.0001f) actorRight.Normalize();
-				else actorRight = DirectX::SimpleMath::Vector3::Right;
-			}
-		}
+		DirectX::SimpleMath::Vector3 actorPos, actorRight, actorUp, actorFwd;
+		ResolveActorRigidAnchor(owner, actorPos, actorRight, actorUp, actorFwd);
 
 		outWorldPos = actorPos
 			+ actorRight * localOffset.x
-			+ DirectX::SimpleMath::Vector3(0.0f, localOffset.y, 0.0f)
+			+ actorUp * localOffset.y
 			+ actorFwd * localOffset.z;
 		outEmitDir = useActorForward ? actorFwd : DirectX::SimpleMath::Vector3::UnitY;
+	}
+
+	std::vector<size_t> ParticleComponent::ResolveRuntimeSlots(
+		const std::string& assetPath,
+		const std::string& cueName,
+		const DirectX::SimpleMath::Vector4* colorOverride)
+	{
+		const std::string key = MakeRuntimeSlotGroupKey(assetPath, cueName, colorOverride);
+		auto it = m_runtimeSlotGroups.find(key);
+		if (it != m_runtimeSlotGroups.end())
+		{
+			return it->second;
+		}
+
+		std::vector<size_t> resolvedIndices;
+		const std::vector<ParticleEmitterSlot>* sourceSlots = nullptr;
+		if (!assetPath.empty())
+		{
+			sourceSlots = &GetCachedAssetSlots(assetPath);
+		}
+		else
+		{
+			sourceSlots = &m_emitters;
+		}
+
+		for (size_t i = 0; i < sourceSlots->size(); ++i)
+		{
+			const auto& src = (*sourceSlots)[i];
+			if (!src.enabled) continue;
+			if (!cueName.empty() && src.triggerCue != cueName) continue;
+
+			if (assetPath.empty() && !colorOverride)
+			{
+				resolvedIndices.push_back(i);
+			}
+			else
+			{
+				ParticleEmitterSlot copy = src;
+				if (colorOverride)
+				{
+					ApplyColorOverrideToSlot(copy, *colorOverride);
+				}
+				const size_t unifiedIdx = m_emitters.size() + m_runtimeSlots.size();
+				m_runtimeSlots.push_back(std::move(copy));
+				resolvedIndices.push_back(unifiedIdx);
+			}
+		}
+
+		m_runtimeSlotGroups[key] = resolvedIndices;
+		return resolvedIndices;
+	}
+
+	void ParticleComponent::DispatchSlotListEmission(
+		const std::vector<size_t>& slotIndices,
+		const PendingSlotEmission& basePending)
+	{
+		for (size_t unifiedIdx : slotIndices)
+		{
+			const ParticleEmitterSlot* slotPtr = GetSlotConst(unifiedIdx);
+			if (!slotPtr || !slotPtr->enabled) continue;
+			const auto& slot = *slotPtr;
+
+			const bool isForwardSlot = (slot.orientationMode == ParticleOrientationMode::EmitterForwardPlane);
+			const bool resolveForward = basePending.followOwnerForward || isForwardSlot;
+			const bool isAttachedFollow = basePending.followOwnerActor && slot.attachToOwner && (m_owner != nullptr);
+
+			if (slot.startDelay <= 0.001f)
+			{
+				DirectX::SimpleMath::Vector3 emitPos = basePending.worldPos;
+				DirectX::SimpleMath::Vector3 emitDir = basePending.dir;
+				bool isLocalActorSpace = false;
+
+				if (isAttachedFollow)
+				{
+					emitPos = basePending.localOffset;
+					emitDir = resolveForward
+						? DirectX::SimpleMath::Vector3::UnitZ
+						: DirectX::SimpleMath::Vector3::UnitY;
+					isLocalActorSpace = true;
+				}
+				else if (basePending.followOwnerActor && m_owner && isForwardSlot && !basePending.followOwnerForward)
+				{
+					DirectX::SimpleMath::Vector3 resolvedPos, resolvedDir;
+					ResolveActorEmitTransform(m_owner, basePending.localOffset, true, resolvedPos, resolvedDir);
+					emitPos = resolvedPos;
+					emitDir = resolvedDir;
+				}
+				else if (!basePending.followOwnerActor && isForwardSlot && m_owner && std::abs(basePending.dir.y) > 0.95f)
+				{
+					DirectX::SimpleMath::Vector3 aPos, aRight, aUp, aFwd;
+					ResolveActorRigidAnchor(m_owner, aPos, aRight, aUp, aFwd);
+					emitDir = aFwd;
+				}
+
+				SpawnSlotIntoPool(
+					m_gameplayPool,
+					unifiedIdx,
+					emitPos,
+					emitDir,
+					basePending.intensityMultiplier,
+					-1,
+					basePending.localRotationDeg,
+					isLocalActorSpace
+				);
+			}
+			else
+			{
+				PendingSlotEmission pending = basePending;
+				pending.slotIndex      = unifiedIdx;
+				pending.remainingDelay = slot.startDelay;
+				if (!pending.followOwnerActor && isForwardSlot && m_owner && std::abs(pending.dir.y) > 0.95f)
+				{
+					DirectX::SimpleMath::Vector3 aPos, aRight, aUp, aFwd;
+					ResolveActorRigidAnchor(m_owner, aPos, aRight, aUp, aFwd);
+					pending.dir = aFwd;
+				}
+				m_pendingGameplayEmissions.push_back(pending);
+			}
+		}
 	}
 
 	void ParticleComponent::DispatchCueEmission(
@@ -1150,31 +1486,15 @@ namespace HEIN
 		const PendingSlotEmission& basePending)
 	{
 		if (cueName.empty()) return;
-
+		std::vector<size_t> indices;
 		for (size_t i = 0; i < m_emitters.size(); ++i)
 		{
-			if (!m_emitters[i].enabled || m_emitters[i].triggerCue != cueName) continue;
-
-			if (m_emitters[i].startDelay <= 0.001f)
+			if (m_emitters[i].enabled && m_emitters[i].triggerCue == cueName)
 			{
-				SpawnSlotIntoPool(
-					m_gameplayPool,
-					i,
-					basePending.worldPos,
-					basePending.dir,
-					basePending.intensityMultiplier,
-					-1,
-					basePending.localRotationDeg
-				);
-			}
-			else
-			{
-				PendingSlotEmission pending = basePending;
-				pending.slotIndex      = i;
-				pending.remainingDelay = m_emitters[i].startDelay;
-				m_pendingGameplayEmissions.push_back(pending);
+				indices.push_back(i);
 			}
 		}
+		DispatchSlotListEmission(indices, basePending);
 	}
 
 	void ParticleComponent::EmitCue(
@@ -1182,8 +1502,14 @@ namespace HEIN
 		const DirectX::SimpleMath::Vector3& worldPos,
 		const DirectX::SimpleMath::Vector3& impactDir,
 		float intensityMultiplier,
-		const DirectX::SimpleMath::Vector3& localRotationDeg)
+		const DirectX::SimpleMath::Vector3& localRotationDeg,
+		const DirectX::SimpleMath::Vector4* colorOverride)
 	{
+		if (colorOverride)
+		{
+			EmitAssetCue("", cueName, worldPos, impactDir, intensityMultiplier, localRotationDeg, colorOverride);
+			return;
+		}
 		PendingSlotEmission base;
 		base.worldPos            = worldPos;
 		base.dir                 = impactDir;
@@ -1198,9 +1524,15 @@ namespace HEIN
 		const DirectX::SimpleMath::Vector3& localOffset,
 		bool useActorForward,
 		float intensityMultiplier,
-		const DirectX::SimpleMath::Vector3& localRotationDeg)
+		const DirectX::SimpleMath::Vector3& localRotationDeg,
+		const DirectX::SimpleMath::Vector4* colorOverride)
 	{
 		if (cueName.empty()) return;
+		if (colorOverride)
+		{
+			EmitAssetCueFollowingActor("", cueName, localOffset, useActorForward, intensityMultiplier, localRotationDeg, colorOverride);
+			return;
+		}
 
 		PendingSlotEmission base;
 		ResolveActorEmitTransform(m_owner, localOffset, useActorForward, base.worldPos, base.dir);
@@ -1210,6 +1542,90 @@ namespace HEIN
 		base.followOwnerForward  = useActorForward;
 		base.intensityMultiplier = intensityMultiplier;
 		DispatchCueEmission(cueName, base);
+	}
+
+	void ParticleComponent::EmitAssetCue(
+		const std::string& assetPath,
+		const std::string& cueName,
+		const DirectX::SimpleMath::Vector3& worldPos,
+		const DirectX::SimpleMath::Vector3& impactDir,
+		float intensityMultiplier,
+		const DirectX::SimpleMath::Vector3& localRotationDeg,
+		const DirectX::SimpleMath::Vector4* colorOverride)
+	{
+		if (assetPath.empty() && cueName.empty()) return;
+		const std::vector<size_t> indices = ResolveRuntimeSlots(assetPath, cueName, colorOverride);
+		if (indices.empty()) return;
+
+		PendingSlotEmission base;
+		base.worldPos            = worldPos;
+		base.dir                 = impactDir;
+		base.localRotationDeg    = localRotationDeg;
+		base.followOwnerActor    = false;
+		base.intensityMultiplier = intensityMultiplier;
+		DispatchSlotListEmission(indices, base);
+	}
+
+	void ParticleComponent::EmitAssetCueFollowingActor(
+		const std::string& assetPath,
+		const std::string& cueName,
+		const DirectX::SimpleMath::Vector3& localOffset,
+		bool useActorForward,
+		float intensityMultiplier,
+		const DirectX::SimpleMath::Vector3& localRotationDeg,
+		const DirectX::SimpleMath::Vector4* colorOverride)
+	{
+		if (assetPath.empty() && cueName.empty()) return;
+		const std::vector<size_t> indices = ResolveRuntimeSlots(assetPath, cueName, colorOverride);
+		if (indices.empty()) return;
+
+		PendingSlotEmission base;
+		ResolveActorEmitTransform(m_owner, localOffset, useActorForward, base.worldPos, base.dir);
+		base.localOffset         = localOffset;
+		base.localRotationDeg    = localRotationDeg;
+		base.followOwnerActor    = true;
+		base.followOwnerForward  = useActorForward;
+		base.intensityMultiplier = intensityMultiplier;
+		DispatchSlotListEmission(indices, base);
+	}
+
+	void ParticleComponent::ClearAdHocCueInstances()
+	{
+		m_adHocHeadBatches.clear();
+	}
+
+	void ParticleComponent::SetAdHocCueInstances(
+		const std::string& cueName,
+		const std::vector<AdHocParticleInstance>& instances,
+		const std::string& assetPath,
+		const DirectX::SimpleMath::Vector4* colorOverride)
+	{
+		if ((cueName.empty() && assetPath.empty()) || instances.empty()) return;
+
+		const std::string normPath = NormalizeVFXAssetPath(assetPath);
+		const bool hasOverride = (colorOverride != nullptr);
+		for (auto& batch : m_adHocHeadBatches)
+		{
+			if (batch.cueName == cueName &&
+				batch.assetPath == normPath &&
+				batch.hasColorOverride == hasOverride &&
+				(!hasOverride || batch.colorOverride == *colorOverride))
+			{
+				batch.instances = instances;
+				return;
+			}
+		}
+
+		AdHocHeadBatch batch;
+		batch.assetPath        = normPath;
+		batch.cueName          = cueName;
+		batch.hasColorOverride = hasOverride;
+		if (hasOverride)
+		{
+			batch.colorOverride = *colorOverride;
+		}
+		batch.instances = instances;
+		m_adHocHeadBatches.push_back(std::move(batch));
 	}
 
 	void ParticleComponent::EmitSlot(
@@ -1234,7 +1650,8 @@ namespace HEIN
 		const DirectX::SimpleMath::Matrix& proj,
 		int soloSlotIndex)
 	{
-		if (m_emitters.empty()) return;
+		const size_t totalSlots = GetTotalSlotCount();
+		if (totalSlots == 0) return;
 		if (pool.activeCount == 0 && !pool.gpuDirty) return;
 
 		EnsurePoolGPUResources(device, pool);
@@ -1294,15 +1711,20 @@ namespace HEIN
 
 		static_assert(sizeof(CB_ParticleFrame) % 16 == 0, "CB_ParticleFrame must remain 16-byte aligned.");
 
-		for (size_t slotIdx = 0; slotIdx < m_emitters.size(); ++slotIdx)
+		for (size_t slotIdx = 0; slotIdx < totalSlots; ++slotIdx)
 		{
 			if (soloSlotIndex >= 0 && static_cast<int>(slotIdx) != soloSlotIndex)
 			{
 				continue;
 			}
+			if (soloSlotIndex < 0 && (slotIdx >= pool.slotActiveCounts.size() || pool.slotActiveCounts[slotIdx] == 0))
+			{
+				continue;
+			}
 
-			const auto& slot = m_emitters[slotIdx];
-			if (!slot.enabled) continue;
+			const ParticleEmitterSlot* slotPtr = GetSlotConst(slotIdx);
+			if (!slotPtr || !slotPtr->enabled) continue;
+			const auto& slot = *slotPtr;
 
 			ID3D11PixelShader* ps = ResolvePixelShader(device, slot.shaderName);
 			if (!ps) continue;
@@ -1345,16 +1767,36 @@ namespace HEIN
 					slot.lockShapeRadius ? 1.0f : 0.0f,
 					std::clamp(slot.fadeOutStart, 0.0f, 0.99f)
 				);
-				cb->PlaneRight     = slot.runtimeRight;
+				const bool useLiveAnchor = slot.attachToOwner && (&pool == &m_gameplayPool) && (m_owner != nullptr);
+				DirectX::SimpleMath::Matrix anchorMat = DirectX::SimpleMath::Matrix::Identity;
+				DirectX::SimpleMath::Vector3 liveRight = slot.runtimeRight;
+				DirectX::SimpleMath::Vector3 liveUp    = slot.runtimeUp;
+				if (useLiveAnchor)
+				{
+					DirectX::SimpleMath::Vector3 aPos, aRight, aUp, aFwd;
+					ResolveActorRigidAnchor(m_owner, aPos, aRight, aUp, aFwd);
+					anchorMat = DirectX::SimpleMath::Matrix(
+						aRight.x, aRight.y, aRight.z, 0.0f,
+						aUp.x,    aUp.y,    aUp.z,    0.0f,
+						aFwd.x,   aFwd.y,   aFwd.z,   0.0f,
+						aPos.x,   aPos.y,   aPos.z,   1.0f
+					);
+					liveRight = DirectX::SimpleMath::Vector3::TransformNormal(slot.runtimeRight, anchorMat);
+					liveUp    = DirectX::SimpleMath::Vector3::TransformNormal(slot.runtimeUp,    anchorMat);
+					if (liveRight.LengthSquared() > 0.0001f) liveRight.Normalize();
+					if (liveUp.LengthSquared()    > 0.0001f) liveUp.Normalize();
+				}
+
+				cb->PlaneRight     = liveRight;
 				cb->VortexStrength = slot.vortexOrbitSpeed;
-				cb->PlaneUp        = slot.runtimeUp;
+				cb->PlaneUp        = liveUp;
 				cb->UseMidColor    = slot.useMidColor ? 1.0f : 0.0f;
 				cb->MidColor       = slot.midColor;
 				cb->StyleFlags     = DirectX::SimpleMath::Vector4(
 					slot.randomInitialRotation ? 1.0f : 0.0f,
 					static_cast<float>(slot.imageAlphaMode),
 					slot.imageReverseWipe ? 1.0f : 0.0f,
-					0.0f
+					useLiveAnchor ? 1.0f : 0.0f
 				);
 				cb->ImageFxParams0 = DirectX::SimpleMath::Vector4(
 					static_cast<float>(slot.imageRevealMode),
@@ -1380,6 +1822,7 @@ namespace HEIN
 					slot.imageFlipbookCycles,
 					0.0f
 				);
+				cb->AnchorWorld = DirectX::XMMatrixTranspose(anchorMat);
 				context->Unmap(m_cbParticleFrame.Get(), 0);
 			}
 			if (pool.highWaterCount > 0)
@@ -1557,6 +2000,87 @@ namespace HEIN
 
 		// - Render GPU Billboard Emitters
 		DrawParticlePool(device, context, gameContext.commonStates, m_gameplayPool, view, proj, -1);
+
+		// - Render Live-Tracked Ad-Hoc Particle Head Batches (e.g. Projectile Heads)
+		if (!m_adHocHeadBatches.empty())
+		{
+			size_t seedCount = 0;
+			std::vector<size_t> activeSlots;
+			m_adHocPool.simTime = m_gameplayPool.simTime;
+
+			for (const auto& batch : m_adHocHeadBatches)
+			{
+				const DirectX::SimpleMath::Vector4* tintPtr = batch.hasColorOverride ? &batch.colorOverride : nullptr;
+				const std::vector<size_t> matchingSlots = ResolveRuntimeSlots(batch.assetPath, batch.cueName, tintPtr);
+				for (size_t slotIdx : matchingSlots)
+				{
+					ParticleEmitterSlot* slotPtr = GetSlotMutable(slotIdx);
+					if (!slotPtr || !slotPtr->enabled) continue;
+					auto& slot = *slotPtr;
+
+					if (std::find(activeSlots.begin(), activeSlots.end(), slotIdx) == activeSlots.end())
+					{
+						activeSlots.push_back(slotIdx);
+					}
+
+					const DirectX::SimpleMath::Vector3 baseDir = DirectX::SimpleMath::Vector3::UnitZ;
+					DirectX::SimpleMath::Vector3 anchorRight, anchorUp;
+					ComputeOrthonormalBasis(baseDir, anchorRight, anchorUp);
+					DirectX::SimpleMath::Vector3 emitFwd = baseDir;
+					ComputeRotatedPlaneBasis(
+						slot.orientationMode,
+						baseDir,
+						anchorRight,
+						anchorUp,
+						baseDir,
+						slot.localRotationDeg,
+						slot.runtimeRight,
+						slot.runtimeUp,
+						emitFwd
+					);
+
+					for (const auto& inst : batch.instances)
+					{
+						if (seedCount >= kMaxParticles) break;
+
+						const float age = std::fmod((std::max)(0.0f, inst.elapsedAge), 50.0f);
+						GPUParticleSeed seed;
+						seed.spawnPos      = inst.position - inst.velocity * age;
+						seed.spawnTime     = m_adHocPool.simTime - age;
+						seed.initialVel    = inst.velocity;
+						seed.lifetime      = 60.0f;
+						seed.startColor    = slot.startColor;
+						seed.endColor      = slot.endColor;
+						seed.startSize     = slot.sizeStart * inst.sizeScale;
+						seed.endSize       = slot.sizeEnd * inst.sizeScale;
+						seed.drag          = 0.0f;
+						seed.gravityScale  = 0.0f;
+						seed.stretchFactor = slot.stretchFactor;
+						seed.randomSeed    = inst.randomSeed;
+						seed.slotIndex     = static_cast<uint32_t>(slotIdx);
+						seed.spinSpeed     = DirectX::XMConvertToRadians(slot.rotationSpeedDeg);
+
+						m_adHocPool.cpuSeeds[seedCount++] = seed;
+					}
+				}
+			}
+
+			if (seedCount > 0)
+			{
+				m_adHocPool.highWaterCount = seedCount;
+				m_adHocPool.activeCount    = seedCount;
+				m_adHocPool.gpuDirty       = true;
+				m_adHocPool.slotActiveCounts.assign(GetTotalSlotCount(), 0);
+				for (size_t slotIdx : activeSlots)
+				{
+					if (slotIdx < m_adHocPool.slotActiveCounts.size())
+					{
+						m_adHocPool.slotActiveCounts[slotIdx] = 1;
+					}
+					DrawParticlePool(device, context, gameContext.commonStates, m_adHocPool, view, proj, static_cast<int>(slotIdx));
+				}
+			}
+		}
 
 		// - Render Ribbon Trail
 		if (m_trail.enabled)
@@ -1962,24 +2486,38 @@ void ParticleComponent::ApplyDefaultCombatPreset()
 
 	bool ParticleComponent::SaveAsset(const std::string& assetPath)
 	{
+		const std::string normalizedPath = NormalizeVFXAssetPath(assetPath);
+		if (normalizedPath.empty())
+		{
+			return false;
+		}
+
 		nlohmann::json j;
 		j["AssetType"] = "VFXAsset";
-		j["Version"]   = 1;
+		j["Version"]   = 2;
 		SerializeData(j);
 
 		std::vector<std::string> candidates = {
-			assetPath,
-			"Dual/" + assetPath,
-			"../Dual/" + assetPath
+			normalizedPath,
+			"Dual/" + normalizedPath,
+			"../Dual/" + normalizedPath
 		};
 
 		for (const auto& candidate : candidates)
 		{
+			const std::filesystem::path fsPath(candidate);
+			const std::filesystem::path parent = fsPath.parent_path();
+			if (!parent.empty() && !std::filesystem::exists(parent))
+			{
+				continue;
+			}
+
 			std::ofstream file(candidate);
 			if (file.is_open())
 			{
 				file << j.dump(4);
-				m_assetPath = assetPath;
+				m_assetPath = normalizedPath;
+				InvalidateCachedVFXAsset(normalizedPath);
 				return true;
 			}
 		}
@@ -2042,6 +2580,7 @@ void ParticleComponent::ApplyDefaultCombatPreset()
 			s["ShaderParams"]          = { slot.shaderParams.x, slot.shaderParams.y, slot.shaderParams.z, slot.shaderParams.w };
 			s["ProceduralStyle"]       = static_cast<int>(slot.proceduralStyle);
 			s["OrientationMode"]       = static_cast<int>(slot.orientationMode);
+			s["AttachToOwner"]         = slot.attachToOwner;
 			s["LocalRotationDeg"]      = { slot.localRotationDeg.x, slot.localRotationDeg.y, slot.localRotationDeg.z };
 			s["StartDelay"]            = slot.startDelay;
 			s["LockShapeRadius"]       = slot.lockShapeRadius;
@@ -2129,182 +2668,298 @@ void ParticleComponent::ApplyDefaultCombatPreset()
 		DeserializeData(data);
 	}
 
+	static void ParseEmittersFromJSON(const nlohmann::json& data, std::vector<ParticleEmitterSlot>& outEmitters)
+	{
+		if (!data.contains("Emitters") || !data["Emitters"].is_array())
+		{
+			return;
+		}
+
+		outEmitters.clear();
+		for (const auto& s : data["Emitters"])
+		{
+			if (!s.is_object()) continue;
+			ParticleEmitterSlot slot;
+			if (s.contains("SlotName") && s["SlotName"].is_string()) slot.slotName = s["SlotName"].get<std::string>();
+			if (s.contains("TriggerCue") && s["TriggerCue"].is_string()) slot.triggerCue = s["TriggerCue"].get<std::string>();
+			if (s.contains("ShaderName") && s["ShaderName"].is_string()) slot.shaderName = s["ShaderName"].get<std::string>();
+			else if (s.contains("PixelShaderName") && s["PixelShaderName"].is_string()) slot.shaderName = s["PixelShaderName"].get<std::string>();
+			if (s.contains("CustomTexturePath") && s["CustomTexturePath"].is_string()) slot.customTexturePath = s["CustomTexturePath"].get<std::string>();
+			if (s.contains("BlendMode") && s["BlendMode"].is_number()) slot.blendMode = static_cast<ParticleBlendMode>(s["BlendMode"].get<int>());
+			if (s.contains("Shape") && s["Shape"].is_number()) slot.shape = static_cast<ParticleSpawnShape>(s["Shape"].get<int>());
+			if (s.contains("Enabled") && s["Enabled"].is_boolean()) slot.enabled = s["Enabled"].get<bool>();
+			if (s.contains("Looping") && s["Looping"].is_boolean()) slot.looping = s["Looping"].get<bool>();
+			if (s.contains("RateOverTime") && s["RateOverTime"].is_number()) slot.rateOverTime = s["RateOverTime"].get<float>();
+			if (s.contains("BurstCount") && s["BurstCount"].is_number()) slot.burstCount = s["BurstCount"].get<int>();
+			if (s.contains("SpreadCone") && s["SpreadCone"].is_number()) slot.spreadCone = s["SpreadCone"].get<float>();
+			if (s.contains("SpawnRadius") && s["SpawnRadius"].is_number()) slot.spawnRadius = s["SpawnRadius"].get<float>();
+			if (s.contains("LocalOffset") && s["LocalOffset"].is_array() && s["LocalOffset"].size() >= 3)
+			{
+				slot.localOffset = DirectX::SimpleMath::Vector3(
+					s["LocalOffset"][0].is_number() ? s["LocalOffset"][0].get<float>() : 0.0f,
+					s["LocalOffset"][1].is_number() ? s["LocalOffset"][1].get<float>() : 0.0f,
+					s["LocalOffset"][2].is_number() ? s["LocalOffset"][2].get<float>() : 0.0f
+				);
+			}
+			if (s.contains("SpeedMin") && s["SpeedMin"].is_number()) slot.speedMin = s["SpeedMin"].get<float>();
+			if (s.contains("SpeedMax") && s["SpeedMax"].is_number()) slot.speedMax = s["SpeedMax"].get<float>();
+			if (s.contains("LifetimeMin") && s["LifetimeMin"].is_number()) slot.lifetimeMin = s["LifetimeMin"].get<float>();
+			if (s.contains("LifetimeMax") && s["LifetimeMax"].is_number()) slot.lifetimeMax = s["LifetimeMax"].get<float>();
+			if (s.contains("Drag") && s["Drag"].is_number()) slot.drag = s["Drag"].get<float>();
+			if (s.contains("Gravity"))
+			{
+				if (s["Gravity"].is_number())
+				{
+					slot.gravity = s["Gravity"].get<float>();
+				}
+				else if (s["Gravity"].is_array() && s["Gravity"].size() >= 2)
+				{
+					float gy = s["Gravity"][1].is_number() ? s["Gravity"][1].get<float>() : 0.0f;
+					slot.gravity = (gy < 0.0f) ? -gy : gy;
+				}
+			}
+			if (s.contains("StretchFactor") && s["StretchFactor"].is_number()) slot.stretchFactor = s["StretchFactor"].get<float>();
+			if (s.contains("SizeStart") && s["SizeStart"].is_number()) slot.sizeStart = s["SizeStart"].get<float>();
+			if (s.contains("SizeEnd") && s["SizeEnd"].is_number()) slot.sizeEnd = s["SizeEnd"].get<float>();
+
+			// - Support both StartColor and legacy ColorStart
+			if (s.contains("StartColor") && s["StartColor"].is_array() && s["StartColor"].size() >= 4)
+			{
+				slot.startColor = DirectX::SimpleMath::Vector4(
+					s["StartColor"][0].is_number() ? s["StartColor"][0].get<float>() : 1.0f,
+					s["StartColor"][1].is_number() ? s["StartColor"][1].get<float>() : 1.0f,
+					s["StartColor"][2].is_number() ? s["StartColor"][2].get<float>() : 1.0f,
+					s["StartColor"][3].is_number() ? s["StartColor"][3].get<float>() : 1.0f
+				);
+			}
+			else if (s.contains("ColorStart") && s["ColorStart"].is_array() && s["ColorStart"].size() >= 4)
+			{
+				slot.startColor = DirectX::SimpleMath::Vector4(
+					s["ColorStart"][0].is_number() ? s["ColorStart"][0].get<float>() : 1.0f,
+					s["ColorStart"][1].is_number() ? s["ColorStart"][1].get<float>() : 1.0f,
+					s["ColorStart"][2].is_number() ? s["ColorStart"][2].get<float>() : 1.0f,
+					s["ColorStart"][3].is_number() ? s["ColorStart"][3].get<float>() : 1.0f
+				);
+			}
+
+			// - Support both EndColor and legacy ColorEnd
+			if (s.contains("EndColor") && s["EndColor"].is_array() && s["EndColor"].size() >= 4)
+			{
+				slot.endColor = DirectX::SimpleMath::Vector4(
+					s["EndColor"][0].is_number() ? s["EndColor"][0].get<float>() : 1.0f,
+					s["EndColor"][1].is_number() ? s["EndColor"][1].get<float>() : 1.0f,
+					s["EndColor"][2].is_number() ? s["EndColor"][2].get<float>() : 1.0f,
+					s["EndColor"][3].is_number() ? s["EndColor"][3].get<float>() : 0.0f
+				);
+			}
+			else if (s.contains("ColorEnd") && s["ColorEnd"].is_array() && s["ColorEnd"].size() >= 4)
+			{
+				slot.endColor = DirectX::SimpleMath::Vector4(
+					s["ColorEnd"][0].is_number() ? s["ColorEnd"][0].get<float>() : 1.0f,
+					s["ColorEnd"][1].is_number() ? s["ColorEnd"][1].get<float>() : 1.0f,
+					s["ColorEnd"][2].is_number() ? s["ColorEnd"][2].get<float>() : 1.0f,
+					s["ColorEnd"][3].is_number() ? s["ColorEnd"][3].get<float>() : 0.0f
+				);
+			}
+
+			if (s.contains("ShaderParams") && s["ShaderParams"].is_array() && s["ShaderParams"].size() >= 4)
+			{
+				slot.shaderParams = DirectX::SimpleMath::Vector4(
+					s["ShaderParams"][0].is_number() ? s["ShaderParams"][0].get<float>() : 1.0f,
+					s["ShaderParams"][1].is_number() ? s["ShaderParams"][1].get<float>() : 1.0f,
+					s["ShaderParams"][2].is_number() ? s["ShaderParams"][2].get<float>() : 1.0f,
+					s["ShaderParams"][3].is_number() ? s["ShaderParams"][3].get<float>() : 0.0f
+				);
+			}
+
+			if (s.contains("ProceduralStyle") && s["ProceduralStyle"].is_number())
+			{
+				slot.proceduralStyle = static_cast<ParticleProceduralStyle>(s["ProceduralStyle"].get<int>());
+			}
+			if (s.contains("OrientationMode") && s["OrientationMode"].is_number())
+			{
+				slot.orientationMode = static_cast<ParticleOrientationMode>(s["OrientationMode"].get<int>());
+			}
+			if (s.contains("AttachToOwner") && s["AttachToOwner"].is_boolean())
+			{
+				slot.attachToOwner = s["AttachToOwner"].get<bool>();
+			}
+			auto readJsonVec2 = [&](const char* key, DirectX::SimpleMath::Vector2& dst)
+			{
+				if (s.contains(key) && s[key].is_array() && s[key].size() >= 2)
+				{
+					dst.x = s[key][0].is_number() ? s[key][0].get<float>() : dst.x;
+					dst.y = s[key][1].is_number() ? s[key][1].get<float>() : dst.y;
+				}
+			};
+			if (s.contains("LocalRotationDeg") && s["LocalRotationDeg"].is_array() && s["LocalRotationDeg"].size() >= 3)
+			{
+				slot.localRotationDeg.x = s["LocalRotationDeg"][0].is_number() ? s["LocalRotationDeg"][0].get<float>() : slot.localRotationDeg.x;
+				slot.localRotationDeg.y = s["LocalRotationDeg"][1].is_number() ? s["LocalRotationDeg"][1].get<float>() : slot.localRotationDeg.y;
+				slot.localRotationDeg.z = s["LocalRotationDeg"][2].is_number() ? s["LocalRotationDeg"][2].get<float>() : slot.localRotationDeg.z;
+			}
+			if (s.contains("StartDelay") && s["StartDelay"].is_number()) slot.startDelay = s["StartDelay"].get<float>();
+			if (s.contains("LockShapeRadius") && s["LockShapeRadius"].is_boolean()) slot.lockShapeRadius = s["LockShapeRadius"].get<bool>();
+			if (s.contains("ScaleInPortion") && s["ScaleInPortion"].is_number()) slot.scaleInPortion = s["ScaleInPortion"].get<float>();
+			if (s.contains("FadeOutStart") && s["FadeOutStart"].is_number()) slot.fadeOutStart = s["FadeOutStart"].get<float>();
+			if (s.contains("RotationSpeedDeg") && s["RotationSpeedDeg"].is_number()) slot.rotationSpeedDeg = s["RotationSpeedDeg"].get<float>();
+			if (s.contains("RandomInitialRotation") && s["RandomInitialRotation"].is_boolean()) slot.randomInitialRotation = s["RandomInitialRotation"].get<bool>();
+			if (s.contains("RadialVelocity") && s["RadialVelocity"].is_number()) slot.radialVelocity = s["RadialVelocity"].get<float>();
+			if (s.contains("VortexOrbitSpeed") && s["VortexOrbitSpeed"].is_number()) slot.vortexOrbitSpeed = s["VortexOrbitSpeed"].get<float>();
+			if (s.contains("UseMidColor") && s["UseMidColor"].is_boolean()) slot.useMidColor = s["UseMidColor"].get<bool>();
+			if (s.contains("MidColor") && s["MidColor"].is_array() && s["MidColor"].size() >= 4)
+			{
+				slot.midColor = DirectX::SimpleMath::Vector4(
+					s["MidColor"][0].is_number() ? s["MidColor"][0].get<float>() : 1.0f,
+					s["MidColor"][1].is_number() ? s["MidColor"][1].get<float>() : 1.0f,
+					s["MidColor"][2].is_number() ? s["MidColor"][2].get<float>() : 1.0f,
+					s["MidColor"][3].is_number() ? s["MidColor"][3].get<float>() : 1.0f
+				);
+			}
+			if (s.contains("ImageRevealMode") && s["ImageRevealMode"].is_number())
+			{
+				int rm = std::clamp(s["ImageRevealMode"].get<int>(), 0, static_cast<int>(ParticleImageRevealMode::NoiseDissolve));
+				slot.imageRevealMode = static_cast<ParticleImageRevealMode>(rm);
+			}
+			if (s.contains("ImageAlphaMode") && s["ImageAlphaMode"].is_number())
+			{
+				int am = std::clamp(s["ImageAlphaMode"].get<int>(), 0, static_cast<int>(ParticleImageAlphaMode::LuminanceAsAlpha));
+				slot.imageAlphaMode = static_cast<ParticleImageAlphaMode>(am);
+			}
+			if (s.contains("ImageReverseWipe") && s["ImageReverseWipe"].is_boolean()) slot.imageReverseWipe = s["ImageReverseWipe"].get<bool>();
+			if (s.contains("ImageRevealStart") && s["ImageRevealStart"].is_number()) slot.imageRevealStart = s["ImageRevealStart"].get<float>();
+			if (s.contains("ImageRevealEnd") && s["ImageRevealEnd"].is_number()) slot.imageRevealEnd = s["ImageRevealEnd"].get<float>();
+			if (s.contains("ImageRevealSoftness") && s["ImageRevealSoftness"].is_number()) slot.imageRevealSoftness = s["ImageRevealSoftness"].get<float>();
+			if (s.contains("ImageRevealAngleDeg") && s["ImageRevealAngleDeg"].is_number()) slot.imageRevealAngleDeg = s["ImageRevealAngleDeg"].get<float>();
+			if (s.contains("ImageDissolveStrength") && s["ImageDissolveStrength"].is_number()) slot.imageDissolveStrength = s["ImageDissolveStrength"].get<float>();
+			if (s.contains("ImageUVDistort") && s["ImageUVDistort"].is_number()) slot.imageUVDistort = s["ImageUVDistort"].get<float>();
+			readJsonVec2("ImageUVScale", slot.imageUVScale);
+			readJsonVec2("ImageUVScroll", slot.imageUVScroll);
+			if (s.contains("ImageFlipbookCols") && s["ImageFlipbookCols"].is_number()) slot.imageFlipbookCols = (std::max)(1, s["ImageFlipbookCols"].get<int>());
+			if (s.contains("ImageFlipbookRows") && s["ImageFlipbookRows"].is_number()) slot.imageFlipbookRows = (std::max)(1, s["ImageFlipbookRows"].get<int>());
+			if (s.contains("ImageFlipbookCycles") && s["ImageFlipbookCycles"].is_number()) slot.imageFlipbookCycles = s["ImageFlipbookCycles"].get<float>();
+			outEmitters.push_back(slot);
+		}
+	}
+
+	const std::vector<ParticleEmitterSlot>& ParticleComponent::GetCachedAssetSlots(const std::string& assetPath)
+	{
+		static const std::vector<ParticleEmitterSlot> s_emptySlots;
+		const std::string normPath = NormalizeVFXAssetPath(assetPath);
+		if (normPath.empty())
+		{
+			return s_emptySlots;
+		}
+
+		auto cacheIt = s_vfxAssetCache.find(normPath);
+		if (cacheIt != s_vfxAssetCache.end())
+		{
+			return cacheIt->second;
+		}
+
+		std::vector<std::string> candidates = {
+			normPath,
+			"Dual/" + normPath,
+			"../Dual/" + normPath
+		};
+
+		std::ifstream file;
+		for (const auto& candidate : candidates)
+		{
+			file.open(candidate);
+			if (file.is_open()) break;
+		}
+		if (!file.is_open())
+		{
+			return s_emptySlots;
+		}
+
+		try
+		{
+			nlohmann::json j;
+			file >> j;
+			std::vector<ParticleEmitterSlot> parsedSlots;
+			ParseEmittersFromJSON(j, parsedSlots);
+			auto [insertedIt, _] = s_vfxAssetCache.emplace(normPath, std::move(parsedSlots));
+			return insertedIt->second;
+		}
+		catch (...)
+		{
+			return s_emptySlots;
+		}
+	}
+
+	std::vector<std::string> ParticleComponent::GetCueNamesInAsset(const std::string& assetPath)
+	{
+		std::vector<std::string> cues;
+		const auto& slots = GetCachedAssetSlots(assetPath);
+		for (const auto& slot : slots)
+		{
+			if (!slot.triggerCue.empty() &&
+				std::find(cues.begin(), cues.end(), slot.triggerCue) == cues.end())
+			{
+				cues.push_back(slot.triggerCue);
+			}
+		}
+		return cues;
+	}
+
+	std::vector<std::string> ParticleComponent::ListAvailableVFXAssets()
+	{
+		std::vector<std::string> assets;
+		const char* candidateDirs[] = {
+			"Resources/Data/VFX",
+			"Dual/Resources/Data/VFX",
+			"../Dual/Resources/Data/VFX"
+		};
+
+		for (const char* dir : candidateDirs)
+		{
+			std::error_code ec;
+			if (!std::filesystem::exists(dir, ec) || !std::filesystem::is_directory(dir, ec))
+			{
+				continue;
+			}
+
+			for (const auto& entry : std::filesystem::directory_iterator(dir, ec))
+			{
+				if (ec || !entry.is_regular_file()) continue;
+				if (entry.path().extension() == ".json")
+				{
+					assets.push_back("Resources/Data/VFX/" + entry.path().filename().string());
+				}
+			}
+			break;
+		}
+
+		std::sort(assets.begin(), assets.end());
+		return assets;
+	}
+
+	void ParticleComponent::InvalidateCachedVFXAsset(const std::string& assetPath)
+	{
+		if (assetPath.empty())
+		{
+			s_vfxAssetCache.clear();
+		}
+		else
+		{
+			s_vfxAssetCache.erase(NormalizeVFXAssetPath(assetPath));
+		}
+	}
+
 	void ParticleComponent::DeserializeData(const nlohmann::json& data)
 	{
+		m_runtimeSlots.clear();
+		m_runtimeSlotGroups.clear();
+
 		if (data.contains("ImpactHeightOffset") && data["ImpactHeightOffset"].is_number())
 		{
 			m_impactHeightOffset = data["ImpactHeightOffset"].get<float>();
 		}
 
 		// - Deserialize Emitters
-		if (data.contains("Emitters") && data["Emitters"].is_array())
-		{
-			m_emitters.clear();
-			for (const auto& s : data["Emitters"])
-			{
-				if (!s.is_object()) continue;
-				ParticleEmitterSlot slot;
-				if (s.contains("SlotName") && s["SlotName"].is_string()) slot.slotName = s["SlotName"].get<std::string>();
-				if (s.contains("TriggerCue") && s["TriggerCue"].is_string()) slot.triggerCue = s["TriggerCue"].get<std::string>();
-				if (s.contains("ShaderName") && s["ShaderName"].is_string()) slot.shaderName = s["ShaderName"].get<std::string>();
-				else if (s.contains("PixelShaderName") && s["PixelShaderName"].is_string()) slot.shaderName = s["PixelShaderName"].get<std::string>();
-				if (s.contains("CustomTexturePath") && s["CustomTexturePath"].is_string()) slot.customTexturePath = s["CustomTexturePath"].get<std::string>();
-				if (s.contains("BlendMode") && s["BlendMode"].is_number()) slot.blendMode = static_cast<ParticleBlendMode>(s["BlendMode"].get<int>());
-				if (s.contains("Shape") && s["Shape"].is_number()) slot.shape = static_cast<ParticleSpawnShape>(s["Shape"].get<int>());
-				if (s.contains("Enabled") && s["Enabled"].is_boolean()) slot.enabled = s["Enabled"].get<bool>();
-				if (s.contains("Looping") && s["Looping"].is_boolean()) slot.looping = s["Looping"].get<bool>();
-				if (s.contains("RateOverTime") && s["RateOverTime"].is_number()) slot.rateOverTime = s["RateOverTime"].get<float>();
-				if (s.contains("BurstCount") && s["BurstCount"].is_number()) slot.burstCount = s["BurstCount"].get<int>();
-				if (s.contains("SpreadCone") && s["SpreadCone"].is_number()) slot.spreadCone = s["SpreadCone"].get<float>();
-				if (s.contains("SpawnRadius") && s["SpawnRadius"].is_number()) slot.spawnRadius = s["SpawnRadius"].get<float>();
-				if (s.contains("LocalOffset") && s["LocalOffset"].is_array() && s["LocalOffset"].size() >= 3)
-				{
-					slot.localOffset = DirectX::SimpleMath::Vector3(
-						s["LocalOffset"][0].is_number() ? s["LocalOffset"][0].get<float>() : 0.0f,
-						s["LocalOffset"][1].is_number() ? s["LocalOffset"][1].get<float>() : 0.0f,
-						s["LocalOffset"][2].is_number() ? s["LocalOffset"][2].get<float>() : 0.0f
-					);
-				}
-				if (s.contains("SpeedMin") && s["SpeedMin"].is_number()) slot.speedMin = s["SpeedMin"].get<float>();
-				if (s.contains("SpeedMax") && s["SpeedMax"].is_number()) slot.speedMax = s["SpeedMax"].get<float>();
-				if (s.contains("LifetimeMin") && s["LifetimeMin"].is_number()) slot.lifetimeMin = s["LifetimeMin"].get<float>();
-				if (s.contains("LifetimeMax") && s["LifetimeMax"].is_number()) slot.lifetimeMax = s["LifetimeMax"].get<float>();
-				if (s.contains("Drag") && s["Drag"].is_number()) slot.drag = s["Drag"].get<float>();
-				if (s.contains("Gravity"))
-				{
-					if (s["Gravity"].is_number())
-					{
-						slot.gravity = s["Gravity"].get<float>();
-					}
-					else if (s["Gravity"].is_array() && s["Gravity"].size() >= 2)
-					{
-						float gy = s["Gravity"][1].is_number() ? s["Gravity"][1].get<float>() : 0.0f;
-						slot.gravity = (gy < 0.0f) ? -gy : gy;
-					}
-				}
-				if (s.contains("StretchFactor") && s["StretchFactor"].is_number()) slot.stretchFactor = s["StretchFactor"].get<float>();
-				if (s.contains("SizeStart") && s["SizeStart"].is_number()) slot.sizeStart = s["SizeStart"].get<float>();
-				if (s.contains("SizeEnd") && s["SizeEnd"].is_number()) slot.sizeEnd = s["SizeEnd"].get<float>();
-
-				// - Support both StartColor and legacy ColorStart
-				if (s.contains("StartColor") && s["StartColor"].is_array() && s["StartColor"].size() >= 4)
-				{
-					slot.startColor = DirectX::SimpleMath::Vector4(
-						s["StartColor"][0].is_number() ? s["StartColor"][0].get<float>() : 1.0f,
-						s["StartColor"][1].is_number() ? s["StartColor"][1].get<float>() : 1.0f,
-						s["StartColor"][2].is_number() ? s["StartColor"][2].get<float>() : 1.0f,
-						s["StartColor"][3].is_number() ? s["StartColor"][3].get<float>() : 1.0f
-					);
-				}
-				else if (s.contains("ColorStart") && s["ColorStart"].is_array() && s["ColorStart"].size() >= 4)
-				{
-					slot.startColor = DirectX::SimpleMath::Vector4(
-						s["ColorStart"][0].is_number() ? s["ColorStart"][0].get<float>() : 1.0f,
-						s["ColorStart"][1].is_number() ? s["ColorStart"][1].get<float>() : 1.0f,
-						s["ColorStart"][2].is_number() ? s["ColorStart"][2].get<float>() : 1.0f,
-						s["ColorStart"][3].is_number() ? s["ColorStart"][3].get<float>() : 1.0f
-					);
-				}
-
-				// - Support both EndColor and legacy ColorEnd
-				if (s.contains("EndColor") && s["EndColor"].is_array() && s["EndColor"].size() >= 4)
-				{
-					slot.endColor = DirectX::SimpleMath::Vector4(
-						s["EndColor"][0].is_number() ? s["EndColor"][0].get<float>() : 1.0f,
-						s["EndColor"][1].is_number() ? s["EndColor"][1].get<float>() : 1.0f,
-						s["EndColor"][2].is_number() ? s["EndColor"][2].get<float>() : 1.0f,
-						s["EndColor"][3].is_number() ? s["EndColor"][3].get<float>() : 0.0f
-					);
-				}
-				else if (s.contains("ColorEnd") && s["ColorEnd"].is_array() && s["ColorEnd"].size() >= 4)
-				{
-					slot.endColor = DirectX::SimpleMath::Vector4(
-						s["ColorEnd"][0].is_number() ? s["ColorEnd"][0].get<float>() : 1.0f,
-						s["ColorEnd"][1].is_number() ? s["ColorEnd"][1].get<float>() : 1.0f,
-						s["ColorEnd"][2].is_number() ? s["ColorEnd"][2].get<float>() : 1.0f,
-						s["ColorEnd"][3].is_number() ? s["ColorEnd"][3].get<float>() : 0.0f
-					);
-				}
-
-				if (s.contains("ShaderParams") && s["ShaderParams"].is_array() && s["ShaderParams"].size() >= 4)
-				{
-					slot.shaderParams = DirectX::SimpleMath::Vector4(
-						s["ShaderParams"][0].is_number() ? s["ShaderParams"][0].get<float>() : 1.0f,
-						s["ShaderParams"][1].is_number() ? s["ShaderParams"][1].get<float>() : 1.0f,
-						s["ShaderParams"][2].is_number() ? s["ShaderParams"][2].get<float>() : 1.0f,
-						s["ShaderParams"][3].is_number() ? s["ShaderParams"][3].get<float>() : 0.0f
-					);
-				}
-
-				if (s.contains("ProceduralStyle") && s["ProceduralStyle"].is_number())
-				{
-					slot.proceduralStyle = static_cast<ParticleProceduralStyle>(s["ProceduralStyle"].get<int>());
-				}
-				if (s.contains("OrientationMode") && s["OrientationMode"].is_number())
-				{
-					slot.orientationMode = static_cast<ParticleOrientationMode>(s["OrientationMode"].get<int>());
-				}
-				auto readJsonVec2 = [&](const char* key, DirectX::SimpleMath::Vector2& dst)
-				{
-					if (s.contains(key) && s[key].is_array() && s[key].size() >= 2)
-					{
-						dst.x = s[key][0].is_number() ? s[key][0].get<float>() : dst.x;
-						dst.y = s[key][1].is_number() ? s[key][1].get<float>() : dst.y;
-					}
-				};
-				auto readJsonVec3 = [&](const char* key, DirectX::SimpleMath::Vector3& dst)
-				{
-					if (s.contains(key) && s[key].is_array() && s[key].size() >= 3)
-					{
-						dst.x = s[key][0].is_number() ? s[key][0].get<float>() : dst.x;
-						dst.y = s[key][1].is_number() ? s[key][1].get<float>() : dst.y;
-						dst.z = s[key][2].is_number() ? s[key][2].get<float>() : dst.z;
-					}
-				};
-				readJsonVec3("LocalRotationDeg", slot.localRotationDeg);
-				if (s.contains("StartDelay") && s["StartDelay"].is_number()) slot.startDelay = s["StartDelay"].get<float>();
-				if (s.contains("LockShapeRadius") && s["LockShapeRadius"].is_boolean()) slot.lockShapeRadius = s["LockShapeRadius"].get<bool>();
-				if (s.contains("ScaleInPortion") && s["ScaleInPortion"].is_number()) slot.scaleInPortion = s["ScaleInPortion"].get<float>();
-				if (s.contains("FadeOutStart") && s["FadeOutStart"].is_number()) slot.fadeOutStart = s["FadeOutStart"].get<float>();
-				if (s.contains("RotationSpeedDeg") && s["RotationSpeedDeg"].is_number()) slot.rotationSpeedDeg = s["RotationSpeedDeg"].get<float>();
-				if (s.contains("RandomInitialRotation") && s["RandomInitialRotation"].is_boolean()) slot.randomInitialRotation = s["RandomInitialRotation"].get<bool>();
-				if (s.contains("RadialVelocity") && s["RadialVelocity"].is_number()) slot.radialVelocity = s["RadialVelocity"].get<float>();
-				if (s.contains("VortexOrbitSpeed") && s["VortexOrbitSpeed"].is_number()) slot.vortexOrbitSpeed = s["VortexOrbitSpeed"].get<float>();
-				if (s.contains("UseMidColor") && s["UseMidColor"].is_boolean()) slot.useMidColor = s["UseMidColor"].get<bool>();
-				if (s.contains("MidColor") && s["MidColor"].is_array() && s["MidColor"].size() >= 4)
-				{
-					slot.midColor = DirectX::SimpleMath::Vector4(
-						s["MidColor"][0].is_number() ? s["MidColor"][0].get<float>() : 1.0f,
-						s["MidColor"][1].is_number() ? s["MidColor"][1].get<float>() : 1.0f,
-						s["MidColor"][2].is_number() ? s["MidColor"][2].get<float>() : 1.0f,
-						s["MidColor"][3].is_number() ? s["MidColor"][3].get<float>() : 1.0f
-					);
-				}
-				if (s.contains("ImageRevealMode") && s["ImageRevealMode"].is_number())
-				{
-					int rm = std::clamp(s["ImageRevealMode"].get<int>(), 0, static_cast<int>(ParticleImageRevealMode::NoiseDissolve));
-					slot.imageRevealMode = static_cast<ParticleImageRevealMode>(rm);
-				}
-				if (s.contains("ImageAlphaMode") && s["ImageAlphaMode"].is_number())
-				{
-					int am = std::clamp(s["ImageAlphaMode"].get<int>(), 0, static_cast<int>(ParticleImageAlphaMode::LuminanceAsAlpha));
-					slot.imageAlphaMode = static_cast<ParticleImageAlphaMode>(am);
-				}
-				if (s.contains("ImageReverseWipe") && s["ImageReverseWipe"].is_boolean()) slot.imageReverseWipe = s["ImageReverseWipe"].get<bool>();
-				if (s.contains("ImageRevealStart") && s["ImageRevealStart"].is_number()) slot.imageRevealStart = s["ImageRevealStart"].get<float>();
-				if (s.contains("ImageRevealEnd") && s["ImageRevealEnd"].is_number()) slot.imageRevealEnd = s["ImageRevealEnd"].get<float>();
-				if (s.contains("ImageRevealSoftness") && s["ImageRevealSoftness"].is_number()) slot.imageRevealSoftness = s["ImageRevealSoftness"].get<float>();
-				if (s.contains("ImageRevealAngleDeg") && s["ImageRevealAngleDeg"].is_number()) slot.imageRevealAngleDeg = s["ImageRevealAngleDeg"].get<float>();
-				if (s.contains("ImageDissolveStrength") && s["ImageDissolveStrength"].is_number()) slot.imageDissolveStrength = s["ImageDissolveStrength"].get<float>();
-				if (s.contains("ImageUVDistort") && s["ImageUVDistort"].is_number()) slot.imageUVDistort = s["ImageUVDistort"].get<float>();
-				readJsonVec2("ImageUVScale", slot.imageUVScale);
-				readJsonVec2("ImageUVScroll", slot.imageUVScroll);
-				if (s.contains("ImageFlipbookCols") && s["ImageFlipbookCols"].is_number()) slot.imageFlipbookCols = (std::max)(1, s["ImageFlipbookCols"].get<int>());
-				if (s.contains("ImageFlipbookRows") && s["ImageFlipbookRows"].is_number()) slot.imageFlipbookRows = (std::max)(1, s["ImageFlipbookRows"].get<int>());
-				if (s.contains("ImageFlipbookCycles") && s["ImageFlipbookCycles"].is_number()) slot.imageFlipbookCycles = s["ImageFlipbookCycles"].get<float>();
-				m_emitters.push_back(slot);
-			}
-		}
+		ParseEmittersFromJSON(data, m_emitters);
 
 		// - Deserialize Trail Module
 		const nlohmann::json* trailSrc = nullptr;
@@ -2372,11 +3027,23 @@ void ParticleComponent::ApplyDefaultCombatPreset()
 				);
 			}
 		}
+
+#if HEIN_WITH_EDITOR
+		SyncPreviewCueSelection();
+#endif
 	}
 
 #if HEIN_WITH_EDITOR
 	void ParticleComponent::DrawVFXAssetToolbarUI(GameContext& gameContext)
 	{
+		static std::vector<std::string> s_availableAssets;
+		static bool s_assetsInitialized = false;
+		if (!s_assetsInitialized)
+		{
+			s_availableAssets = ListAvailableVFXAssets();
+			s_assetsInitialized = true;
+		}
+
 		char assetPathBuf[256];
 		strncpy_s(assetPathBuf, m_assetPath.c_str(), sizeof(assetPathBuf) - 1);
 		if (ImGui::InputText("VFX Asset Path", assetPathBuf, sizeof(assetPathBuf)))
@@ -2394,54 +3061,275 @@ void ParticleComponent::ApplyDefaultCombatPreset()
 				std::wstring rel = HEIN::EditorUtils::MakeRelativePath(file);
 				std::string relStr = StringUtils::ToString(rel);
 				std::replace(relStr.begin(), relStr.end(), '\\', '/');
-				m_assetPath = relStr;
+				m_assetPath = NormalizeVFXAssetPath(relStr);
 			}
 		}
 		if (ImGui::Button("Load VFX Asset"))
 		{
-			LoadAsset(m_assetPath);
+			InvalidateCachedVFXAsset(m_assetPath);
+			if (LoadAsset(m_assetPath))
+			{
+				AutoDetectProjectilePreviewCues();
+				ClearPreviewPool();
+				TriggerEditorPreviewBurst();
+			}
 		}
 		ImGui::SameLine();
 		if (ImGui::Button("Save VFX Asset"))
 		{
-			SaveAsset(m_assetPath);
+			if (SaveAsset(m_assetPath))
+			{
+				s_availableAssets = ListAvailableVFXAssets();
+			}
+		}
+		ImGui::SameLine();
+		if (ImGui::Button("Refresh"))
+		{
+			InvalidateCachedVFXAsset("");
+			s_availableAssets = ListAvailableVFXAssets();
 		}
 
-		const char* kPresetPaths[] = {
-			"Resources/Data/VFX/CombatImpact.json",
-			"Resources/Data/VFX/Mage_SpellVFX.json",
-			"Resources/Data/VFX/GoldenSlashTrail.json",
-			"Resources/Data/VFX/BloodflameSlashTrail.json",
-			"Resources/Data/VFX/ColdSteelTrail.json",
-			"Resources/Data/VFX/SoulGhost.json",
-			"Resources/Data/VFX/StoneDebris.json",
-			"Resources/Data/VFX/FireEmbers.json"
-		};
-		const char* kPresetNames[] = {
-			"Combat Impact (Blood/Sparks/Parry)",
-			"Mage Spell VFX (Sigils/Hex/Meteor)",
-			"Golden Slash Trail",
-			"Bloodflame Slash Trail",
-			"Cold Steel Trail",
-			"Soul Ghost Wisps",
-			"Stone Debris",
-			"Fire Embers"
-		};
-		static int s_presetIdx = 0;
-		if (ImGui::Combo("Preset VFX Asset", &s_presetIdx, kPresetNames, IM_ARRAYSIZE(kPresetNames)))
+		const std::string normalizedCurrent = NormalizeVFXAssetPath(m_assetPath);
+		const char* comboPreview = normalizedCurrent.empty() ? "<Select VFX Asset>" : normalizedCurrent.c_str();
+		if (ImGui::BeginCombo("Available VFX Assets", comboPreview))
 		{
-			m_assetPath = kPresetPaths[s_presetIdx];
-			LoadAsset(m_assetPath);
+			for (const auto& assetPath : s_availableAssets)
+			{
+				const bool isSelected = (assetPath == normalizedCurrent);
+				if (ImGui::Selectable(assetPath.c_str(), isSelected))
+				{
+					m_assetPath = assetPath;
+					if (LoadAsset(m_assetPath))
+					{
+						AutoDetectProjectilePreviewCues();
+						ClearPreviewPool();
+						TriggerEditorPreviewBurst();
+					}
+				}
+				if (isSelected)
+				{
+					ImGui::SetItemDefaultFocus();
+				}
+			}
+			ImGui::EndCombo();
+		}
+
+		static char s_newAssetName[128] = "NewVFX";
+		auto sanitizeAssetName = [](const char* rawInput, const char* fallbackName) -> std::string
+		{
+			std::string rawName = rawInput ? rawInput : "";
+			std::string cleanName;
+			cleanName.reserve(rawName.size());
+			for (char ch : rawName)
+			{
+				if (std::isalnum(static_cast<unsigned char>(ch)) || ch == '_' || ch == '-')
+				{
+					cleanName.push_back(ch);
+				}
+			}
+			return cleanName.empty() ? std::string(fallbackName) : cleanName;
+		};
+
+		ImGui::SetNextItemWidth(160.0f);
+		ImGui::InputText("##NewVFXName", s_newAssetName, sizeof(s_newAssetName));
+		ImGui::SameLine();
+		if (ImGui::Button("+ New VFX"))
+		{
+			const std::string cleanName = sanitizeAssetName(s_newAssetName, "NewVFX");
+			const std::string newAssetPath = "Resources/Data/VFX/" + cleanName + ".json";
+			m_assetPath = newAssetPath;
+			m_emitters.clear();
+
+			ParticleEmitterSlot defaultSlot;
+			defaultSlot.slotName   = cleanName + "_Core";
+			defaultSlot.triggerCue = "Default";
+			defaultSlot.burstCount = 1;
+			defaultSlot.lifetimeMin = 0.8f;
+			defaultSlot.lifetimeMax = 1.0f;
+			defaultSlot.sizeStart   = 1.2f;
+			defaultSlot.sizeEnd     = 1.5f;
+			defaultSlot.startColor  = DirectX::SimpleMath::Vector4(1.0f, 0.55f, 0.15f, 1.0f);
+			defaultSlot.endColor    = DirectX::SimpleMath::Vector4(0.95f, 0.25f, 0.05f, 0.0f);
+			m_emitters.push_back(defaultSlot);
+
+			m_selectedSlotIndex = 0;
+			m_previewCueFilter  = "Default";
+			m_studioSoloMode    = ParticleStudioSoloMode::CueFilter;
+			SaveAsset(newAssetPath);
+			s_availableAssets = ListAvailableVFXAssets();
+			SyncPreviewCueSelection();
+			ClearPreviewPool();
+			TriggerEditorPreviewBurst();
+		}
+		ImGui::SameLine();
+		if (ImGui::Button("+ New Projectile VFX"))
+		{
+			const std::string rawStr(s_newAssetName);
+			const std::string cleanName = (rawStr == "NewVFX")
+				? std::string("NewProjectile")
+				: sanitizeAssetName(s_newAssetName, "NewProjectile");
+			const std::string newAssetPath = "Resources/Data/VFX/" + cleanName + ".json";
+			m_assetPath = newAssetPath;
+			m_emitters.clear();
+
+			const std::string headCue   = cleanName + "Head";
+			const std::string trailCue  = cleanName + "Trail";
+			const std::string impactCue = cleanName + "Impact";
+
+			ParticleEmitterSlot headCore;
+			headCore.slotName         = cleanName + "Head_Core";
+			headCore.triggerCue       = headCue;
+			headCore.proceduralStyle  = ParticleProceduralStyle::SoftWisp;
+			headCore.blendMode        = ParticleBlendMode::Additive;
+			headCore.shape            = ParticleSpawnShape::Cone;
+			headCore.orientationMode  = ParticleOrientationMode::BillboardCamera;
+			headCore.burstCount       = 1;
+			headCore.spreadCone       = 0.0f;
+			headCore.spawnRadius      = 0.0f;
+			headCore.speedMin         = 0.0f;
+			headCore.speedMax         = 0.0f;
+			headCore.gravity          = 0.0f;
+			headCore.drag             = 0.0f;
+			headCore.lifetimeMin      = 1.0f;
+			headCore.lifetimeMax      = 1.0f;
+			headCore.sizeStart        = 3.0f;
+			headCore.sizeEnd          = 3.0f;
+			headCore.fadeOutStart     = 0.95f;
+			headCore.rotationSpeedDeg = 160.0f;
+			headCore.startColor       = DirectX::SimpleMath::Vector4(0.55f, 0.90f, 1.0f, 1.0f);
+			headCore.endColor         = DirectX::SimpleMath::Vector4(0.15f, 0.45f, 1.0f, 0.0f);
+			headCore.shaderParams     = DirectX::SimpleMath::Vector4(3.6f, 2.2f, 0.25f, 2.0f);
+			m_emitters.push_back(headCore);
+
+			ParticleEmitterSlot headAura;
+			headAura.slotName         = cleanName + "Head_Aura";
+			headAura.triggerCue       = headCue;
+			headAura.proceduralStyle  = ParticleProceduralStyle::ShockRing;
+			headAura.blendMode        = ParticleBlendMode::Additive;
+			headAura.shape            = ParticleSpawnShape::Cone;
+			headAura.orientationMode  = ParticleOrientationMode::BillboardCamera;
+			headAura.lockShapeRadius  = true;
+			headAura.burstCount       = 1;
+			headAura.spreadCone       = 0.0f;
+			headAura.spawnRadius      = 0.0f;
+			headAura.speedMin         = 0.0f;
+			headAura.speedMax         = 0.0f;
+			headAura.gravity          = 0.0f;
+			headAura.drag             = 0.0f;
+			headAura.lifetimeMin      = 1.0f;
+			headAura.lifetimeMax      = 1.0f;
+			headAura.sizeStart        = 3.5f;
+			headAura.sizeEnd          = 3.5f;
+			headAura.fadeOutStart     = 0.95f;
+			headAura.rotationSpeedDeg = -200.0f;
+			headAura.startColor       = DirectX::SimpleMath::Vector4(0.25f, 0.72f, 1.0f, 0.90f);
+			headAura.endColor         = DirectX::SimpleMath::Vector4(0.10f, 0.35f, 0.95f, 0.0f);
+			headAura.shaderParams     = DirectX::SimpleMath::Vector4(3.0f, 2.4f, 0.20f, 3.0f);
+			m_emitters.push_back(headAura);
+
+			ParticleEmitterSlot trailSlot;
+			trailSlot.slotName              = cleanName + "Trail_Wisp";
+			trailSlot.triggerCue            = trailCue;
+			trailSlot.proceduralStyle       = ParticleProceduralStyle::SoftWisp;
+			trailSlot.blendMode             = ParticleBlendMode::Additive;
+			trailSlot.shape                 = ParticleSpawnShape::Sphere;
+			trailSlot.orientationMode       = ParticleOrientationMode::BillboardCamera;
+			trailSlot.burstCount            = 4;
+			trailSlot.spreadCone            = 0.55f;
+			trailSlot.spawnRadius           = 0.75f;
+			trailSlot.speedMin              = 2.0f;
+			trailSlot.speedMax              = 6.5f;
+			trailSlot.gravity               = 0.0f;
+			trailSlot.drag                  = 1.8f;
+			trailSlot.lifetimeMin           = 0.20f;
+			trailSlot.lifetimeMax           = 0.38f;
+			trailSlot.sizeStart             = 2.0f;
+			trailSlot.sizeEnd               = 0.35f;
+			trailSlot.scaleInPortion        = 0.05f;
+			trailSlot.fadeOutStart          = 0.42f;
+			trailSlot.randomInitialRotation = true;
+			trailSlot.rotationSpeedDeg      = 75.0f;
+			trailSlot.startColor            = DirectX::SimpleMath::Vector4(0.45f, 0.88f, 1.0f, 0.95f);
+			trailSlot.useMidColor           = true;
+			trailSlot.midColor              = DirectX::SimpleMath::Vector4(0.20f, 0.55f, 1.0f, 0.85f);
+			trailSlot.endColor              = DirectX::SimpleMath::Vector4(0.08f, 0.20f, 0.65f, 0.0f);
+			trailSlot.shaderParams          = DirectX::SimpleMath::Vector4(3.2f, 2.2f, 0.65f, 2.0f);
+			m_emitters.push_back(trailSlot);
+
+			ParticleEmitterSlot impactRing;
+			impactRing.slotName        = cleanName + "Impact_Ring";
+			impactRing.triggerCue      = impactCue;
+			impactRing.proceduralStyle = ParticleProceduralStyle::ShockRing;
+			impactRing.blendMode       = ParticleBlendMode::Additive;
+			impactRing.shape           = ParticleSpawnShape::Cone;
+			impactRing.orientationMode = ParticleOrientationMode::BillboardCamera;
+			impactRing.burstCount      = 1;
+			impactRing.spreadCone      = 0.0f;
+			impactRing.spawnRadius     = 0.0f;
+			impactRing.speedMin        = 0.0f;
+			impactRing.speedMax        = 0.0f;
+			impactRing.gravity         = 0.0f;
+			impactRing.drag            = 0.0f;
+			impactRing.lifetimeMin     = 0.38f;
+			impactRing.lifetimeMax     = 0.38f;
+			impactRing.sizeStart       = 2.2f;
+			impactRing.sizeEnd         = 12.5f;
+			impactRing.scaleInPortion  = 0.05f;
+			impactRing.fadeOutStart    = 0.45f;
+			impactRing.startColor      = DirectX::SimpleMath::Vector4(0.55f, 0.92f, 1.0f, 1.0f);
+			impactRing.useMidColor     = true;
+			impactRing.midColor        = DirectX::SimpleMath::Vector4(0.20f, 0.60f, 1.0f, 0.85f);
+			impactRing.endColor        = DirectX::SimpleMath::Vector4(0.08f, 0.25f, 0.85f, 0.0f);
+			impactRing.shaderParams    = DirectX::SimpleMath::Vector4(3.4f, 2.2f, 0.16f, 3.0f);
+			m_emitters.push_back(impactRing);
+
+			ParticleEmitterSlot impactSparks;
+			impactSparks.slotName        = cleanName + "Impact_Sparks";
+			impactSparks.triggerCue      = impactCue;
+			impactSparks.proceduralStyle = ParticleProceduralStyle::StreakSpark;
+			impactSparks.blendMode       = ParticleBlendMode::Additive;
+			impactSparks.shape           = ParticleSpawnShape::Sphere;
+			impactSparks.orientationMode = ParticleOrientationMode::VelocityStretched;
+			impactSparks.burstCount      = 24;
+			impactSparks.spreadCone      = 1.0f;
+			impactSparks.spawnRadius     = 0.75f;
+			impactSparks.speedMin        = 10.0f;
+			impactSparks.speedMax        = 26.0f;
+			impactSparks.gravity         = 18.0f;
+			impactSparks.drag            = 2.0f;
+			impactSparks.stretchFactor   = 0.05f;
+			impactSparks.lifetimeMin     = 0.26f;
+			impactSparks.lifetimeMax     = 0.56f;
+			impactSparks.sizeStart       = 0.85f;
+			impactSparks.sizeEnd         = 0.14f;
+			impactSparks.scaleInPortion  = 0.04f;
+			impactSparks.fadeOutStart    = 0.42f;
+			impactSparks.startColor      = DirectX::SimpleMath::Vector4(0.65f, 0.95f, 1.0f, 1.0f);
+			impactSparks.useMidColor     = true;
+			impactSparks.midColor        = DirectX::SimpleMath::Vector4(0.25f, 0.65f, 1.0f, 0.90f);
+			impactSparks.endColor        = DirectX::SimpleMath::Vector4(0.10f, 0.25f, 0.80f, 0.0f);
+			impactSparks.shaderParams    = DirectX::SimpleMath::Vector4(3.5f, 1.8f, 0.50f, 1.0f);
+			m_emitters.push_back(impactSparks);
+
+			m_selectedSlotIndex    = 0;
+			m_previewProjHeadCue   = headCue;
+			m_previewProjTrailCue  = trailCue;
+			m_previewProjImpactCue = impactCue;
+			m_studioSoloMode       = ParticleStudioSoloMode::ProjectileSim;
+			SaveAsset(newAssetPath);
+			s_availableAssets = ListAvailableVFXAssets();
+			ClearPreviewPool();
+			TriggerEditorPreviewBurst();
 		}
 
 		ImGui::TextDisabled("Built-In Templates:");
 		if (ImGui::SmallButton("Combat")) ApplyDefaultCombatPreset();
 		ImGui::SameLine();
-		if (ImGui::SmallButton("Magic Circle")) { ApplyStagedMagicCirclePreset(); m_previewCueFilter = "CastSigil"; }
+		if (ImGui::SmallButton("Magic Circle")) { ApplyStagedMagicCirclePreset(); m_previewCueFilter = "CastSigil"; SyncPreviewCueSelection(); TriggerEditorPreviewBurst(); }
 		ImGui::SameLine();
-		if (ImGui::SmallButton("Hex Shield")) { ApplyHexShieldPreset(); m_previewCueFilter = "OnBlock"; }
+		if (ImGui::SmallButton("Hex Shield")) { ApplyHexShieldPreset(); m_previewCueFilter = "OnBlock"; SyncPreviewCueSelection(); TriggerEditorPreviewBurst(); }
 		ImGui::SameLine();
-		if (ImGui::SmallButton("Meteor VFX")) { ApplyMeteorVFXPreset(); m_previewCueFilter = "MeteorTrail"; }
+		if (ImGui::SmallButton("Meteor VFX")) { ApplyMeteorVFXPreset(); m_previewCueFilter = "MeteorTrail"; SyncPreviewCueSelection(); TriggerEditorPreviewBurst(); }
 		ImGui::SameLine();
 		if (ImGui::SmallButton("Soul Ghost")) ApplySoulGhostPreset();
 		ImGui::SameLine();
@@ -2704,6 +3592,7 @@ void ParticleComponent::ApplyDefaultCombatPreset()
 		{
 			slot.orientationMode = static_cast<ParticleOrientationMode>(orientIdx);
 		}
+		ImGui::Checkbox("Attach To Owner", &slot.attachToOwner);
 		ImGui::DragFloat3("Local Rotation (deg)", &slot.localRotationDeg.x, 1.0f, -180.0f, 180.0f, "%.1f deg");
 
 		ImGui::Checkbox("Lock Shape Radius (Steady Rune / Hex)", &slot.lockShapeRadius);
@@ -2969,7 +3858,8 @@ void ParticleComponent::ApplyDefaultCombatPreset()
 		const auto& slot = m_emitters[slotIndex];
 		const bool anchoredToGround =
 			(slot.orientationMode == ParticleOrientationMode::WorldFlatXZ ||
-			 slot.orientationMode == ParticleOrientationMode::EmitterForwardPlane);
+			 slot.orientationMode == ParticleOrientationMode::EmitterForwardPlane ||
+			 slot.attachToOwner);
 		const DirectX::SimpleMath::Vector3 studioOrigin = anchoredToGround
 			? DirectX::SimpleMath::Vector3(0.0f, 0.0f, 0.0f)
 			: DirectX::SimpleMath::Vector3(0.0f, 2.0f, 0.0f);
@@ -2992,6 +3882,238 @@ void ParticleComponent::ApplyDefaultCombatPreset()
 			pending.intensityMultiplier = m_previewIntensity;
 			m_pendingPreviewEmissions.push_back(pending);
 		}
+	}
+
+	void ParticleComponent::ClearPreviewPool()
+	{
+		m_previewPool.Reset();
+		m_previewAdHocPool.Reset();
+		m_previewTrail.Clear();
+		m_pendingPreviewEmissions.clear();
+	}
+
+	void ParticleComponent::AutoDetectProjectilePreviewCues()
+	{
+		std::vector<std::string> uniqueCues;
+		for (const auto& slot : m_emitters)
+		{
+			if (!slot.triggerCue.empty() &&
+				std::find(uniqueCues.begin(), uniqueCues.end(), slot.triggerCue) == uniqueCues.end())
+			{
+				uniqueCues.push_back(slot.triggerCue);
+			}
+		}
+
+		auto containsInsensitive = [](const std::string& haystack, const char* needle) -> bool
+		{
+			const size_t nLen = std::strlen(needle);
+			if (nLen == 0 || haystack.size() < nLen) return false;
+			return std::search(
+				haystack.begin(), haystack.end(),
+				needle, needle + nLen,
+				[](char a, char b)
+				{
+					return std::tolower(static_cast<unsigned char>(a)) == std::tolower(static_cast<unsigned char>(b));
+				}
+			) != haystack.end();
+		};
+
+		auto startsWithInsensitive = [](const std::string& haystack, const std::string& prefix) -> bool
+		{
+			if (prefix.empty() || haystack.size() < prefix.size()) return false;
+			for (size_t i = 0; i < prefix.size(); ++i)
+			{
+				if (std::tolower(static_cast<unsigned char>(haystack[i])) != std::tolower(static_cast<unsigned char>(prefix[i])))
+				{
+					return false;
+				}
+			}
+			return true;
+		};
+
+		auto hasCue = [&](const std::string& cue) -> bool
+		{
+			return !cue.empty() && std::find(uniqueCues.begin(), uniqueCues.end(), cue) != uniqueCues.end();
+		};
+
+		if (!hasCue(m_previewProjHeadCue))
+		{
+			m_previewProjHeadCue.clear();
+			for (const auto& cue : uniqueCues)
+			{
+				if (containsInsensitive(cue, "head"))
+				{
+					m_previewProjHeadCue = cue;
+					break;
+				}
+			}
+		}
+
+		// Derive prefix from selected head cue (e.g. "ArcaneBoltHead" -> "ArcaneBolt") to pair matching Trail/Impact cues
+		std::string cuePrefix;
+		if (!m_previewProjHeadCue.empty())
+		{
+			const char* headStr = "head";
+			auto it = std::search(
+				m_previewProjHeadCue.begin(), m_previewProjHeadCue.end(),
+				headStr, headStr + 4,
+				[](char a, char b)
+				{
+					return std::tolower(static_cast<unsigned char>(a)) == std::tolower(static_cast<unsigned char>(b));
+				}
+			);
+			if (it != m_previewProjHeadCue.end())
+			{
+				cuePrefix.assign(m_previewProjHeadCue.begin(), it);
+			}
+		}
+
+		if (!hasCue(m_previewProjTrailCue))
+		{
+			m_previewProjTrailCue.clear();
+			if (!cuePrefix.empty())
+			{
+				for (const auto& cue : uniqueCues)
+				{
+					if (startsWithInsensitive(cue, cuePrefix) &&
+						(containsInsensitive(cue, "trail") || containsInsensitive(cue, "flight")))
+					{
+						m_previewProjTrailCue = cue;
+						break;
+					}
+				}
+			}
+			if (m_previewProjTrailCue.empty())
+			{
+				for (const auto& cue : uniqueCues)
+				{
+					if (containsInsensitive(cue, "trail") || containsInsensitive(cue, "flight"))
+					{
+						m_previewProjTrailCue = cue;
+						break;
+					}
+				}
+			}
+		}
+
+		if (!hasCue(m_previewProjImpactCue))
+		{
+			m_previewProjImpactCue.clear();
+			if (!cuePrefix.empty())
+			{
+				for (const auto& cue : uniqueCues)
+				{
+					if (startsWithInsensitive(cue, cuePrefix) &&
+						(containsInsensitive(cue, "impact") || containsInsensitive(cue, "explosion")))
+					{
+						m_previewProjImpactCue = cue;
+						break;
+					}
+				}
+			}
+			if (m_previewProjImpactCue.empty())
+			{
+				for (const auto& cue : uniqueCues)
+				{
+					if (containsInsensitive(cue, "impact") || containsInsensitive(cue, "explosion") || containsInsensitive(cue, "ondamage"))
+					{
+						m_previewProjImpactCue = cue;
+						break;
+					}
+				}
+			}
+		}
+	}
+
+	void ParticleComponent::SpawnPreviewCue(
+		const std::string& cueName,
+		const DirectX::SimpleMath::Vector3& worldPos,
+		const DirectX::SimpleMath::Vector3& dir,
+		float intensityMultiplier)
+	{
+		if (cueName.empty()) return;
+		const float scaledIntensity = intensityMultiplier * m_previewIntensity;
+		for (size_t i = 0; i < m_emitters.size(); ++i)
+		{
+			const auto& slot = m_emitters[i];
+			if (!slot.enabled || slot.triggerCue != cueName) continue;
+			if (slot.startDelay <= 0.001f)
+			{
+				SpawnSlotIntoPool(m_previewPool, i, worldPos, dir, scaledIntensity);
+			}
+			else
+			{
+				PendingSlotEmission pending;
+				pending.slotIndex           = i;
+				pending.remainingDelay      = slot.startDelay;
+				pending.worldPos            = worldPos;
+				pending.dir                 = dir;
+				pending.followOwnerActor    = false;
+				pending.intensityMultiplier = scaledIntensity;
+				m_pendingPreviewEmissions.push_back(pending);
+			}
+		}
+	}
+
+	void ParticleComponent::ResetProjectilePreview()
+	{
+		m_previewAdHocPool.Reset();
+		m_previewProjFlightAge       = 0.0f;
+		m_previewProjTrailAccum      = 0.0f;
+		m_previewProjOrbitAngle      = 0.0f;
+		m_previewProjImpacted        = false;
+		m_previewProjPostImpactTimer = 0.0f;
+
+		const float speed = (std::max)(1.0f, m_previewProjSpeed);
+		if (m_previewProjPath == ParticleStudioProjectilePath::StraightImpact)
+		{
+			const float halfDist = (std::max)(4.0f, m_previewProjFlightDist) * 0.5f;
+			m_previewProjPos = DirectX::SimpleMath::Vector3(-halfDist, 2.0f, 0.0f);
+			m_previewProjVel = DirectX::SimpleMath::Vector3(speed, 0.0f, 0.0f);
+		}
+		else
+		{
+			const float orbitR = (std::max)(1.5f, m_previewProjOrbitRadius);
+			m_previewProjPos = DirectX::SimpleMath::Vector3(orbitR, 2.0f, 0.0f);
+			m_previewProjVel = DirectX::SimpleMath::Vector3(0.0f, 0.0f, speed);
+		}
+
+		DirectX::SimpleMath::Vector3 trailDir = -m_previewProjVel;
+		if (trailDir.LengthSquared() > 1e-4f) trailDir.Normalize();
+		else trailDir = DirectX::SimpleMath::Vector3::UnitY;
+		SpawnPreviewCue(m_previewProjTrailCue, m_previewProjPos, trailDir, std::clamp(m_previewProjRadius * 0.45f, 0.7f, 2.0f));
+	}
+
+	void ParticleComponent::SyncPreviewCueSelection()
+	{
+		std::vector<std::string> uniqueCues;
+		for (const auto& slot : m_emitters)
+		{
+			if (!slot.triggerCue.empty() &&
+				std::find(uniqueCues.begin(), uniqueCues.end(), slot.triggerCue) == uniqueCues.end())
+			{
+				uniqueCues.push_back(slot.triggerCue);
+			}
+		}
+
+		if (uniqueCues.size() > 1)
+		{
+			if (std::find(uniqueCues.begin(), uniqueCues.end(), m_previewCueFilter) == uniqueCues.end())
+			{
+				m_previewCueFilter = uniqueCues.front();
+			}
+			if (m_studioSoloMode == ParticleStudioSoloMode::Auto)
+			{
+				m_studioSoloMode = ParticleStudioSoloMode::CueFilter;
+			}
+		}
+		else if (uniqueCues.size() == 1)
+		{
+			m_previewCueFilter = uniqueCues.front();
+		}
+
+		AutoDetectProjectilePreviewCues();
+		ClearPreviewPool();
 	}
 
 	void ParticleComponent::TriggerEditorPreviewBurst()
@@ -3021,6 +4143,11 @@ void ParticleComponent::ApplyDefaultCombatPreset()
 		{
 			m_previewSlashPhase = 0.0f;
 		}
+		else if (m_studioSoloMode == ParticleStudioSoloMode::ProjectileSim)
+		{
+			AutoDetectProjectilePreviewCues();
+			ResetProjectilePreview();
+		}
 		else
 		{
 			for (size_t i = 0; i < m_emitters.size(); ++i)
@@ -3043,18 +4170,79 @@ void ParticleComponent::ApplyDefaultCombatPreset()
 
 		ProcessPendingEmissions(m_pendingPreviewEmissions, m_previewPool, dt);
 
-		// - Count Active Preview Billboard Particles
-		size_t activeCount = 0;
-		for (size_t i = 0; i < kMaxParticles; ++i)
+		if (m_studioSoloMode == ParticleStudioSoloMode::ProjectileSim)
 		{
-			const auto& seed = m_previewPool.cpuSeeds[i];
-			float age = m_previewPool.simTime - seed.spawnTime;
-			if (seed.lifetime > 0.001f && age >= 0.0f && age < seed.lifetime)
+			const float trailInterval = (std::max)(0.008f, m_previewProjTrailInterval);
+			const float trailScale = std::clamp(m_previewProjRadius * 0.45f, 0.7f, 2.0f);
+
+			if (m_previewProjPath == ParticleStudioProjectilePath::CircularOrbit)
 			{
-				++activeCount;
+				const float orbitR = (std::max)(1.5f, m_previewProjOrbitRadius);
+				const float speed  = (std::max)(1.0f, m_previewProjSpeed);
+				const float omega  = speed / orbitR;
+				m_previewProjOrbitAngle += omega * dt;
+				m_previewProjFlightAge  += dt;
+				m_previewProjTrailAccum += dt;
+
+				const float c = std::cos(m_previewProjOrbitAngle);
+				const float s = std::sin(m_previewProjOrbitAngle);
+				m_previewProjPos = DirectX::SimpleMath::Vector3(c * orbitR, 2.0f, s * orbitR);
+				m_previewProjVel = DirectX::SimpleMath::Vector3(-s * speed, 0.0f, c * speed);
+
+				while (m_previewProjTrailAccum >= trailInterval)
+				{
+					m_previewProjTrailAccum -= trailInterval;
+					DirectX::SimpleMath::Vector3 trailDir = -m_previewProjVel;
+					if (trailDir.LengthSquared() > 1e-4f) trailDir.Normalize();
+					else trailDir = DirectX::SimpleMath::Vector3::UnitY;
+					SpawnPreviewCue(m_previewProjTrailCue, m_previewProjPos, trailDir, trailScale);
+				}
 			}
+			else
+			{
+				if (!m_previewProjImpacted)
+				{
+					m_previewProjFlightAge  += dt;
+					m_previewProjTrailAccum += dt;
+					if (std::abs(m_previewProjGravity) > 1e-4f)
+					{
+						m_previewProjVel.y -= 9.8f * m_previewProjGravity * dt;
+					}
+					m_previewProjPos += m_previewProjVel * dt;
+
+					while (m_previewProjTrailAccum >= trailInterval)
+					{
+						m_previewProjTrailAccum -= trailInterval;
+						DirectX::SimpleMath::Vector3 trailDir = -m_previewProjVel;
+						if (trailDir.LengthSquared() > 1e-4f) trailDir.Normalize();
+						else trailDir = DirectX::SimpleMath::Vector3::UnitY;
+						SpawnPreviewCue(m_previewProjTrailCue, m_previewProjPos, trailDir, trailScale);
+					}
+
+					const float flightDist = (std::max)(4.0f, m_previewProjFlightDist);
+					const float flightDur  = flightDist / (std::max)(1.0f, m_previewProjSpeed);
+					if (m_previewProjFlightAge >= flightDur)
+					{
+						m_previewProjImpacted        = true;
+						m_previewProjPostImpactTimer = 0.0f;
+						SpawnPreviewCue(m_previewProjImpactCue, m_previewProjPos, DirectX::SimpleMath::Vector3::UnitY, 1.25f);
+					}
+				}
+				else if (m_previewAutoLoop)
+				{
+					m_previewProjPostImpactTimer += dt;
+					if (m_previewProjPostImpactTimer >= m_previewLoopInterval)
+					{
+						ResetProjectilePreview();
+					}
+				}
+			}
+			UpdatePoolActiveCounts(m_previewPool);
+			return;
 		}
-		m_previewPool.activeCount = activeCount;
+
+		// - Update Active Preview Billboard Particle Counts & High-Water Mark
+		UpdatePoolActiveCounts(m_previewPool);
 
 		// - Auto-looping burst timer
 		if (m_previewAutoLoop)
@@ -3122,11 +4310,111 @@ void ParticleComponent::ApplyDefaultCombatPreset()
 			gameContext.debugRenderer->End();
 		}
 
+		if (m_studioSoloMode == ParticleStudioSoloMode::ProjectileSim && gameContext.debugRenderer)
+		{
+			gameContext.debugRenderer->Begin(previewView, previewProj);
+			if (m_previewProjPath == ParticleStudioProjectilePath::StraightImpact)
+			{
+				const float halfDist = (std::max)(4.0f, m_previewProjFlightDist) * 0.5f;
+				const DirectX::SimpleMath::Vector3 targetCenter(halfDist, 2.0f, 0.0f);
+				gameContext.debugRenderer->DrawRing(
+					targetCenter,
+					DirectX::SimpleMath::Vector3(0.0f, 1.5f, 0.0f),
+					DirectX::SimpleMath::Vector3(0.0f, 0.0f, 1.5f),
+					DirectX::XMVectorSet(1.0f, 0.55f, 0.25f, 0.45f)
+				);
+			}
+			else
+			{
+				const float orbitR = (std::max)(1.5f, m_previewProjOrbitRadius);
+				gameContext.debugRenderer->DrawRing(
+					DirectX::SimpleMath::Vector3(0.0f, 2.0f, 0.0f),
+					DirectX::SimpleMath::Vector3(orbitR, 0.0f, 0.0f),
+					DirectX::SimpleMath::Vector3(0.0f, 0.0f, orbitR),
+					DirectX::XMVectorSet(0.30f, 0.75f, 1.0f, 0.28f)
+				);
+			}
+			gameContext.debugRenderer->End();
+		}
+
 		// - Draw Billboard Emitters
 		if (m_studioSoloMode != ParticleStudioSoloMode::RibbonTrail)
 		{
 			int soloSlot = (m_studioSoloMode == ParticleStudioSoloMode::SelectedSlot) ? m_selectedSlotIndex : -1;
 			DrawParticlePool(device, context, gameContext.commonStates, m_previewPool, previewView, previewProj, soloSlot);
+		}
+
+		// - Draw Live-Tracked Projectile Head in Studio ProjectileSim Mode
+		if (m_studioSoloMode == ParticleStudioSoloMode::ProjectileSim && !m_previewProjImpacted && !m_previewProjHeadCue.empty())
+		{
+			size_t headSeedCount = 0;
+			std::vector<size_t> activeHeadSlots;
+			m_previewAdHocPool.simTime = m_previewPool.simTime;
+
+			DirectX::SimpleMath::Vector3 baseDir = m_previewProjVel;
+			if (baseDir.LengthSquared() > 1e-5f) baseDir.Normalize();
+			else baseDir = DirectX::SimpleMath::Vector3::UnitZ;
+
+			DirectX::SimpleMath::Vector3 anchorRight, anchorUp;
+			ComputeOrthonormalBasis(baseDir, anchorRight, anchorUp);
+
+			const float age = std::fmod((std::max)(0.0f, m_previewProjFlightAge), 50.0f);
+			const float sizeScale = (std::max)(0.5f, m_previewProjRadius * 0.5f) * m_previewIntensity;
+
+			for (size_t slotIdx = 0; slotIdx < m_emitters.size(); ++slotIdx)
+			{
+				auto& slot = m_emitters[slotIdx];
+				if (!slot.enabled || slot.triggerCue != m_previewProjHeadCue) continue;
+				if (headSeedCount >= kMaxParticles) break;
+
+				DirectX::SimpleMath::Vector3 emitFwd = baseDir;
+				ComputeRotatedPlaneBasis(
+					slot.orientationMode,
+					baseDir,
+					anchorRight,
+					anchorUp,
+					baseDir,
+					slot.localRotationDeg,
+					slot.runtimeRight,
+					slot.runtimeUp,
+					emitFwd
+				);
+
+				GPUParticleSeed seed;
+				seed.spawnPos      = m_previewProjPos - m_previewProjVel * age;
+				seed.spawnTime     = m_previewAdHocPool.simTime - age;
+				seed.initialVel    = m_previewProjVel;
+				seed.lifetime      = 60.0f;
+				seed.startColor    = slot.startColor;
+				seed.endColor      = slot.endColor;
+				seed.startSize     = slot.sizeStart * sizeScale;
+				seed.endSize       = slot.sizeEnd * sizeScale;
+				seed.drag          = 0.0f;
+				seed.gravityScale  = 0.0f;
+				seed.stretchFactor = slot.stretchFactor;
+				seed.randomSeed    = 0.0f;
+				seed.slotIndex     = static_cast<uint32_t>(slotIdx);
+				seed.spinSpeed     = DirectX::XMConvertToRadians(slot.rotationSpeedDeg);
+
+				m_previewAdHocPool.cpuSeeds[headSeedCount++] = seed;
+				activeHeadSlots.push_back(slotIdx);
+			}
+
+			if (headSeedCount > 0)
+			{
+				m_previewAdHocPool.highWaterCount = headSeedCount;
+				m_previewAdHocPool.activeCount    = headSeedCount;
+				m_previewAdHocPool.gpuDirty       = true;
+				m_previewAdHocPool.slotActiveCounts.assign(GetTotalSlotCount(), 0);
+				for (size_t slotIdx : activeHeadSlots)
+				{
+					if (slotIdx < m_previewAdHocPool.slotActiveCounts.size())
+					{
+						m_previewAdHocPool.slotActiveCounts[slotIdx] = 1;
+					}
+					DrawParticlePool(device, context, gameContext.commonStates, m_previewAdHocPool, previewView, previewProj, static_cast<int>(slotIdx));
+				}
+			}
 		}
 
 		// - Draw Ribbon Trail
@@ -3206,10 +4494,13 @@ void ParticleComponent::ApplyDefaultCombatPreset()
 			}
 
 			int soloModeIdx = static_cast<int>(m_studioSoloMode);
-			const char* soloModeNames[] = { "Auto (All)", "Solo Selected", "Cue Filter", "Ribbon Trail" };
-			if (ImGui::Combo("Mode", &soloModeIdx, soloModeNames, 4))
+			const char* soloModeNames[] = { "Auto (All)", "Solo Selected", "Cue Filter", "Ribbon Trail", "Projectile" };
+			if (ImGui::Combo("Mode", &soloModeIdx, soloModeNames, 5))
 			{
 				m_studioSoloMode = static_cast<ParticleStudioSoloMode>(soloModeIdx);
+				ClearPreviewPool();
+				m_previewLoopTimer = 0.0f;
+				TriggerEditorPreviewBurst();
 			}
 
 			ImGui::SliderFloat("Speed", &m_previewTimeScale, 0.05f, 2.0f, "%.2fx");
@@ -3244,6 +4535,35 @@ void ParticleComponent::ApplyDefaultCombatPreset()
 			ImGui::SameLine();
 			ImGui::Checkbox("Ref Sphere (2m)", &m_previewShowRefMesh);
 			ImGui::ColorEdit3("Studio BG", m_previewBgColor, ImGuiColorEditFlags_NoInputs);
+			ImGui::Checkbox("Filter Layers to Active Cue", &m_studioFilterLayerList);
+
+			ImGui::TextDisabled("Studio Mode:");
+			struct ModeButtonEntry
+			{
+				const char* label;
+				ParticleStudioSoloMode mode;
+			};
+			const ModeButtonEntry modeButtons[] = {
+				{ "All", ParticleStudioSoloMode::Auto },
+				{ "Layer", ParticleStudioSoloMode::SelectedSlot },
+				{ "Cue", ParticleStudioSoloMode::CueFilter },
+				{ "Ribbon", ParticleStudioSoloMode::RibbonTrail },
+				{ "Projectile", ParticleStudioSoloMode::ProjectileSim }
+			};
+			for (size_t m = 0; m < std::size(modeButtons); ++m)
+			{
+				const bool isModeActive = (m_studioSoloMode == modeButtons[m].mode);
+				if (isModeActive) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.20f, 0.62f, 0.88f, 1.0f));
+				if (ImGui::SmallButton(modeButtons[m].label))
+				{
+					m_studioSoloMode   = modeButtons[m].mode;
+					m_previewLoopTimer = 0.0f;
+					ClearPreviewPool();
+					TriggerEditorPreviewBurst();
+				}
+				if (isModeActive) ImGui::PopStyleColor();
+				if (m + 1 < std::size(modeButtons)) ImGui::SameLine();
+			}
 
 			std::vector<std::string> uniqueCues;
 			for (const auto& slot : m_emitters)
@@ -3252,6 +4572,94 @@ void ParticleComponent::ApplyDefaultCombatPreset()
 					std::find(uniqueCues.begin(), uniqueCues.end(), slot.triggerCue) == uniqueCues.end())
 				{
 					uniqueCues.push_back(slot.triggerCue);
+				}
+			}
+
+			// Detect paired Projectile Bundles (e.g. ArcaneBoltHead/Trail/Impact, FireballHead/Trail/Impact)
+			struct ProjectileBundle
+			{
+				std::string name;
+				std::string headCue;
+				std::string trailCue;
+				std::string impactCue;
+			};
+			std::vector<ProjectileBundle> projBundles;
+			auto findSuffixSplit = [](const std::string& cue, const char* suffix) -> std::string
+			{
+				const size_t sLen = std::strlen(suffix);
+				if (cue.size() <= sLen) return {};
+				const size_t offset = cue.size() - sLen;
+				for (size_t i = 0; i < sLen; ++i)
+				{
+					if (std::tolower(static_cast<unsigned char>(cue[offset + i])) != std::tolower(static_cast<unsigned char>(suffix[i])))
+					{
+						return {};
+					}
+				}
+				return cue.substr(0, offset);
+			};
+			auto findOrAddBundle = [&](const std::string& prefix) -> ProjectileBundle&
+			{
+				for (auto& b : projBundles)
+				{
+					if (b.name == prefix) return b;
+				}
+				projBundles.push_back({ prefix, "", "", "" });
+				return projBundles.back();
+			};
+			for (const auto& cue : uniqueCues)
+			{
+				if (std::string p = findSuffixSplit(cue, "Head"); !p.empty())
+				{
+					findOrAddBundle(p).headCue = cue;
+				}
+				else if (std::string pt = findSuffixSplit(cue, "Trail"); !pt.empty())
+				{
+					findOrAddBundle(pt).trailCue = cue;
+				}
+				else if (std::string pf = findSuffixSplit(cue, "Flight"); !pf.empty())
+				{
+					findOrAddBundle(pf).trailCue = cue;
+				}
+				else if (std::string pi = findSuffixSplit(cue, "Impact"); !pi.empty())
+				{
+					findOrAddBundle(pi).impactCue = cue;
+				}
+			}
+
+			std::vector<ProjectileBundle> validBundles;
+			for (const auto& b : projBundles)
+			{
+				const int roleCount = (!b.headCue.empty() ? 1 : 0) + (!b.trailCue.empty() ? 1 : 0) + (!b.impactCue.empty() ? 1 : 0);
+				if (roleCount >= 2)
+				{
+					validBundles.push_back(b);
+				}
+			}
+
+			if (!validBundles.empty())
+			{
+				ImGui::TextDisabled("Projectile Bundles (Head + Trail + Impact):");
+				for (size_t b = 0; b < validBundles.size(); ++b)
+				{
+					const auto& bundle = validBundles[b];
+					const bool isSelectedBundle = (m_studioSoloMode == ParticleStudioSoloMode::ProjectileSim &&
+						m_previewProjHeadCue == bundle.headCue &&
+						m_previewProjTrailCue == bundle.trailCue &&
+						m_previewProjImpactCue == bundle.impactCue);
+					if (isSelectedBundle) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.85f, 0.45f, 0.15f, 1.0f));
+					std::string btnLabel = "[Proj] " + bundle.name;
+					if (ImGui::SmallButton(btnLabel.c_str()))
+					{
+						m_previewProjHeadCue   = bundle.headCue;
+						m_previewProjTrailCue  = bundle.trailCue;
+						m_previewProjImpactCue = bundle.impactCue;
+						m_studioSoloMode       = ParticleStudioSoloMode::ProjectileSim;
+						ClearPreviewPool();
+						ResetProjectilePreview();
+					}
+					if (isSelectedBundle) ImGui::PopStyleColor();
+					if (b + 1 < validBundles.size() && (b % 3) != 2) ImGui::SameLine();
 				}
 			}
 
@@ -3267,32 +4675,177 @@ void ParticleComponent::ApplyDefaultCombatPreset()
 						m_previewCueFilter = uniqueCues[c];
 						m_studioSoloMode   = ParticleStudioSoloMode::CueFilter;
 						m_previewLoopTimer = 0.0f;
+						ClearPreviewPool();
 						TriggerEditorPreviewBurst();
 					}
 					if (isSelectedCue) ImGui::PopStyleColor();
 					if (c + 1 < uniqueCues.size() && (c % 3) != 2) ImGui::SameLine();
 				}
 			}
+
+			if (m_studioSoloMode == ParticleStudioSoloMode::ProjectileSim)
+			{
+				ImGui::Separator();
+				ImGui::TextColored(ImVec4(0.55f, 0.90f, 1.0f, 1.0f), "Projectile Preview Simulation");
+				if (m_previewProjHeadCue.empty() && m_previewProjTrailCue.empty())
+				{
+					ImGui::TextColored(ImVec4(1.0f, 0.78f, 0.25f, 1.0f), "No Head/Trail cues in current asset. Pick Fireball/Mage_SpellVFX or click '+ New Projectile VFX'.");
+				}
+
+				int pathIdx = static_cast<int>(m_previewProjPath);
+				const char* pathNames[] = { "Straight + Impact", "Circular Orbit" };
+				if (ImGui::Combo("Path", &pathIdx, pathNames, 2))
+				{
+					m_previewProjPath = static_cast<ParticleStudioProjectilePath>(pathIdx);
+					ClearPreviewPool();
+					ResetProjectilePreview();
+				}
+
+				auto editCueDropdown = [&](const char* label, std::string& targetCue)
+				{
+					const char* preview = targetCue.empty() ? "<None>" : targetCue.c_str();
+					if (ImGui::BeginCombo(label, preview))
+					{
+						if (ImGui::Selectable("<None>", targetCue.empty()))
+						{
+							targetCue.clear();
+						}
+						for (const auto& cue : uniqueCues)
+						{
+							const bool isSel = (targetCue == cue);
+							if (ImGui::Selectable(cue.c_str(), isSel))
+							{
+								targetCue = cue;
+							}
+							if (isSel) ImGui::SetItemDefaultFocus();
+						}
+						ImGui::EndCombo();
+					}
+				};
+
+				editCueDropdown("Head Cue", m_previewProjHeadCue);
+				editCueDropdown("Trail Cue", m_previewProjTrailCue);
+				editCueDropdown("Impact Cue", m_previewProjImpactCue);
+
+				ImGui::DragFloat("Proj Speed", &m_previewProjSpeed, 1.0f, 5.0f, 150.0f, "%.1f");
+				if (m_previewProjPath == ParticleStudioProjectilePath::StraightImpact)
+				{
+					ImGui::DragFloat("Flight Distance", &m_previewProjFlightDist, 0.5f, 6.0f, 80.0f, "%.1f m");
+					ImGui::DragFloat("Gravity Scale", &m_previewProjGravity, 0.05f, -2.0f, 5.0f, "%.2f");
+				}
+				else
+				{
+					ImGui::DragFloat("Orbit Radius", &m_previewProjOrbitRadius, 0.25f, 2.0f, 25.0f, "%.1f m");
+					if (ImGui::SmallButton("Test Impact Burst"))
+					{
+						SpawnPreviewCue(m_previewProjImpactCue, m_previewProjPos, DirectX::SimpleMath::Vector3::UnitY, 1.25f);
+					}
+				}
+				ImGui::DragFloat("Trail Interval", &m_previewProjTrailInterval, 0.005f, 0.01f, 0.25f, "%.3fs");
+				ImGui::DragFloat("Proj Radius", &m_previewProjRadius, 0.1f, 0.4f, 10.0f, "%.1f");
+			}
+
+			static char s_newCueName[64] = "NewCue";
+			ImGui::SetNextItemWidth(140.0f);
+			ImGui::InputText("##NewCueName", s_newCueName, sizeof(s_newCueName));
+			ImGui::SameLine();
+			if (ImGui::SmallButton("+ New Cue"))
+			{
+				std::string cueName = s_newCueName;
+				if (!cueName.empty())
+				{
+					ParticleEmitterSlot newSlot;
+					newSlot.slotName   = cueName + "_Layer1";
+					newSlot.triggerCue = cueName;
+					m_emitters.push_back(newSlot);
+					m_selectedSlotIndex = static_cast<int>(m_emitters.size() - 1);
+					m_previewCueFilter  = cueName;
+					m_studioSoloMode    = ParticleStudioSoloMode::CueFilter;
+					m_previewLoopTimer  = 0.0f;
+					ClearPreviewPool();
+					TriggerEditorPreviewBurst();
+				}
+			}
+		}
+
+		const bool cueFilterActive = (m_studioFilterLayerList &&
+			m_studioSoloMode == ParticleStudioSoloMode::CueFilter &&
+			!m_previewCueFilter.empty());
+		const bool projFilterActive = (m_studioFilterLayerList &&
+			m_studioSoloMode == ParticleStudioSoloMode::ProjectileSim &&
+			(!m_previewProjHeadCue.empty() || !m_previewProjTrailCue.empty() || !m_previewProjImpactCue.empty()));
+
+		auto isLayerVisible = [&](const ParticleEmitterSlot& slot) -> bool
+		{
+			if (cueFilterActive)
+			{
+				return slot.triggerCue == m_previewCueFilter;
+			}
+			if (projFilterActive)
+			{
+				return (!m_previewProjHeadCue.empty() && slot.triggerCue == m_previewProjHeadCue) ||
+					(!m_previewProjTrailCue.empty() && slot.triggerCue == m_previewProjTrailCue) ||
+					(!m_previewProjImpactCue.empty() && slot.triggerCue == m_previewProjImpactCue);
+			}
+			return true;
+		};
+
+		if ((cueFilterActive || projFilterActive) &&
+			(m_selectedSlotIndex < 0 ||
+			 m_selectedSlotIndex >= static_cast<int>(m_emitters.size()) ||
+			 !isLayerVisible(m_emitters[m_selectedSlotIndex])))
+		{
+			m_selectedSlotIndex = -1;
+			for (size_t i = 0; i < m_emitters.size(); ++i)
+			{
+				if (isLayerVisible(m_emitters[i]))
+				{
+					m_selectedSlotIndex = static_cast<int>(i);
+					break;
+				}
+			}
+		}
+
+		size_t visibleLayerCount = 0;
+		for (const auto& slot : m_emitters)
+		{
+			if (isLayerVisible(slot))
+			{
+				++visibleLayerCount;
+			}
 		}
 
 		ImGui::Separator();
-		ImGui::TextColored(ImVec4(0.55f, 0.88f, 1.0f, 1.0f), "Emitter Layer Stack (%zu)", m_emitters.size());
+		ImGui::TextColored(ImVec4(0.55f, 0.88f, 1.0f, 1.0f), "Emitter Layer Stack (%zu / %zu)", visibleLayerCount, m_emitters.size());
 		ImGui::SameLine();
 		if (ImGui::SmallButton("+ Add Layer"))
 		{
 			ParticleEmitterSlot newSlot;
 			newSlot.slotName = "Layer_" + std::to_string(m_emitters.size() + 1);
-			if (!m_previewCueFilter.empty()) newSlot.triggerCue = m_previewCueFilter;
+			if (m_studioSoloMode == ParticleStudioSoloMode::ProjectileSim && !m_previewProjTrailCue.empty())
+			{
+				newSlot.triggerCue = m_previewProjTrailCue;
+			}
+			else if (!m_previewCueFilter.empty())
+			{
+				newSlot.triggerCue = m_previewCueFilter;
+			}
 			m_emitters.push_back(newSlot);
 			m_selectedSlotIndex = static_cast<int>(m_emitters.size() - 1);
+			ClearPreviewPool();
+			TriggerEditorPreviewBurst();
 		}
 
-		float listHeight = std::min(190.0f, std::max(72.0f, static_cast<float>(m_emitters.size()) * 26.0f + 12.0f));
+		float listHeight = std::min(190.0f, std::max(72.0f, static_cast<float>(visibleLayerCount) * 26.0f + 12.0f));
 		if (ImGui::BeginChild("StudioLayerStack", ImVec2(0.0f, listHeight), true))
 		{
 			for (size_t i = 0; i < m_emitters.size(); ++i)
 			{
 				auto& slot = m_emitters[i];
+				if (!isLayerVisible(slot))
+				{
+					continue;
+				}
 				ImGui::PushID(static_cast<int>(i));
 
 				ImGui::Checkbox("##En", &slot.enabled);

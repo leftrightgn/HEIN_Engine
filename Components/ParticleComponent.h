@@ -108,10 +108,21 @@ namespace HEIN
 	 */
 	enum class ParticleStudioSoloMode : int
 	{
-		Auto        = 0, ///< Automatically shows active Emitters and/or Ribbon Trail (whichever are enabled)
-		SelectedSlot = 1, ///< Solos only the currently selected Emitter Slot in the Inspector
-		CueFilter   = 2, ///< Solos all Emitter Slots matching the selected Trigger Cue
-		RibbonTrail = 3  ///< Solos the simulated 3D Ribbon Trail slash arc at the studio origin
+		Auto          = 0, ///< Automatically shows active Emitters and/or Ribbon Trail (whichever are enabled)
+		SelectedSlot  = 1, ///< Solos only the currently selected Emitter Slot in the Inspector
+		CueFilter     = 2, ///< Solos all Emitter Slots matching the selected Trigger Cue
+		RibbonTrail   = 3, ///< Solos the simulated 3D Ribbon Trail slash arc at the studio origin
+		ProjectileSim = 4  ///< Simulates a flying projectile (Head + Trail + Impact cues) in the studio viewport
+	};
+
+	/**
+	 * @enum ParticleStudioProjectilePath
+	 * @brief Selects the flight path used by the isolated Particle View projectile simulator.
+	 */
+	enum class ParticleStudioProjectilePath : int
+	{
+		StraightImpact = 0, ///< Flies across the studio and detonates with ImpactCue
+		CircularOrbit  = 1  ///< Orbits continuously around the studio center for nonstop Head + Trail inspection
 	};
 
 	/**
@@ -168,6 +179,7 @@ namespace HEIN
 		DirectX::SimpleMath::Vector4 ImageFxParams1    = DirectX::SimpleMath::Vector4::Zero;
 		DirectX::SimpleMath::Vector4 ImageUVParams     = DirectX::SimpleMath::Vector4(1.0f, 1.0f, 0.0f, 0.0f);
 		DirectX::SimpleMath::Vector4 ImageFlipParams   = DirectX::SimpleMath::Vector4(1.0f, 1.0f, 1.0f, 0.0f);
+		DirectX::SimpleMath::Matrix  AnchorWorld       = DirectX::SimpleMath::Matrix::Identity;
 	};
 
 	/**
@@ -216,6 +228,7 @@ namespace HEIN
 
 		// - Orientation & Staged Sequence Module
 		ParticleOrientationMode      orientationMode       = ParticleOrientationMode::BillboardCamera;
+		bool                         attachToOwner         = false;
 		DirectX::SimpleMath::Vector3 localRotationDeg      = DirectX::SimpleMath::Vector3::Zero;
 		float                        startDelay            = 0.0f;
 		bool                         lockShapeRadius       = false;
@@ -340,6 +353,7 @@ namespace HEIN
 		struct GPUParticlePool
 		{
 			std::array<GPUParticleSeed, kMaxParticles> cpuSeeds{};
+			std::vector<uint32_t>                      slotActiveCounts;
 			size_t                                     nextCursor     = 0;
 			float                                      simTime        = 0.0f;
 			bool                                       gpuDirty       = true;
@@ -348,6 +362,19 @@ namespace HEIN
 
 			Microsoft::WRL::ComPtr<ID3D11Buffer>             structuredBuffer;
 			Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> structuredSRV;
+
+			void Reset()
+			{
+				for (auto& s : cpuSeeds)
+				{
+					s.lifetime  = 0.0f;
+					s.spawnTime = -1000.0f;
+				}
+				nextCursor     = 0;
+				activeCount    = 0;
+				highWaterCount = 0;
+				gpuDirty       = true;
+			}
 		};
 
 		struct TrailRingBuffer
@@ -403,10 +430,31 @@ std::string   m_assetPath;
 		};
 
 		// - Module A: GPU Billboard Emitter Slots
+		struct AdHocHeadBatch
+		{
+			std::string assetPath;
+			std::string cueName;
+			bool hasColorOverride = false;
+			DirectX::SimpleMath::Vector4 colorOverride = DirectX::SimpleMath::Vector4::One;
+			struct Instance
+			{
+				DirectX::SimpleMath::Vector3 position = DirectX::SimpleMath::Vector3::Zero;
+				DirectX::SimpleMath::Vector3 velocity = DirectX::SimpleMath::Vector3::Zero;
+				float sizeScale = 1.0f;
+				float elapsedAge = 0.0f;
+				float randomSeed = 0.0f;
+			};
+			std::vector<Instance> instances;
+		};
+
 		std::vector<ParticleEmitterSlot>     m_emitters;
+		std::vector<ParticleEmitterSlot>     m_runtimeSlots;
+		std::unordered_map<std::string, std::vector<size_t>> m_runtimeSlotGroups;
 		std::vector<PendingSlotEmission>     m_pendingGameplayEmissions;
 		float                                m_impactHeightOffset = 8.5f;
 		GPUParticlePool                      m_gameplayPool;
+		GPUParticlePool                      m_adHocPool;
+		std::vector<AdHocHeadBatch>          m_adHocHeadBatches;
 		Microsoft::WRL::ComPtr<ID3D11Buffer> m_cbParticleFrame;
 
 		// - Module B: Ribbon / Trail Module
@@ -420,6 +468,7 @@ std::string   m_assetPath;
 #if HEIN_WITH_EDITOR
 		// - Isolated Editor "Particle View" Studio State (Strictly decoupled from Scene View & Game View)
 		GPUParticlePool                  m_previewPool;
+		GPUParticlePool                  m_previewAdHocPool;
 		TrailRingBuffer                  m_previewTrail;
 		std::vector<PendingSlotEmission> m_pendingPreviewEmissions;
 		ParticleStudioSoloMode           m_studioSoloMode      = ParticleStudioSoloMode::Auto;
@@ -429,6 +478,7 @@ std::string   m_assetPath;
 		bool                             m_previewPaused       = false;
 		bool                             m_previewShowGrid     = true;
 		bool                             m_previewShowRefMesh  = false;
+		bool                             m_studioFilterLayerList = true;
 		float                            m_previewBgColor[3]   = { 0.07f, 0.07f, 0.09f };
 		float                            m_previewLoopInterval = 0.65f;
 		float                            m_previewLoopTimer    = 0.0f;
@@ -440,9 +490,38 @@ std::string   m_assetPath;
 		float                            m_previewCamDist      = 24.0f;
 		DirectX::SimpleMath::Vector3     m_previewCamTarget    = DirectX::SimpleMath::Vector3(0.0f, 2.0f, 0.0f);
 
+		// - Studio Projectile Preview Simulation State
+		ParticleStudioProjectilePath     m_previewProjPath            = ParticleStudioProjectilePath::StraightImpact;
+		std::string                      m_previewProjHeadCue;
+		std::string                      m_previewProjTrailCue;
+		std::string                      m_previewProjImpactCue;
+		float                            m_previewProjSpeed           = 20.0f;
+		float                            m_previewProjFlightDist      = 24.0f;
+		float                            m_previewProjOrbitRadius     = 7.0f;
+		float                            m_previewProjTrailInterval   = 0.03f;
+		float                            m_previewProjRadius          = 2.4f;
+		float                            m_previewProjGravity         = 0.0f;
+		DirectX::SimpleMath::Vector3     m_previewProjPos             = DirectX::SimpleMath::Vector3::Zero;
+		DirectX::SimpleMath::Vector3     m_previewProjVel             = DirectX::SimpleMath::Vector3::UnitZ;
+		float                            m_previewProjFlightAge       = 0.0f;
+		float                            m_previewProjTrailAccum      = 0.0f;
+		float                            m_previewProjOrbitAngle      = 0.0f;
+		bool                             m_previewProjImpacted        = false;
+		float                            m_previewProjPostImpactTimer = 0.0f;
+
 		void DrawVFXAssetToolbarUI(GameContext& gameContext);
 		bool DrawSingleEmitterSlotInspectorUI(GameContext& gameContext, size_t index);
 		void QueuePreviewSlotEmission(size_t slotIndex, const DirectX::SimpleMath::Vector3& baseDir);
+		void ClearPreviewPool();
+		void SyncPreviewCueSelection();
+		void AutoDetectProjectilePreviewCues();
+		void ResetProjectilePreview();
+		void SpawnPreviewCue(
+			const std::string& cueName,
+			const DirectX::SimpleMath::Vector3& worldPos,
+			const DirectX::SimpleMath::Vector3& dir,
+			float intensityMultiplier
+		);
 #endif
 
 		static void EnsureSharedResources(ID3D11Device* device);
@@ -473,13 +552,27 @@ std::string   m_assetPath;
 			const DirectX::SimpleMath::Vector3& dir,
 			float intensityMultiplier,
 			int overrideCount = -1,
-			const DirectX::SimpleMath::Vector3& extraRotationDeg = DirectX::SimpleMath::Vector3::Zero
+			const DirectX::SimpleMath::Vector3& extraRotationDeg = DirectX::SimpleMath::Vector3::Zero,
+			bool spawnIsActorLocal = false
 		);
 
 		void DispatchCueEmission(
 			const std::string& cueName,
 			const PendingSlotEmission& basePending
 		);
+		void DispatchSlotListEmission(
+			const std::vector<size_t>& slotIndices,
+			const PendingSlotEmission& basePending
+		);
+		size_t GetTotalSlotCount() const noexcept { return m_emitters.size() + m_runtimeSlots.size(); }
+		ParticleEmitterSlot* GetSlotMutable(size_t unifiedIndex) noexcept;
+		const ParticleEmitterSlot* GetSlotConst(size_t unifiedIndex) const noexcept;
+		std::vector<size_t> ResolveRuntimeSlots(
+			const std::string& assetPath,
+			const std::string& cueName,
+			const DirectX::SimpleMath::Vector4* colorOverride
+		);
+		void UpdatePoolActiveCounts(GPUParticlePool& pool) const;
 		void DrawParticlePool(
 			ID3D11Device* device,
 			ID3D11DeviceContext* context,
@@ -538,7 +631,8 @@ void EmitCue(
 	const DirectX::SimpleMath::Vector3& worldPos,
 	const DirectX::SimpleMath::Vector3& impactDir = DirectX::SimpleMath::Vector3::UnitY,
 	float intensityMultiplier = 1.0f,
-	const DirectX::SimpleMath::Vector3& localRotationDeg = DirectX::SimpleMath::Vector3::Zero
+	const DirectX::SimpleMath::Vector3& localRotationDeg = DirectX::SimpleMath::Vector3::Zero,
+	const DirectX::SimpleMath::Vector4* colorOverride = nullptr
 );
 
 void EmitCueFollowingActor(
@@ -546,8 +640,34 @@ void EmitCueFollowingActor(
 	const DirectX::SimpleMath::Vector3& localOffset = DirectX::SimpleMath::Vector3::Zero,
 	bool useActorForward = false,
 	float intensityMultiplier = 1.0f,
-	const DirectX::SimpleMath::Vector3& localRotationDeg = DirectX::SimpleMath::Vector3::Zero
+	const DirectX::SimpleMath::Vector3& localRotationDeg = DirectX::SimpleMath::Vector3::Zero,
+	const DirectX::SimpleMath::Vector4* colorOverride = nullptr
 );
+
+void EmitAssetCue(
+	const std::string& assetPath,
+	const std::string& cueName,
+	const DirectX::SimpleMath::Vector3& worldPos,
+	const DirectX::SimpleMath::Vector3& impactDir = DirectX::SimpleMath::Vector3::UnitY,
+	float intensityMultiplier = 1.0f,
+	const DirectX::SimpleMath::Vector3& localRotationDeg = DirectX::SimpleMath::Vector3::Zero,
+	const DirectX::SimpleMath::Vector4* colorOverride = nullptr
+);
+
+void EmitAssetCueFollowingActor(
+	const std::string& assetPath,
+	const std::string& cueName,
+	const DirectX::SimpleMath::Vector3& localOffset = DirectX::SimpleMath::Vector3::Zero,
+	bool useActorForward = false,
+	float intensityMultiplier = 1.0f,
+	const DirectX::SimpleMath::Vector3& localRotationDeg = DirectX::SimpleMath::Vector3::Zero,
+	const DirectX::SimpleMath::Vector4* colorOverride = nullptr
+);
+
+static const std::vector<ParticleEmitterSlot>& GetCachedAssetSlots(const std::string& assetPath);
+static std::vector<std::string> GetCueNamesInAsset(const std::string& assetPath);
+static std::vector<std::string> ListAvailableVFXAssets();
+static void InvalidateCachedVFXAsset(const std::string& assetPath);
 
 void EmitSlot(
 	size_t slotIndex,
@@ -566,6 +686,16 @@ static void ResolveActorEmitTransform(
 );
 
 void Clear();
+
+// - External Live-Tracked Particle Head Batches (e.g. Projectile Heads)
+using AdHocParticleInstance = AdHocHeadBatch::Instance;
+void ClearAdHocCueInstances();
+void SetAdHocCueInstances(
+	const std::string& cueName,
+	const std::vector<AdHocParticleInstance>& instances,
+	const std::string& assetPath = "",
+	const DirectX::SimpleMath::Vector4* colorOverride = nullptr
+);
 // - Emitter Slot Presets (Data-Driven Asset Loaders)
 void ApplyDefaultCombatPreset();
 void ApplySoulGhostPreset();

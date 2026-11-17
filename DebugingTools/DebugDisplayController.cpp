@@ -295,14 +295,17 @@ namespace HEIN
                 context->PSSetSamplers(1, 1, &shadowSampler);
             }
 
-            // Draw all 3D scene geometry
-            actorManager.Draw3D(gameContext, debugView, m_projMatrix);
+            // Draw opaque 3D scene geometry
+            actorManager.DrawOpaque3D(gameContext, debugView, m_projMatrix);
 
             // Draw Skybox AFTER opaque geometry so hardware Early-Z rejects occluded pixels
             if (skybox)
             {
                 skybox->Draw(gameContext, debugView, m_projMatrix);
             }
+
+            // Draw transparent 3D scene geometry (ghosts, particles) over the skybox
+            actorManager.DrawTransparent3D(gameContext, debugView, m_projMatrix);
 
             // Ensure Scene View RTV and DSV are active for debug wireframes
             ID3D11RenderTargetView* sceneRTV = m_sceneRenderTarget.GetRenderTargetView();
@@ -405,13 +408,16 @@ namespace HEIN
                 context->PSSetSamplers(1, 1, &shadowSampler);
             }
 
-            actorManager.Draw3D(gameContext, mainView, gameProj);
+            actorManager.DrawOpaque3D(gameContext, mainView, gameProj);
 
             // Draw Skybox AFTER opaque geometry so hardware Early-Z skips occluded pixels
             if (skybox)
             {
                 skybox->Draw(gameContext, mainView, gameProj);
             }
+
+            // Draw transparent 3D scene geometry (ghosts, particles) over the skybox
+            actorManager.DrawTransparent3D(gameContext, mainView, gameProj);
 
             if (gameContext.postProcessSystem != nullptr)
             {

@@ -185,10 +185,9 @@ float4 EvalShockRingPS(VSOutput input)
 
     float ringRadius = 0.0f;
     float ringWidth  = 0.0f;
-    ComputeShapeFrameParams(saturate(input.Params.x), 0.25f, 0.88f, 0.22f, 0.06f, ringRadius, ringWidth);
+    ComputeShapeFrameParams(saturate(input.Params.x), 0.24f, 0.84f, 0.20f, 0.05f, ringRadius, ringWidth);
     return FinalizeGeometricShapePS(input, uv, abs(r - ringRadius), r - ringRadius, ringWidth);
 }
-
 // Style: Expanding Square (CyberPunk / Tech Pulse)
 float4 EvalHaloSquarePS(VSOutput input)
 {
@@ -390,40 +389,59 @@ float4 EvalCrossPS(VSOutput input)
     return FinalizeGeometricShapePS(input, uv, abs(signedDist), signedDist, ringWidth);
 }
 
+float EvalPointyHexagonSDF(float2 p, float inRadius)
+{
+    const float3 k = float3(-0.866025404f, 0.5f, 0.577350269f);
+    float2 q = abs(p).yx;
+    q -= 2.0f * min(dot(k.xy, q), 0.0f) * k.xy;
+    q -= float2(clamp(q.x, -k.z * inRadius, k.z * inRadius), inRadius);
+    return length(q) * sign(q.y);
+}
+
+float EvalEquilateralTriangleSDF(float2 p, float circumRadius)
+{
+    const float r = circumRadius * 0.866025404f;
+    const float k = 1.732050808f;
+    p.x = abs(p.x) - r;
+    p.y = p.y + r / k;
+    if (p.x + k * p.y > 0.0f)
+    {
+        p = float2(p.x - k * p.y, -k * p.x - p.y) * 0.5f;
+    }
+    p.x -= clamp(p.x, -2.0f * r, 0.0f);
+    return -length(p) * sign(p.y);
+}
+
 // Style: Expanding Hexagon (6-Sided Sci-Fi / Magic Barrier Shield)
 float4 EvalHexagonPS(VSOutput input)
 {
-    float2 uv          = input.TexCoord;
-    float2 absUV       = abs(uv);
-    float hexagonCoord = max(absUV.x, absUV.x * 0.50f + absUV.y * 0.8660254f);
-    if (hexagonCoord > 1.0f)
-    {
-        discard;
-    }
+    float2 uv = input.TexCoord;
 
     float hexagonRadius = 0.0f;
     float ringWidth     = 0.0f;
-    ComputeShapeFrameParams(saturate(input.Params.x), 0.22f, 0.88f, 0.22f, 0.06f, hexagonRadius, ringWidth);
-    return FinalizeGeometricShapePS(input, uv, abs(hexagonCoord - hexagonRadius), hexagonCoord - hexagonRadius, ringWidth);
+    ComputeShapeFrameParams(saturate(input.Params.x), 0.20f, 0.72f, 0.20f, 0.05f, hexagonRadius, ringWidth);
+    float sd = EvalPointyHexagonSDF(uv, hexagonRadius);
+    if (sd > ringWidth * 1.5f)
+    {
+        discard;
+    }
+    return FinalizeGeometricShapePS(input, uv, abs(sd), sd, ringWidth);
 }
 
 // Style: Expanding Triangle (3-Sided Rune / Sigil / Warning Pulse)
 float4 EvalTrianglePS(VSOutput input)
 {
-    float2 uv   = input.TexCoord;
-    float  absX = abs(uv.x);
-
-    // 1 flat bottom wall (-uv.y) + 2 angled 60-degree top walls = 3 equal sides!
-    float triangleCoord = max(-uv.y, absX * 0.8660254f + uv.y * 0.5f);
-    if (triangleCoord > 1.0f)
-    {
-        discard;
-    }
+    float2 uv = input.TexCoord;
 
     float triangleRadius = 0.0f;
     float ringWidth      = 0.0f;
-    ComputeShapeFrameParams(saturate(input.Params.x), 0.18f, 0.65f, 0.18f, 0.05f, triangleRadius, ringWidth);
-    return FinalizeGeometricShapePS(input, uv, abs(triangleCoord - triangleRadius), triangleCoord - triangleRadius, ringWidth);
+    ComputeShapeFrameParams(saturate(input.Params.x), 0.24f, 0.82f, 0.18f, 0.05f, triangleRadius, ringWidth);
+    float sd = EvalEquilateralTriangleSDF(uv, triangleRadius);
+    if (sd > ringWidth * 1.5f)
+    {
+        discard;
+    }
+    return FinalizeGeometricShapePS(input, uv, abs(sd), sd, ringWidth);
 }
 
 float4 main(VSOutput input) : SV_Target

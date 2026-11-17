@@ -86,12 +86,13 @@ void HEIN::Skybox::Draw(GameContext& gameContext, const DirectX::SimpleMath::Mat
     // Turn OFF depth writing so the skybox stays in the background
     context->OMSetDepthStencilState(gameContext.commonStates.DepthRead(), 0);
     context->RSSetState(gameContext.commonStates.CullNone());
+    context->OMSetBlendState(gameContext.commonStates.Opaque(), nullptr, 0xFFFFFFFF); // Bind opaque blend state
 
     m_sky->Draw(m_effect.get(), m_skyInputLayout.Get());
 
-    // Restore normal depth state for the rest of the game
+    // Restore normal depth and cull state for the rest of the game
     context->OMSetDepthStencilState(gameContext.commonStates.DepthDefault(), 0);
+    context->RSSetState(gameContext.commonStates.CullCounterClockwise()); // Restore cull state
 }
-
 
 } // namespace HEIN

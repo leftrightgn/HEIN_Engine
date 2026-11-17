@@ -39,6 +39,14 @@ VSOutput main(uint vertexID : SV_VertexID)
     float orientMode = EmitterOrient.x;
     float scaleIn    = EmitterOrient.y;
     float fadeStart  = EmitterOrient.w;
+    float3 spawnPos = p.SpawnPos;
+    float3 initVel = p.InitialVel;
+
+    if (StyleFlags.w > 0.5f)
+    {
+        spawnPos = mul(float4(spawnPos, 1.0f), AnchorWorld).xyz;
+        initVel = mul(initVel, (float3x3)AnchorWorld);
+    }
 
     // Closed-form analytic integration of exponential air drag + gravity:
     // dv/dt = -k * v + g
@@ -51,13 +59,13 @@ VSOutput main(uint vertexID : SV_VertexID)
     {
         float expTerm = exp(-k * age);
         float integ   = (1.0f - expTerm) / k;
-        disp    = p.InitialVel * integ + gravityVec * ((age - integ) / k);
-        instVel = p.InitialVel * expTerm + gravityVec * integ;
+        disp    = initVel * integ + gravityVec * ((age - integ) / k);
+        instVel = initVel * expTerm + gravityVec * integ;
     }
     else
     {
-        disp    = p.InitialVel * age + 0.5f * gravityVec * (age * age);
-        instVel = p.InitialVel + gravityVec * age;
+        disp    = initVel * age + 0.5f * gravityVec * (age * age);
+        instVel = initVel + gravityVec * age;
     }
 
     if (abs(VortexStrength) > 0.0001f)
@@ -72,8 +80,7 @@ VSOutput main(uint vertexID : SV_VertexID)
         instVel = instVel * vc + cross(vortexAxis, instVel) * vs + vortexAxis * dot(vortexAxis, instVel) * (1.0f - vc);
     }
 
-    float3 worldPos = p.SpawnPos + disp;
-
+    float3 worldPos = spawnPos + disp;
     float radius = lerp(p.StartSize, p.EndSize, normAge);
     if (scaleIn > 0.001f && normAge < scaleIn)
     {

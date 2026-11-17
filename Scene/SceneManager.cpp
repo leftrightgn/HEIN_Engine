@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "SceneManager.h"
+#include "Components/SkinnedModelComponent.h"
 #include "Components/StaticModelComponent.h"
 #include "Components/UIButtonComponent.h"
 #include <algorithm>
@@ -395,6 +396,7 @@ namespace HEIN
         m_activeScenes.clear();
 
         StaticModelComponent::PruneModelCache();
+        SkinnedModelComponent::PruneModelCache();
         HEIN::PruneSharedTextureCache();
     }
 
@@ -792,6 +794,7 @@ namespace HEIN
             m_pendingUnloads.clear();
 
             StaticModelComponent::PruneModelCache();
+            SkinnedModelComponent::PruneModelCache();
             HEIN::PruneSharedTextureCache();
             if (auto d3dContext = context.deviceResources.GetD3DDeviceContext())
             {
@@ -816,6 +819,7 @@ namespace HEIN
                     m_activeScenes.clear();
 
                     StaticModelComponent::PruneModelCache();
+                    SkinnedModelComponent::PruneModelCache();
                     HEIN::PruneSharedTextureCache();
                     if (auto d3dContext = context.deviceResources.GetD3DDeviceContext())
                     {
@@ -835,6 +839,7 @@ namespace HEIN
                     m_activeScenes.push_back(std::move(newScene));
 
                     StaticModelComponent::PruneModelCache();
+                    SkinnedModelComponent::PruneModelCache();
                     HEIN::PruneSharedTextureCache();
                     if (auto d3dContext = context.deviceResources.GetD3DDeviceContext())
                     {
@@ -897,6 +902,7 @@ namespace HEIN
                     m_activeScenes.clear();
 
                     StaticModelComponent::PruneModelCache();
+                    SkinnedModelComponent::PruneModelCache();
                     HEIN::PruneSharedTextureCache();
                     if (auto d3dContext = context.deviceResources.GetD3DDeviceContext())
                     {
@@ -917,6 +923,7 @@ namespace HEIN
                         m_activeScenes.push_back(std::move(newScene));
 
                         StaticModelComponent::PruneModelCache();
+                        SkinnedModelComponent::PruneModelCache();
                         HEIN::PruneSharedTextureCache();
                         if (auto d3dContext = context.deviceResources.GetD3DDeviceContext())
                         {

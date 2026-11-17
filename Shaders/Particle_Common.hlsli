@@ -19,13 +19,13 @@ cbuffer cbParticleFrame : register(b0)
     float3 PlaneUp;
     float  UseMidColor;
     float4 MidColor;
-    float4 StyleFlags;      // x = RandomInitialRotation, y = AlphaMode, z = ReverseWipe, w = Reserved
+    float4 StyleFlags;      // x = RandomInitialRotation, y = AlphaMode, z = ReverseWipe, w = AttachToActor
     float4 ImageFxParams0;  // x = RevealMode, y = RevealStart, z = RevealEnd, w = RevealSoftness
     float4 ImageFxParams1;  // x = StartAngle01, y = EndDissolveStrength, z = UVDistortStrength, w = Reserved
     float4 ImageUVParams;   // xy = UVScale, zw = UVScrollSpeed
     float4 ImageFlipParams; // x = FlipbookCols, y = FlipbookRows, z = FlipbookCycles, w = Reserved
+    matrix AnchorWorld;     // World transform of the actor to which the particle is attached
 };
-
 // 96-byte (6 x float4) GPU Particle Seed stored in StructuredBuffer<GPUParticleSeed> : register(t1)
 struct GPUParticleSeed
 {

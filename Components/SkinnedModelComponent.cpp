@@ -46,7 +46,13 @@ namespace HEIN
 		Microsoft::WRL::ComPtr<ID3D11ComputeShader> s_sharedSkinningCS;
 		Microsoft::WRL::ComPtr<ID3D11VertexShader> s_sharedPreSkinnedVS;
 		Microsoft::WRL::ComPtr<ID3D11InputLayout> s_sharedPreSkinnedInputLayout;
-		std::unordered_map<ID3D11Buffer*, Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>> s_sharedBindPoseSRVCache;
+		struct CachedBindPoseSRV
+		{
+			std::weak_ptr<DirectX::Model> ownerModel;
+			uint32_t vertexCount = 0;
+			Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> srv;
+		};
+		std::unordered_map<ID3D11Buffer*, CachedBindPoseSRV> s_sharedBindPoseSRVCache;
 
 		struct BindPoseVertex
 		{
@@ -503,11 +509,17 @@ namespace HEIN
 			else
 				++it;
 		}
+		for (auto it = s_sharedBindPoseSRVCache.begin(); it != s_sharedBindPoseSRVCache.end(); )
+		{
+			if (it->second.ownerModel.expired() || !it->second.srv)
+				it = s_sharedBindPoseSRVCache.erase(it);
+			else
+				++it;
+		}
 		if (s_fxFactory)
 		{
 			s_fxFactory->ReleaseCache();
 		}
-		s_sharedBindPoseSRVCache.clear();
 	}
 
 	SkinnedModelComponent::SkinnedModelComponent(Actor* owner)
@@ -885,11 +897,19 @@ namespace HEIN
 
 				Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> bindPoseSRV;
 				auto cacheIt = s_sharedBindPoseSRVCache.find(part->vertexBuffer.Get());
-				if (cacheIt != s_sharedBindPoseSRVCache.end() && cacheIt->second)
+				if (cacheIt != s_sharedBindPoseSRVCache.end())
 				{
-					bindPoseSRV = cacheIt->second;
+					auto cachedOwner = cacheIt->second.ownerModel.lock();
+					if (cachedOwner && cachedOwner == m_model && cacheIt->second.vertexCount == vertexCount && cacheIt->second.srv)
+					{
+						bindPoseSRV = cacheIt->second.srv;
+					}
+					else if (!cachedOwner || !cacheIt->second.srv)
+					{
+						s_sharedBindPoseSRVCache.erase(cacheIt);
+					}
 				}
-				else
+				if (!bindPoseSRV)
 				{
 					std::vector<BindPoseVertex> bindVerts;
 					if (!UnpackBindPoseVertices(device, context, *part, bindVerts) || bindVerts.empty())
@@ -925,7 +945,11 @@ namespace HEIN
 						continue;
 					}
 
-					s_sharedBindPoseSRVCache[part->vertexBuffer.Get()] = bindPoseSRV;
+					CachedBindPoseSRV cachedEntry;
+					cachedEntry.ownerModel = m_model;
+					cachedEntry.vertexCount = vertexCount;
+					cachedEntry.srv = bindPoseSRV;
+					s_sharedBindPoseSRVCache[part->vertexBuffer.Get()] = std::move(cachedEntry);
 				}
 
 				D3D11_BUFFER_DESC outDesc = {};
@@ -2133,6 +2157,7 @@ namespace HEIN
 					m_initialRootTranslation = m_currentAnimation->GetRootTranslationAtKey(rootIdx, 0);
 				}
 			}
+			m_skinningDirty = true;
 		}
 	}
 
@@ -2165,6 +2190,7 @@ namespace HEIN
 					m_initialRootTranslation = m_currentAnimation->GetRootTranslationAtKey(rootIdx, 0);
 				}
 			}
+			m_skinningDirty = true;
 			return;
 		}
 

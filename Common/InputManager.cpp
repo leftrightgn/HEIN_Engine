@@ -39,6 +39,7 @@ namespace HEIN
 		s_actionBindings[InputAction::Escape] = { InputBinding::FromKey(DirectX::Keyboard::Keys::Escape) };
 
 		s_actionBindings[InputAction::CycleSpell] = {
+			InputBinding::FromKey(DirectX::Keyboard::Keys::C),
 			InputBinding::FromKey(DirectX::Keyboard::Keys::R),
 			InputBinding::FromKey(DirectX::Keyboard::Keys::Up)
 		};

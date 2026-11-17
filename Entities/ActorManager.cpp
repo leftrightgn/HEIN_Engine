@@ -411,7 +411,17 @@ void HEIN::ActorManager::DispatchSkinningAll(GameContext& gameContext)
 
 void HEIN::ActorManager::Draw3D(
     GameContext& gameContext,
-    const DirectX::SimpleMath::Matrix& view, 
+    const DirectX::SimpleMath::Matrix& view,
+    const DirectX::SimpleMath::Matrix& proj
+)
+{
+    DrawOpaque3D(gameContext, view, proj);
+    DrawTransparent3D(gameContext, view, proj);
+}
+
+void HEIN::ActorManager::DrawOpaque3D(
+    GameContext& gameContext,
+    const DirectX::SimpleMath::Matrix& view,
     const DirectX::SimpleMath::Matrix& proj
 )
 {
@@ -480,7 +490,14 @@ void HEIN::ActorManager::Draw3D(
         const RenderProxy& proxy = m_renderProxies[idx];
         proxy.actor->DrawComponents3D(gameContext, proxy.worldMatrix, view, proj);
     }
+}
 
+void HEIN::ActorManager::DrawTransparent3D(
+    GameContext& gameContext,
+    const DirectX::SimpleMath::Matrix& view, 
+    const DirectX::SimpleMath::Matrix& proj
+)
+{
     // Draw transparent/ghost actors Back-to-Front after opaque world geometry
     std::sort(m_ghostIndices.begin(), m_ghostIndices.end(),
         [this](uint32_t a, uint32_t b)
@@ -507,6 +524,16 @@ void HEIN::ActorManager::Draw3D(
         if (!proxy.particle->Is2D())
         {
             proxy.particle->DrawTransparent(gameContext, proxy.worldMatrix, view, proj);
+        }
+    }
+
+    if (!m_ghostIndices.empty() || !m_transparentIndices.empty())
+    {
+        if (ID3D11DeviceContext* context = gameContext.deviceResources.GetD3DDeviceContext())
+        {
+            context->OMSetBlendState(gameContext.commonStates.Opaque(), nullptr, 0xFFFFFFFF);
+            context->OMSetDepthStencilState(gameContext.commonStates.DepthDefault(), 0);
+            context->RSSetState(gameContext.commonStates.CullCounterClockwise());
         }
     }
 }

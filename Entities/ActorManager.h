@@ -143,6 +143,20 @@ namespace HEIN
 			const DirectX::SimpleMath::Matrix& proj
 		);
 
+		// Builds queues and draws front-to-back opaque geometry.
+		void DrawOpaque3D(
+			GameContext& gameContext,
+			const DirectX::SimpleMath::Matrix& view,
+			const DirectX::SimpleMath::Matrix& proj
+		);
+
+		// Draws queued ghost actors and 3D particles back-to-front over opaque and skybox pixels.
+		void DrawTransparent3D(
+			GameContext& gameContext,
+			const DirectX::SimpleMath::Matrix& view,
+			const DirectX::SimpleMath::Matrix& proj
+		);
+
 		void DrawDepthPrePass(
 			GameContext& gameContext,
 			const DirectX::SimpleMath::Matrix& view,
