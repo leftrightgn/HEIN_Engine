@@ -511,6 +511,8 @@ std::string   m_assetPath;
 
 		void DrawVFXAssetToolbarUI(GameContext& gameContext);
 		bool DrawSingleEmitterSlotInspectorUI(GameContext& gameContext, size_t index);
+		void DuplicateEmitterSlot(size_t index);
+		void DeleteEmitterSlot(size_t index);
 		void QueuePreviewSlotEmission(size_t slotIndex, const DirectX::SimpleMath::Vector3& baseDir);
 		void ClearPreviewPool();
 		void SyncPreviewCueSelection();

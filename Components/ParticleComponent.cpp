@@ -3338,6 +3338,37 @@ void ParticleComponent::ApplyDefaultCombatPreset()
 		if (ImGui::SmallButton("Fire")) ApplyFireEmberPreset();
 	}
 
+	void ParticleComponent::DuplicateEmitterSlot(size_t index)
+	{
+		if (index >= m_emitters.size()) return;
+		ParticleEmitterSlot copy = m_emitters[index];
+		copy.slotName += "_Copy";
+		m_emitters.insert(m_emitters.begin() + static_cast<ptrdiff_t>(index + 1), copy);
+		m_selectedSlotIndex = static_cast<int>(index + 1);
+		ClearPreviewPool();
+		TriggerEditorPreviewBurst();
+	}
+
+	void ParticleComponent::DeleteEmitterSlot(size_t index)
+	{
+		if (index >= m_emitters.size()) return;
+		m_emitters.erase(m_emitters.begin() + static_cast<ptrdiff_t>(index));
+		if (m_emitters.empty())
+		{
+			m_selectedSlotIndex = -1;
+		}
+		else if (m_selectedSlotIndex >= static_cast<int>(m_emitters.size()))
+		{
+			m_selectedSlotIndex = static_cast<int>(m_emitters.size()) - 1;
+		}
+		else if (m_selectedSlotIndex > static_cast<int>(index))
+		{
+			--m_selectedSlotIndex;
+		}
+		ClearPreviewPool();
+		TriggerEditorPreviewBurst();
+	}
+
 	bool ParticleComponent::DrawSingleEmitterSlotInspectorUI(GameContext& gameContext, size_t i)
 	{
 		if (i >= m_emitters.size()) return true;
@@ -3683,21 +3714,14 @@ void ParticleComponent::ApplyDefaultCombatPreset()
 		ImGui::SameLine();
 		if (ImGui::Button("Duplicate"))
 		{
-			ParticleEmitterSlot copy = slot;
-			copy.slotName += "_Copy";
-			m_emitters.insert(m_emitters.begin() + static_cast<ptrdiff_t>(i + 1), copy);
-			m_selectedSlotIndex = static_cast<int>(i + 1);
+			DuplicateEmitterSlot(i);
 			ImGui::PopID();
 			return false;
 		}
 		ImGui::SameLine();
 		if (ImGui::Button("Delete Slot"))
 		{
-			m_emitters.erase(m_emitters.begin() + static_cast<ptrdiff_t>(i));
-			if (m_selectedSlotIndex >= static_cast<int>(m_emitters.size()))
-			{
-				m_selectedSlotIndex = std::max(0, static_cast<int>(m_emitters.size()) - 1);
-			}
+			DeleteEmitterSlot(i);
 			ImGui::PopID();
 			return false;
 		}
@@ -4529,6 +4553,16 @@ void ParticleComponent::ApplyDefaultCombatPreset()
 			DrawVFXAssetToolbarUI(gameContext);
 		}
 
+		std::vector<std::string> uniqueCues;
+		for (const auto& slot : m_emitters)
+		{
+			if (!slot.triggerCue.empty() &&
+				std::find(uniqueCues.begin(), uniqueCues.end(), slot.triggerCue) == uniqueCues.end())
+			{
+				uniqueCues.push_back(slot.triggerCue);
+			}
+		}
+
 		if (ImGui::CollapsingHeader("Studio Playback & Cues", ImGuiTreeNodeFlags_DefaultOpen))
 		{
 			ImGui::Checkbox("Grid", &m_previewShowGrid);
@@ -4563,16 +4597,6 @@ void ParticleComponent::ApplyDefaultCombatPreset()
 				}
 				if (isModeActive) ImGui::PopStyleColor();
 				if (m + 1 < std::size(modeButtons)) ImGui::SameLine();
-			}
-
-			std::vector<std::string> uniqueCues;
-			for (const auto& slot : m_emitters)
-			{
-				if (!slot.triggerCue.empty() &&
-					std::find(uniqueCues.begin(), uniqueCues.end(), slot.triggerCue) == uniqueCues.end())
-				{
-					uniqueCues.push_back(slot.triggerCue);
-				}
 			}
 
 			// Detect paired Projectile Bundles (e.g. ArcaneBoltHead/Trail/Impact, FireballHead/Trail/Impact)
@@ -4820,20 +4844,207 @@ void ParticleComponent::ApplyDefaultCombatPreset()
 		ImGui::SameLine();
 		if (ImGui::SmallButton("+ Add Layer"))
 		{
-			ParticleEmitterSlot newSlot;
-			newSlot.slotName = "Layer_" + std::to_string(m_emitters.size() + 1);
-			if (m_studioSoloMode == ParticleStudioSoloMode::ProjectileSim && !m_previewProjTrailCue.empty())
+			ImGui::OpenPopup("AddStudioLayerPopup");
+		}
+		if (m_selectedSlotIndex >= 0 && m_selectedSlotIndex < static_cast<int>(m_emitters.size()))
+		{
+			ImGui::SameLine();
+			if (ImGui::SmallButton("Delete Selected"))
 			{
-				newSlot.triggerCue = m_previewProjTrailCue;
+				DeleteEmitterSlot(static_cast<size_t>(m_selectedSlotIndex));
 			}
-			else if (!m_previewCueFilter.empty())
+		}
+
+		if (ImGui::BeginPopup("AddStudioLayerPopup"))
+		{
+			static int s_targetRoleIdx = 1;
+			static std::string s_customPopupCue;
+			std::string chosenCue = m_previewCueFilter;
+			if (m_studioSoloMode == ParticleStudioSoloMode::ProjectileSim)
 			{
-				newSlot.triggerCue = m_previewCueFilter;
+				const char* roleNames[] = { "Head Cue", "Trail Cue", "Impact Cue", "Existing Cue..." };
+				ImGui::Combo("Target Role", &s_targetRoleIdx, roleNames, 4);
+				if (s_targetRoleIdx == 0)
+				{
+					if (m_previewProjHeadCue.empty()) m_previewProjHeadCue = "NewHead";
+					chosenCue = m_previewProjHeadCue;
+				}
+				else if (s_targetRoleIdx == 1)
+				{
+					if (m_previewProjTrailCue.empty()) m_previewProjTrailCue = "NewTrail";
+					chosenCue = m_previewProjTrailCue;
+				}
+				else if (s_targetRoleIdx == 2)
+				{
+					if (m_previewProjImpactCue.empty()) m_previewProjImpactCue = "NewImpact";
+					chosenCue = m_previewProjImpactCue;
+				}
 			}
-			m_emitters.push_back(newSlot);
-			m_selectedSlotIndex = static_cast<int>(m_emitters.size() - 1);
-			ClearPreviewPool();
-			TriggerEditorPreviewBurst();
+			if (m_studioSoloMode != ParticleStudioSoloMode::ProjectileSim || s_targetRoleIdx == 3)
+			{
+				if (s_customPopupCue.empty() || std::find(uniqueCues.begin(), uniqueCues.end(), s_customPopupCue) == uniqueCues.end())
+				{
+					s_customPopupCue = !m_previewCueFilter.empty() ? m_previewCueFilter : (!uniqueCues.empty() ? uniqueCues.front() : std::string("Default"));
+				}
+				if (ImGui::BeginCombo("Target Cue", s_customPopupCue.c_str()))
+				{
+					for (const auto& cue : uniqueCues)
+					{
+						const bool isSel = (s_customPopupCue == cue);
+						if (ImGui::Selectable(cue.c_str(), isSel))
+						{
+							s_customPopupCue = cue;
+						}
+						if (isSel) ImGui::SetItemDefaultFocus();
+					}
+					ImGui::EndCombo();
+				}
+				chosenCue = s_customPopupCue;
+			}
+			if (chosenCue.empty())
+			{
+				chosenCue = "Default";
+			}
+
+			ImGui::TextDisabled("Target Cue: %s", chosenCue.c_str());
+			ImGui::Separator();
+
+			enum class StudioLayerTemplate
+			{
+				LightGlow,
+				HeadCore,
+				TrailWisp,
+				StreakSparks,
+				ShockRing,
+				BlankDefault
+			};
+
+			auto addTemplatedLayer = [&](StudioLayerTemplate tmpl, const char* suffix)
+			{
+				ParticleEmitterSlot newSlot;
+				newSlot.slotName   = chosenCue + "_" + suffix + "_" + std::to_string(m_emitters.size() + 1);
+				newSlot.triggerCue = chosenCue;
+				newSlot.blendMode  = ParticleBlendMode::Additive;
+
+				switch (tmpl)
+				{
+				case StudioLayerTemplate::LightGlow:
+					newSlot.proceduralStyle  = ParticleProceduralStyle::SoftWisp;
+					newSlot.shape            = ParticleSpawnShape::Point;
+					newSlot.orientationMode  = ParticleOrientationMode::BillboardCamera;
+					newSlot.burstCount       = 1;
+					newSlot.speedMin         = 0.0f;
+					newSlot.speedMax         = 0.0f;
+					newSlot.gravity          = 0.0f;
+					newSlot.drag             = 0.0f;
+					newSlot.lifetimeMin      = 0.85f;
+					newSlot.lifetimeMax      = 0.85f;
+					newSlot.sizeStart        = 4.2f;
+					newSlot.sizeEnd          = 4.2f;
+					newSlot.fadeOutStart     = 0.70f;
+					newSlot.rotationSpeedDeg = 45.0f;
+					newSlot.startColor       = DirectX::SimpleMath::Vector4(0.55f, 0.90f, 1.0f, 0.85f);
+					newSlot.endColor         = DirectX::SimpleMath::Vector4(0.20f, 0.55f, 1.0f, 0.0f);
+					newSlot.shaderParams     = DirectX::SimpleMath::Vector4(3.2f, 1.4f, 0.20f, 2.0f);
+					break;
+				case StudioLayerTemplate::HeadCore:
+					newSlot.proceduralStyle  = ParticleProceduralStyle::FourPointStar;
+					newSlot.shape            = ParticleSpawnShape::Point;
+					newSlot.orientationMode  = ParticleOrientationMode::BillboardCamera;
+					newSlot.lockShapeRadius  = true;
+					newSlot.burstCount       = 1;
+					newSlot.speedMin         = 0.0f;
+					newSlot.speedMax         = 0.0f;
+					newSlot.gravity          = 0.0f;
+					newSlot.drag             = 0.0f;
+					newSlot.lifetimeMin      = 1.0f;
+					newSlot.lifetimeMax      = 1.0f;
+					newSlot.sizeStart        = 2.8f;
+					newSlot.sizeEnd          = 2.8f;
+					newSlot.fadeOutStart     = 0.95f;
+					newSlot.rotationSpeedDeg = 180.0f;
+					newSlot.startColor       = DirectX::SimpleMath::Vector4(0.65f, 0.96f, 1.0f, 1.0f);
+					newSlot.endColor         = DirectX::SimpleMath::Vector4(0.20f, 0.60f, 1.0f, 0.0f);
+					newSlot.shaderParams     = DirectX::SimpleMath::Vector4(3.4f, 2.0f, 0.25f, 8.0f);
+					break;
+				case StudioLayerTemplate::TrailWisp:
+					newSlot.proceduralStyle       = ParticleProceduralStyle::SoftWisp;
+					newSlot.shape                 = ParticleSpawnShape::Sphere;
+					newSlot.orientationMode       = ParticleOrientationMode::BillboardCamera;
+					newSlot.burstCount            = 4;
+					newSlot.spawnRadius           = 0.65f;
+					newSlot.speedMin              = 2.0f;
+					newSlot.speedMax              = 6.0f;
+					newSlot.gravity               = 0.0f;
+					newSlot.drag                  = 1.8f;
+					newSlot.lifetimeMin           = 0.22f;
+					newSlot.lifetimeMax           = 0.40f;
+					newSlot.sizeStart             = 1.8f;
+					newSlot.sizeEnd               = 0.35f;
+					newSlot.fadeOutStart          = 0.45f;
+					newSlot.randomInitialRotation = true;
+					newSlot.startColor            = DirectX::SimpleMath::Vector4(0.45f, 0.88f, 1.0f, 0.95f);
+					newSlot.endColor              = DirectX::SimpleMath::Vector4(0.12f, 0.35f, 0.95f, 0.0f);
+					newSlot.shaderParams          = DirectX::SimpleMath::Vector4(3.2f, 2.2f, 0.60f, 2.0f);
+					break;
+				case StudioLayerTemplate::StreakSparks:
+					newSlot.proceduralStyle = ParticleProceduralStyle::StreakSpark;
+					newSlot.shape           = ParticleSpawnShape::Sphere;
+					newSlot.orientationMode = ParticleOrientationMode::VelocityStretched;
+					newSlot.burstCount      = 14;
+					newSlot.spawnRadius     = 0.55f;
+					newSlot.speedMin        = 8.0f;
+					newSlot.speedMax        = 20.0f;
+					newSlot.gravity         = 10.0f;
+					newSlot.drag            = 1.8f;
+					newSlot.stretchFactor   = 0.045f;
+					newSlot.lifetimeMin     = 0.22f;
+					newSlot.lifetimeMax     = 0.45f;
+					newSlot.sizeStart       = 0.75f;
+					newSlot.sizeEnd         = 0.12f;
+					newSlot.fadeOutStart    = 0.45f;
+					newSlot.startColor      = DirectX::SimpleMath::Vector4(0.75f, 0.96f, 1.0f, 1.0f);
+					newSlot.endColor        = DirectX::SimpleMath::Vector4(0.20f, 0.55f, 1.0f, 0.0f);
+					newSlot.shaderParams    = DirectX::SimpleMath::Vector4(3.5f, 1.8f, 0.50f, 1.0f);
+					break;
+				case StudioLayerTemplate::ShockRing:
+					newSlot.proceduralStyle = ParticleProceduralStyle::ShockRing;
+					newSlot.shape           = ParticleSpawnShape::Point;
+					newSlot.orientationMode = ParticleOrientationMode::BillboardCamera;
+					newSlot.burstCount      = 1;
+					newSlot.speedMin        = 0.0f;
+					newSlot.speedMax        = 0.0f;
+					newSlot.gravity         = 0.0f;
+					newSlot.drag            = 0.0f;
+					newSlot.lifetimeMin     = 0.32f;
+					newSlot.lifetimeMax     = 0.32f;
+					newSlot.sizeStart       = 1.6f;
+					newSlot.sizeEnd         = 8.5f;
+					newSlot.fadeOutStart    = 0.45f;
+					newSlot.startColor      = DirectX::SimpleMath::Vector4(0.55f, 0.92f, 1.0f, 1.0f);
+					newSlot.endColor        = DirectX::SimpleMath::Vector4(0.15f, 0.45f, 1.0f, 0.0f);
+					newSlot.shaderParams    = DirectX::SimpleMath::Vector4(3.2f, 2.2f, 0.16f, 3.0f);
+					break;
+				case StudioLayerTemplate::BlankDefault:
+				default:
+					break;
+				}
+
+				m_emitters.push_back(newSlot);
+				m_selectedSlotIndex = static_cast<int>(m_emitters.size() - 1);
+				ClearPreviewPool();
+				TriggerEditorPreviewBurst();
+				ImGui::CloseCurrentPopup();
+			};
+
+			if (ImGui::Selectable("+ Light / Soft Glow"))   addTemplatedLayer(StudioLayerTemplate::LightGlow, "Light");
+			if (ImGui::Selectable("+ Head Core / Star"))    addTemplatedLayer(StudioLayerTemplate::HeadCore, "Head");
+			if (ImGui::Selectable("+ Trail Wisp"))          addTemplatedLayer(StudioLayerTemplate::TrailWisp, "Trail");
+			if (ImGui::Selectable("+ Velocity Sparks"))     addTemplatedLayer(StudioLayerTemplate::StreakSparks, "Sparks");
+			if (ImGui::Selectable("+ Shock Ring"))          addTemplatedLayer(StudioLayerTemplate::ShockRing, "Ring");
+			if (ImGui::Selectable("+ Blank Default Layer")) addTemplatedLayer(StudioLayerTemplate::BlankDefault, "Layer");
+
+			ImGui::EndPopup();
 		}
 
 		float listHeight = std::min(190.0f, std::max(72.0f, static_cast<float>(visibleLayerCount) * 26.0f + 12.0f));
@@ -4863,6 +5074,20 @@ void ParticleComponent::ApplyDefaultCombatPreset()
 				{
 					std::swap(m_emitters[i], m_emitters[i + 1]);
 					m_selectedSlotIndex = static_cast<int>(i + 1);
+					ImGui::PopID();
+					break;
+				}
+				ImGui::SameLine();
+				if (ImGui::SmallButton("Dup"))
+				{
+					DuplicateEmitterSlot(i);
+					ImGui::PopID();
+					break;
+				}
+				ImGui::SameLine();
+				if (ImGui::SmallButton("X"))
+				{
+					DeleteEmitterSlot(i);
 					ImGui::PopID();
 					break;
 				}
