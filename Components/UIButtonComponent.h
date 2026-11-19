@@ -203,5 +203,7 @@ namespace HEIN
 
         const std::string& GetClickSoundCue() const { return m_clickSoundCue; }
         void SetClickSoundCue(const std::string& cue) { m_clickSoundCue = cue; }
+
+        static void ReleaseStaticGPUResources();
     };
 }

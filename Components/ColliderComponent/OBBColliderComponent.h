@@ -46,6 +46,13 @@ namespace HEIN
 		}
 
 		DirectX::BoundingOrientedBox GetWorldOBB() const { return m_worldOBB; }
+		bool TryGetWorldBounds(DirectX::BoundingBox& outBox) const override
+		{
+			DirectX::SimpleMath::Vector3 corners[8];
+			m_worldOBB.GetCorners(corners);
+			DirectX::BoundingBox::CreateFromPoints(outBox, 8, corners, sizeof(DirectX::SimpleMath::Vector3));
+			return true;
+		}
 
 		bool IntersectsFrustum(const DirectX::BoundingFrustum& frustum) const override;
 	};

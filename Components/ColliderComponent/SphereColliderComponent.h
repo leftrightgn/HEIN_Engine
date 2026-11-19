@@ -39,6 +39,11 @@ namespace HEIN
 		float GetRadius() const { return m_radius; }
 
 		DirectX::BoundingSphere GetWorldSphere() const { return m_worldSphere; }
+		bool TryGetWorldBounds(DirectX::BoundingBox& outBox) const override
+		{
+			DirectX::BoundingBox::CreateFromSphere(outBox, m_worldSphere);
+			return true;
+		}
 
 		bool IntersectsFrustum(const DirectX::BoundingFrustum& frustum) const override;
 	};

@@ -166,6 +166,7 @@ namespace HEIN
 
 		DirectX::SimpleMath::Matrix GetCalculateWorldMatrix() { return CalculateWorldMatrix(); }
 
+		virtual bool TryGetWorldBounds(DirectX::BoundingBox& /*outBox*/) const { return false; }
 		virtual bool IntersectsFrustum(const DirectX::BoundingFrustum& /*frustum*/) const { return true; }
 		virtual void ReleaseDebugResources() {}
 

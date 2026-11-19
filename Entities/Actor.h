@@ -221,6 +221,21 @@ namespace HEIN
 			return result;
 		}
 
+		/**
+		 * @brief Visits every component of type T without allocating a temporary vector.
+		 */
+		template <typename T, typename Func>
+		void ForEachComponent(Func&& func)
+		{
+			for (std::unique_ptr<HEIN::IComponent>& comp : m_components)
+			{
+				if (T* target = dynamic_cast<T*>(comp.get()))
+				{
+					func(target);
+				}
+			}
+		}
+
 		// Skinned Model Management (Support switching between multiple models, e.g. with and without root motion)
 		HEIN::SkinnedModelComponent* GetActiveSkinnedModel();
 		int GetActiveSkinnedModelIndex() const { return m_activeSkinnedModelIndex; }

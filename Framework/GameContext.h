@@ -17,6 +17,7 @@
 namespace HEIN { 
 	class CameraController; 
 	class InputManager;
+	class Messenger;
 	class SceneManager;
 	class ShadowSystem;
 	class ActorManager;
@@ -70,6 +71,9 @@ struct GameContext
 
 	/// @brief Event manager
 	HEIN::EventManager* eventManager = nullptr;
+
+	/// @brief Publish-subscribe actor message bus
+	HEIN::Messenger* messenger = nullptr;
 
 	/// @brief Main camera controller
 	HEIN::CameraController* mainCamera = nullptr;

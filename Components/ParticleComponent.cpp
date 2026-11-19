@@ -110,22 +110,28 @@ namespace HEIN
 		return StringUtils::ToWString(str);
 	}
 
+	void ParticleComponent::ReleaseStaticGPUResources()
+	{
+		s_universalParticleVS.Reset();
+		s_multiStyleParticlePS.Reset();
+		s_linearWrapSampler.Reset();
+		s_linearClampSampler.Reset();
+		s_sharedNoiseSRV.Reset();
+		s_universalTrailVS.Reset();
+		s_universalTrailPS.Reset();
+		s_trailInputLayout.Reset();
+		s_customPixelShaders.clear();
+		s_customTextureSRVs.clear();
+		s_cachedDevice = nullptr;
+	}
+
 	void ParticleComponent::EnsureSharedResources(ID3D11Device* device)
 	{
 		if (!device) return;
 
 		if (s_cachedDevice != device)
 		{
-			s_universalParticleVS.Reset();
-			s_multiStyleParticlePS.Reset();
-			s_linearWrapSampler.Reset();
-			s_linearClampSampler.Reset();
-			s_sharedNoiseSRV.Reset();
-			s_universalTrailVS.Reset();
-			s_universalTrailPS.Reset();
-			s_trailInputLayout.Reset();
-			s_customPixelShaders.clear();
-			s_customTextureSRVs.clear();
+			ReleaseStaticGPUResources();
 			s_cachedDevice = device;
 		}
 

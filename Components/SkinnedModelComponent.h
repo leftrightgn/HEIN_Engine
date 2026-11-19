@@ -25,6 +25,8 @@ namespace HEIN
 
 		DirectX::ModelBone::TransformArray m_blendedLocalBones;
 		DirectX::ModelBone::TransformArray m_snapshotLocalBones;
+		DirectX::ModelBone::TransformArray m_composedLocalBones;
+		DirectX::ModelBone::TransformArray m_overlaySnapshotLocalBones;
 		//DX::AnimationSDKMESH m_animation;
 		static std::shared_ptr<DirectX::EffectFactory> s_fxFactory;
 
@@ -41,6 +43,18 @@ namespace HEIN
 
 		DX::AnimationSDKMESH* m_currentAnimation = nullptr;
 		DX::AnimationSDKMESH* m_targetAnimation = nullptr;
+
+		DX::AnimationSDKMESH* m_overlayAnimation = nullptr;
+		std::string m_overlayAnimationName;
+		HumanoidBone m_overlaySplitBone = HumanoidBone::Spine;
+		std::vector<uint8_t> m_overlayBoneMask;
+		bool m_overlayMaskDirty = true;
+		bool m_overlayActive = false;
+		bool m_overlayHasBlend = false;
+		bool m_hasComposedLocalBones = false;
+		float m_overlayWeight = 0.0f;
+		float m_overlayBlendTimer = 0.0f;
+		float m_overlayBlendDuration = 0.15f;
 
 		bool m_isVisible = true;
 		bool m_isBlending = false;
@@ -167,7 +181,11 @@ namespace HEIN
 		);
 
 		const SkeletonProfile& GetSkeletonProfile() const { return m_skeletonProfile; }
-		void SetSkeletonProfile(const SkeletonProfile& profile) { m_skeletonProfile = profile; }
+		void SetSkeletonProfile(const SkeletonProfile& profile)
+		{
+			m_skeletonProfile = profile;
+			m_overlayMaskDirty = true;
+		}
 		DirectX::SimpleMath::Vector3 GetBoneWorldPosition(
 			const int boneNum,
 			const DirectX::SimpleMath::Matrix& actorWorldMatrix
@@ -196,6 +214,17 @@ namespace HEIN
 		void RemoveAnimation(const std::string& name);
 		void ChangeAnimation(const std::string& name);
 		void CrossfadeAnimation(const std::string& name, float duration, bool forceRestart = false);
+		void SetOverlayAnimation(
+			const std::string& name,
+			float blendDuration,
+			bool looping = true,
+			HumanoidBone splitBone = HumanoidBone::Spine,
+			bool forceRestart = false
+		);
+		void ClearOverlayAnimation(float blendDuration = 0.15f);
+		void RebuildOverlayMask(HumanoidBone splitBone = HumanoidBone::Spine);
+		bool IsOverlayActive() const { return m_overlayActive || m_overlayWeight > 0.001f; }
+		const std::string& GetOverlayAnimationName() const { return m_overlayAnimationName; }
 		float GetAnimationDuration(const std::string& name) const;
 		bool HasAnimation(const std::string& name) const;
 		bool IsAnimationFinished() const
@@ -267,6 +296,10 @@ namespace HEIN
 		}
 		const DirectX::SimpleMath::Matrix* GetCurrentLocalBones() const
 		{
+			if (m_hasComposedLocalBones)
+			{
+				return reinterpret_cast<const DirectX::SimpleMath::Matrix*>(m_composedLocalBones.get());
+			}
 			if (m_isBlending)
 			{
 				return reinterpret_cast<const DirectX::SimpleMath::Matrix*>(m_blendedLocalBones.get());

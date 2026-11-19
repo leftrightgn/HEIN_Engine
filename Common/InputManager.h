@@ -21,6 +21,7 @@ namespace HEIN
 		Block,
 		Dodge,
 		Jump,
+		Sprint,
 		ToggleModel,
 		Possess,
 		CameraLockOn,

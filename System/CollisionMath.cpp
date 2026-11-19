@@ -124,11 +124,103 @@ HEIN::CollisionManifold HEIN::CollisionMath::CheckCapsuleVsOBB(HEIN::CapsuleColl
     return manifold;
 }
 
-HEIN::CollisionManifold HEIN::CollisionMath::CheckOBBvsOBB(HEIN::OBBColliderComponent* /*obbA*/, HEIN::OBBColliderComponent* /*obbB*/)
+HEIN::CollisionManifold HEIN::CollisionMath::CheckOBBvsOBB(HEIN::OBBColliderComponent* obbA, HEIN::OBBColliderComponent* obbB)
 {
-    HEIN::CollisionManifold maniflod;
-    // TO DO::logic 
-    return maniflod;
+    HEIN::CollisionManifold manifold;
+    manifold.isColliding = false;
+    if (!obbA || !obbB) return manifold;
+
+    const DirectX::BoundingOrientedBox boxA = obbA->GetWorldOBB();
+    const DirectX::BoundingOrientedBox boxB = obbB->GetWorldOBB();
+
+    const DirectX::SimpleMath::Vector3 centerA(boxA.Center);
+    const DirectX::SimpleMath::Vector3 centerB(boxB.Center);
+    const DirectX::SimpleMath::Quaternion orientA(boxA.Orientation);
+    const DirectX::SimpleMath::Quaternion orientB(boxB.Orientation);
+    const float extA[3] = { boxA.Extents.x, boxA.Extents.y, boxA.Extents.z };
+    const float extB[3] = { boxB.Extents.x, boxB.Extents.y, boxB.Extents.z };
+
+    const DirectX::SimpleMath::Matrix rotA = DirectX::SimpleMath::Matrix::CreateFromQuaternion(orientA);
+    const DirectX::SimpleMath::Matrix rotB = DirectX::SimpleMath::Matrix::CreateFromQuaternion(orientB);
+
+    const DirectX::SimpleMath::Vector3 axesA[3] = { rotA.Right(), rotA.Up(), rotA.Backward() };
+    const DirectX::SimpleMath::Vector3 axesB[3] = { rotB.Right(), rotB.Up(), rotB.Backward() };
+
+    const DirectX::SimpleMath::Vector3 deltaBToA = centerA - centerB;
+
+    float minPenetration = FLT_MAX;
+    DirectX::SimpleMath::Vector3 bestAxis = DirectX::SimpleMath::Vector3::UnitY;
+
+    auto testAxis = [&](DirectX::SimpleMath::Vector3 axis) -> bool
+    {
+        const float lenSq = axis.LengthSquared();
+        if (lenSq <= 1e-6f) return true; // Near-parallel cross axis: cannot separate reliably
+        axis /= std::sqrt(lenSq);
+
+        const float rA =
+            extA[0] * std::abs(axis.Dot(axesA[0])) +
+            extA[1] * std::abs(axis.Dot(axesA[1])) +
+            extA[2] * std::abs(axis.Dot(axesA[2]));
+        const float rB =
+            extB[0] * std::abs(axis.Dot(axesB[0])) +
+            extB[1] * std::abs(axis.Dot(axesB[1])) +
+            extB[2] * std::abs(axis.Dot(axesB[2]));
+
+        const float centerDist = std::abs(deltaBToA.Dot(axis));
+        const float overlap = (rA + rB) - centerDist;
+        if (overlap <= 0.0f) return false;
+
+        if (overlap < minPenetration)
+        {
+            minPenetration = overlap;
+            bestAxis = axis;
+        }
+        return true;
+    };
+
+    for (int i = 0; i < 3; ++i)
+    {
+        if (!testAxis(axesA[i])) return manifold;
+    }
+    for (int j = 0; j < 3; ++j)
+    {
+        if (!testAxis(axesB[j])) return manifold;
+    }
+    for (int i = 0; i < 3; ++i)
+    {
+        for (int j = 0; j < 3; ++j)
+        {
+            if (!testAxis(axesA[i].Cross(axesB[j]))) return manifold;
+        }
+    }
+
+    if (deltaBToA.Dot(bestAxis) < 0.0f)
+    {
+        bestAxis = -bestAxis;
+    }
+
+    auto supportPoint = [](
+        const DirectX::SimpleMath::Vector3& center,
+        const DirectX::SimpleMath::Vector3 axes[3],
+        const float ext[3],
+        const DirectX::SimpleMath::Vector3& dir) -> DirectX::SimpleMath::Vector3
+    {
+        DirectX::SimpleMath::Vector3 pt = center;
+        for (int k = 0; k < 3; ++k)
+        {
+            pt += axes[k] * (dir.Dot(axes[k]) >= 0.0f ? ext[k] : -ext[k]);
+        }
+        return pt;
+    };
+
+    const DirectX::SimpleMath::Vector3 supportA = supportPoint(centerA, axesA, extA, -bestAxis);
+    const DirectX::SimpleMath::Vector3 supportB = supportPoint(centerB, axesB, extB, bestAxis);
+
+    manifold.isColliding = true;
+    manifold.penetrationDepth = minPenetration;
+    manifold.normal = bestAxis;
+    manifold.contactPoint = (supportA + supportB) * 0.5f;
+    return manifold;
 }
 
 HEIN::CollisionManifold HEIN::CollisionMath::CheckCapsuleVsAABB(HEIN::CapsuleColliderComponent* capsule, HEIN::AABBColliderComponent* aabb)
@@ -370,6 +462,21 @@ HEIN::CollisionManifold HEIN::CollisionMath::CheckCapsuleVsMesh(HEIN::CapsuleCol
     float highestHitY = -FLT_MAX;
 
     const std::vector<Triangle>& triangles = mesh->GetWorldTriangles();
+    if (triangles.empty()) return manifold;
+
+    DirectX::BoundingBox queryBox;
+    const DirectX::SimpleMath::Vector3 capMin(
+        std::min(top.x, bottom.x) - radius,
+        top.y - maxCheckDistance,
+        std::min(top.z, bottom.z) - radius
+    );
+    const DirectX::SimpleMath::Vector3 capMax(
+        std::max(top.x, bottom.x) + radius,
+        std::max(top.y, bottom.y) + radius,
+        std::max(top.z, bottom.z) + radius
+    );
+    DirectX::BoundingBox::CreateFromPoints(queryBox, capMin, capMax);
+    if (!queryBox.Intersects(mesh->GetWorldAABB())) return manifold;
 
     // Fire all 5 Rays
     for (int i = 0; i < 5; ++i)

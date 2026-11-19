@@ -58,6 +58,45 @@ void HEIN::Actor::LateUpdate(float deltaTime)
 
 
 
+namespace
+{
+	DirectX::BoundingFrustum BuildCullingFrustum(
+		const GameContext& gameContext,
+		const DirectX::SimpleMath::Matrix& view,
+		const DirectX::SimpleMath::Matrix& proj)
+	{
+		DirectX::SimpleMath::Matrix cullingView = view;
+		DirectX::SimpleMath::Matrix cullingProj = proj;
+
+		// Use Main Game Camera's View and Proj for culling so debug/editor camera can observe Main Camera culling
+		if (gameContext.mainCamera != nullptr)
+		{
+			cullingView = gameContext.mainCamera->GetView();
+
+			D3D11_VIEWPORT vp = gameContext.deviceResources.GetScreenViewport();
+			float aspect = (vp.Height > 0.0f) ? (vp.Width / vp.Height) : (1280.0f / 720.0f);
+			float fov = gameContext.mainCamera->GetFov();
+			if (fov <= 0.0f) fov = DirectX::XM_PI / 4.0f;
+
+			cullingProj = DirectX::SimpleMath::Matrix::CreatePerspectiveFieldOfView(
+				fov, aspect, 0.1f, 5000.0f
+			);
+		}
+
+		// DirectXTK SimpleMath produces Right-Handed matrices (rhcoords = true)
+		DirectX::BoundingFrustum worldFrustum(cullingProj, true);
+		const DirectX::SimpleMath::Matrix camWorld = (std::abs(cullingView.Determinant()) < 1e-6f)
+			? DirectX::SimpleMath::Matrix::Identity
+			: cullingView.Invert();
+
+		worldFrustum.Transform(worldFrustum, camWorld);
+		DirectX::XMVECTOR q = DirectX::XMLoadFloat4(&worldFrustum.Orientation);
+		q = DirectX::XMQuaternionNormalize(q);
+		DirectX::XMStoreFloat4(&worldFrustum.Orientation, q);
+		return worldFrustum;
+	}
+}
+
 void HEIN::Actor::Draw(GameContext& gameContext, const DirectX::SimpleMath::Matrix& view, const DirectX::SimpleMath::Matrix& proj)
 {
 	if (!m_isVisible || !m_isActive) return;
@@ -69,53 +108,23 @@ void HEIN::Actor::Draw(GameContext& gameContext, const DirectX::SimpleMath::Matr
 	bool isPlayer = (m_type == ActorType::Player || m_type == ActorType::Ghost);
 	if (!isPlayer && !HasWorldSpaceDynamicDraw() && gameContext.enableFrustumCulling && m_enableFrustumCulling)
 	{
-		std::vector<ColliderComponent*> colliders = GetComponents<ColliderComponent>();
+		ColliderComponent* firstCollider = GetComponent<ColliderComponent>();
 		LightComponent* lightComp = GetComponent<LightComponent>();
 
-		if (!colliders.empty() || lightComp != nullptr)
+		if (firstCollider != nullptr || lightComp != nullptr)
 		{
-			DirectX::SimpleMath::Matrix cullingView = view;
-			DirectX::SimpleMath::Matrix cullingProj = proj;
-
-			// Use Main Game Camera's View and Proj for culling so debug/editor camera can observe Main Camera culling
-			if (gameContext.mainCamera != nullptr)
-			{
-				cullingView = gameContext.mainCamera->GetView();
-
-				D3D11_VIEWPORT vp = gameContext.deviceResources.GetScreenViewport();
-				float aspect = (vp.Height > 0.0f) ? (vp.Width / vp.Height) : (1280.0f / 720.0f);
-				float fov = gameContext.mainCamera->GetFov();
-				if (fov <= 0.0f) fov = DirectX::XM_PI / 4.0f;
-
-				cullingProj = DirectX::SimpleMath::Matrix::CreatePerspectiveFieldOfView(
-					fov, aspect, 0.1f, 5000.0f
-				);
-			}
-
-			// DirectXTK SimpleMath produces Right-Handed matrices (rhcoords = true)
-			DirectX::BoundingFrustum worldFrustum(cullingProj, true);
-			DirectX::SimpleMath::Matrix camWorld;
-			if (std::abs(cullingView.Determinant()) < 1e-6f)
-				camWorld = DirectX::SimpleMath::Matrix::Identity;
-			else
-				camWorld = cullingView.Invert();
-
-			worldFrustum.Transform(worldFrustum, camWorld);
-			DirectX::XMVECTOR q = DirectX::XMLoadFloat4(&worldFrustum.Orientation);
-			q = DirectX::XMQuaternionNormalize(q);
-			DirectX::XMStoreFloat4(&worldFrustum.Orientation, q);
+			const DirectX::BoundingFrustum worldFrustum = BuildCullingFrustum(gameContext, view, proj);
 
 			bool isVisible = false;
-			if (!colliders.empty())
+			if (firstCollider != nullptr)
 			{
-				for (auto* col : colliders)
+				ForEachComponent<ColliderComponent>([&](ColliderComponent* col)
 				{
-					if (col && col->IntersectsFrustum(worldFrustum))
+					if (!isVisible && col && col->IntersectsFrustum(worldFrustum))
 					{
 						isVisible = true;
-						break;
 					}
-				}
+				});
 			}
 			else if (lightComp != nullptr)
 			{
@@ -161,40 +170,18 @@ void HEIN::Actor::DrawDepthOnly(GameContext& gameContext, const DirectX::SimpleM
 	bool isPlayer = (m_type == ActorType::Player || m_type == ActorType::Ghost);
 	if (!isPlayer && gameContext.enableFrustumCulling && m_enableFrustumCulling)
 	{
-		std::vector<ColliderComponent*> colliders = GetComponents<ColliderComponent>();
-		if (!colliders.empty())
+		if (GetComponent<ColliderComponent>() != nullptr)
 		{
-			DirectX::SimpleMath::Matrix cullingView = view;
-			DirectX::SimpleMath::Matrix cullingProj = proj;
-
-			if (gameContext.mainCamera != nullptr)
-			{
-				cullingView = gameContext.mainCamera->GetView();
-				D3D11_VIEWPORT vp = gameContext.deviceResources.GetScreenViewport();
-				float aspect = (vp.Height > 0.0f) ? (vp.Width / vp.Height) : (1280.0f / 720.0f);
-				float fov = gameContext.mainCamera->GetFov();
-				if (fov <= 0.0f) fov = DirectX::XM_PI / 4.0f;
-				cullingProj = DirectX::SimpleMath::Matrix::CreatePerspectiveFieldOfView(fov, aspect, 0.1f, 5000.0f);
-			}
-
-			DirectX::BoundingFrustum worldFrustum(cullingProj, true);
-			DirectX::SimpleMath::Matrix camWorld = (std::abs(cullingView.Determinant()) < 1e-6f)
-				? DirectX::SimpleMath::Matrix::Identity
-				: cullingView.Invert();
-			worldFrustum.Transform(worldFrustum, camWorld);
-			DirectX::XMVECTOR q = DirectX::XMLoadFloat4(&worldFrustum.Orientation);
-			q = DirectX::XMQuaternionNormalize(q);
-			DirectX::XMStoreFloat4(&worldFrustum.Orientation, q);
+			const DirectX::BoundingFrustum worldFrustum = BuildCullingFrustum(gameContext, view, proj);
 
 			bool isVisible = false;
-			for (auto* col : colliders)
+			ForEachComponent<ColliderComponent>([&](ColliderComponent* col)
 			{
-				if (col && col->IntersectsFrustum(worldFrustum))
+				if (!isVisible && col && col->IntersectsFrustum(worldFrustum))
 				{
 					isVisible = true;
-					break;
 				}
-			}
+			});
 			if (!isVisible) return;
 		}
 	}
@@ -240,10 +227,10 @@ void HEIN::Actor::Draw2D(GameContext& gameContext)
 
 void HEIN::Actor::Start()
 {
-	// Initialize all attached components
-	for (auto& comp : m_components)
+	// Initialize all attached components (index loop tolerates companion AddComponent calls)
+	for (size_t i = 0; i < m_components.size(); ++i)
 	{
-		comp->Start();
+		m_components[i]->Start();
 	}
 }
 

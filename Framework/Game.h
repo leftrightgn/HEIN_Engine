@@ -13,6 +13,7 @@
 #include "DebugingTools/DebugRenderer.h"
 #include "MemoryProfiler.h"
 #include "Scene/SceneManager.h"
+#include <functional>
 #include <memory>
 #include <optional>
 
@@ -104,6 +105,12 @@ public:
     {
         return m_gameContext ? m_gameContext->isEditorApplication : false;
     }
+
+    /**
+     * @brief Registers a teardown callback invoked before D3D11 device destruction or on device loss.
+     */
+    static void RegisterDeviceCleanupCallback(std::function<void()> callback);
+    static void FlushDeviceCleanupCallbacks();
 
 private:
 

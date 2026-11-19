@@ -22,6 +22,7 @@ namespace HEIN
 		s_actionBindings[InputAction::Block] = { InputBinding::FromMouse(InputMouseButton::Right) };
 		s_actionBindings[InputAction::Dodge] = { InputBinding::FromKey(DirectX::Keyboard::Keys::Space) };
 		s_actionBindings[InputAction::Jump] = { InputBinding::FromKey(DirectX::Keyboard::Keys::F) };
+		s_actionBindings[InputAction::Sprint] = { InputBinding::FromKey(DirectX::Keyboard::Keys::LeftShift) };
 		s_actionBindings[InputAction::ToggleModel] = { InputBinding::FromKey(DirectX::Keyboard::Keys::M) };
 		s_actionBindings[InputAction::Possess] = { InputBinding::FromKey(DirectX::Keyboard::Keys::Q) };
 
@@ -286,6 +287,15 @@ namespace HEIN
 		if (!isMoving)
 		{
 			messenger->Notify(playerID, Message::PLAYER_STOP_MOVEMENT);
+		}
+
+		if (IsActionDown(gameContext, InputAction::Sprint))
+		{
+			messenger->Notify(playerID, Message::PLAYER_SPRINT_START);
+		}
+		else
+		{
+			messenger->Notify(playerID, Message::PLAYER_SPRINT_STOP);
 		}
 
 		if (WasActionPressed(gameContext, InputAction::Attack))

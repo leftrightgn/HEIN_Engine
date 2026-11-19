@@ -18,7 +18,7 @@ HEIN::IObserver* HEIN::Messenger::GetObject(int actorID)
 {
     std::unordered_map<int, std::vector<IObserver*>>::iterator it = m_objects.find(actorID);
 
-    if (it != m_objects.end())
+    if (it != m_objects.end() && !it->second.empty())
     {
         return it->second.front();
     }
@@ -40,6 +40,15 @@ void HEIN::Messenger::DestroyInstance()
     s_isTerminated = true;
     s_messenger.reset();
 }
+
+void HEIN::Messenger::Dispatch(int actorID, Message::MessageID messageID)
+{
+    if (Messenger* instance = GetInstance())
+    {
+        instance->Notify(actorID, messageID);
+    }
+}
+
 void HEIN::Messenger::Register(int actorID, IObserver* observer)
 {
     if (observer == nullptr) return;
@@ -58,11 +67,24 @@ void HEIN::Messenger::UnRegister(int actorID)
 void HEIN::Messenger::UnRegisterObserver(IObserver* observer)
 {
     if (observer == nullptr) return;
-    for (auto& pair : m_objects)
+    for (auto it = m_objects.begin(); it != m_objects.end(); )
     {
-        auto& vec = pair.second;
+        auto& vec = it->second;
         vec.erase(std::remove(vec.begin(), vec.end(), observer), vec.end());
+        it = vec.empty() ? m_objects.erase(it) : std::next(it);
     }
+}
+
+void HEIN::Messenger::ClearDelayedMessages()
+{
+    m_delayedMessages.clear();
+}
+
+void HEIN::Messenger::Reset()
+{
+    m_objects.clear();
+    m_delayedMessages.clear();
+    m_elapsedTime = 0.0f;
 }
 
 void HEIN::Messenger::Notify(int actorID, Message::MessageID messageID)

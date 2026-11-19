@@ -303,10 +303,22 @@ void HEIN::GaugeComponent::Initialize(GameContext& gameContext)
 }
 
 static std::unordered_map<std::wstring, std::shared_ptr<DirectX::SpriteFont>> s_gaugeFontCache;
+static ID3D11Device* s_gaugeCachedDevice = nullptr;
+
+void HEIN::GaugeComponent::ReleaseStaticGPUResources()
+{
+    s_gaugeFontCache.clear();
+    s_gaugeCachedDevice = nullptr;
+}
 
 std::shared_ptr<DirectX::SpriteFont> HEIN::GaugeComponent::GetOrCreateFont(ID3D11Device* device, const std::wstring& path)
 {
     if (!device || path.empty()) return nullptr;
+    if (s_gaugeCachedDevice != device)
+    {
+        ReleaseStaticGPUResources();
+        s_gaugeCachedDevice = device;
+    }
 
     auto it = s_gaugeFontCache.find(path);
     if (it != s_gaugeFontCache.end() && it->second) return it->second;

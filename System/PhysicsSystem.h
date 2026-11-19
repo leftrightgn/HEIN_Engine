@@ -1,6 +1,7 @@
 #pragma once
 #include "CollisionDispatcher.h"
 #include "Framework/GameContext.h"
+#include <DirectXCollision.h>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -17,8 +18,16 @@ namespace HEIN
         void UpdateMovement(GameContext& gameContext, HEIN::ActorManager& actorManager, float deltaTime);
         void UpdateCollisions(GameContext& gameContext, HEIN::ActorManager& actorManager, float deltaTime);
     private:
+        struct BroadphaseColliderEntry
+        {
+            HEIN::ColliderComponent* collider = nullptr;
+            DirectX::BoundingBox worldBounds;
+            bool hasFiniteBounds = false;
+        };
+
         void ResolvePhysicalOverlap(HEIN::ColliderComponent* colA, HEIN::ColliderComponent* colB, const HEIN::CollisionManifold& mainfold);
         void TryTriggerContactSound(HEIN::ActorManager& actorManager, HEIN::ColliderComponent* sourceCol, HEIN::ColliderComponent* otherCol);
+        std::vector<BroadphaseColliderEntry> m_broadphaseColliders;
         std::vector<std::pair<const HEIN::ColliderComponent*, const HEIN::ColliderComponent*>> m_previousContactSoundPairs;
     };
 }

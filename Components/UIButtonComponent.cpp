@@ -48,14 +48,20 @@ namespace
     }
 
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> s_cachedEldenGlowTexture;
+    ID3D11Device* s_uiButtonCachedDevice = nullptr;
 
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> GetOrCreateEldenGlowTexture(ID3D11Device* device)
     {
+        if (!device) return nullptr;
+        if (s_uiButtonCachedDevice != device)
+        {
+            HEIN::UIButtonComponent::ReleaseStaticGPUResources();
+            s_uiButtonCachedDevice = device;
+        }
         if (s_cachedEldenGlowTexture)
         {
             return s_cachedEldenGlowTexture;
         }
-        if (!device) return nullptr;
 
         constexpr UINT texW = 512;
         constexpr UINT texH = 64;
@@ -108,8 +114,13 @@ namespace
 
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> GetOrCreateWhiteTexture(ID3D11Device* device)
     {
-        if (s_cachedWhiteTexture) return s_cachedWhiteTexture;
         if (!device) return nullptr;
+        if (s_uiButtonCachedDevice != device)
+        {
+            HEIN::UIButtonComponent::ReleaseStaticGPUResources();
+            s_uiButtonCachedDevice = device;
+        }
+        if (s_cachedWhiteTexture) return s_cachedWhiteTexture;
         s_cachedWhiteTexture = CreateSolidTexture(device, 0xFFFFFFFF);
         return s_cachedWhiteTexture;
     }
@@ -120,6 +131,14 @@ namespace
 
 namespace HEIN
 {
+
+void HEIN::UIButtonComponent::ReleaseStaticGPUResources()
+{
+    s_cachedEldenGlowTexture.Reset();
+    s_cachedWhiteTexture.Reset();
+    s_uiButtonFontCache.clear();
+    s_uiButtonCachedDevice = nullptr;
+}
 
 bool HEIN::UIButtonComponent::DoesFontExist(const std::wstring& path)
 {
@@ -216,6 +235,11 @@ void HEIN::UIButtonComponent::RegisterDiscoveredFont(const std::wstring& path)
 std::shared_ptr<DirectX::SpriteFont> HEIN::UIButtonComponent::GetOrCreateFont(ID3D11Device* device, const std::wstring& path)
 {
     if (!device || path.empty()) return nullptr;
+    if (s_uiButtonCachedDevice != device)
+    {
+        ReleaseStaticGPUResources();
+        s_uiButtonCachedDevice = device;
+    }
 
     if (!DoesFontExist(path))
     {

@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "SceneManager.h"
+#include "Message/Messenger.h"
 #include "Components/SkinnedModelComponent.h"
 #include "Components/StaticModelComponent.h"
 #include "Components/UIButtonComponent.h"
@@ -12,6 +13,22 @@
 
 namespace
 {
+    void FlushSceneMessengerDelayedMessages()
+    {
+        if (HEIN::Messenger* messenger = HEIN::Messenger::GetInstance())
+        {
+            messenger->ClearDelayedMessages();
+        }
+    }
+
+    void ResetSceneMessenger()
+    {
+        if (HEIN::Messenger* messenger = HEIN::Messenger::GetInstance())
+        {
+            messenger->Reset();
+        }
+    }
+
     std::string GetTransitionConfigWritePath()
     {
         namespace fs = std::filesystem;
@@ -394,6 +411,7 @@ namespace HEIN
             }
         }
         m_activeScenes.clear();
+        ResetSceneMessenger();
 
         StaticModelComponent::PruneModelCache();
         SkinnedModelComponent::PruneModelCache();
@@ -792,6 +810,7 @@ namespace HEIN
                 }
             }
             m_pendingUnloads.clear();
+            FlushSceneMessengerDelayedMessages();
 
             StaticModelComponent::PruneModelCache();
             SkinnedModelComponent::PruneModelCache();
@@ -817,6 +836,7 @@ namespace HEIN
                         active.instance->OnExit(context);
                     }
                     m_activeScenes.clear();
+                    ResetSceneMessenger();
 
                     StaticModelComponent::PruneModelCache();
                     SkinnedModelComponent::PruneModelCache();
@@ -900,6 +920,7 @@ namespace HEIN
                         active.instance->OnExit(context);
                     }
                     m_activeScenes.clear();
+                    ResetSceneMessenger();
 
                     StaticModelComponent::PruneModelCache();
                     SkinnedModelComponent::PruneModelCache();

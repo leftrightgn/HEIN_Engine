@@ -50,6 +50,16 @@ namespace HEIN
 		
 		DirectX::SimpleMath::Vector3 GetWorldTopCenter() const { return m_worldTopCenter; }
 		DirectX::SimpleMath::Vector3 GetWorldBottomCenter() const { return m_worldBottomCenter; }
+		bool TryGetWorldBounds(DirectX::BoundingBox& outBox) const override
+		{
+			// Include downward ray-ring lookahead pad (0.6m) so CheckCapsuleVsMesh step-snapping is preserved
+			const DirectX::SimpleMath::Vector3 padXZ(m_radius, m_radius, m_radius);
+			const DirectX::SimpleMath::Vector3 capMin = DirectX::SimpleMath::Vector3::Min(m_worldTopCenter, m_worldBottomCenter)
+				- DirectX::SimpleMath::Vector3(m_radius, m_radius * 2.0f + 0.6f, m_radius);
+			const DirectX::SimpleMath::Vector3 capMax = DirectX::SimpleMath::Vector3::Max(m_worldTopCenter, m_worldBottomCenter) + padXZ;
+			DirectX::BoundingBox::CreateFromPoints(outBox, capMin, capMax);
+			return true;
+		}
 
 		bool IntersectsFrustum(const DirectX::BoundingFrustum& frustum) const override;
 	};

@@ -23,7 +23,6 @@ namespace HEIN
 	class Messenger
 	{
 	private:
-private:
 	static std::unique_ptr<Messenger> s_messenger;
 	inline static bool s_isTerminated = false;
 
@@ -44,8 +43,9 @@ public:
 
 	static void DestroyInstance();
 	static void ResetTermination() { s_isTerminated = false; }
+	static void Dispatch(int actorID, Message::MessageID messageID);
 
-	/// <summary>
+		/// <summary>
 		/// Subscribes an observer to receive messages destined for a specific actor.
 		/// </summary>
 		void Register(int actorID, IObserver* observer);
@@ -59,6 +59,16 @@ public:
 		/// Removes a specific observer instance across all actor subscriptions.
 		/// </summary>
 		void UnRegisterObserver(IObserver* observer);
+
+		/// <summary>
+		/// Clears any pending delayed messages (e.g. during scene teardown).
+		/// </summary>
+		void ClearDelayedMessages();
+
+		/// <summary>
+		/// Resets all observer registrations and delayed messages on scene reset while keeping the bus active.
+		/// </summary>
+		void Reset();
 
 		/// <summary>
 		/// Immediately broadcasts a message to all observers subscribed to the given actorID.

@@ -78,11 +78,11 @@ void HEIN::DamageSystem::HandlTriggerHit(const HEIN::TriggerEventPayLoad& payLoa
 		if (applyDamage)
 		{
 			victimHealth->ApplyDamage(damage);
-			Messenger::GetInstance()->Notify(attackerID, Message::ATTACK_HIT_CONFIRMED);
+			Messenger::Dispatch(attackerID, Message::ATTACK_HIT_CONFIRMED);
 
 			if (dealer->CausesStun())
 			{
-				Messenger::GetInstance()->Notify(victimActor->GetID(), Message::HIT_STUN);
+				Messenger::Dispatch(victimActor->GetID(), Message::HIT_STUN);
 			}
 		}
 	};

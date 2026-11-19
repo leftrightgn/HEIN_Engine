@@ -16,6 +16,8 @@ namespace HEIN
 		std::vector<Triangle> m_worldTriangles;
 		std::wstring m_objPath;
 		DirectX::BoundingBox m_worldAABB;
+		DirectX::SimpleMath::Matrix m_lastWorldMatrix = DirectX::SimpleMath::Matrix::Identity;
+		bool m_hasSyncedTransform = false;
 
 		std::vector<DirectX::VertexPosition> m_debugVertices;
 		std::vector<uint32_t> m_debugIndices;
@@ -51,6 +53,13 @@ namespace HEIN
 
 
 		const std::vector<Triangle>& GetWorldTriangles() const{ return m_worldTriangles; }
+		const DirectX::BoundingBox& GetWorldAABB() const noexcept { return m_worldAABB; }
+		bool TryGetWorldBounds(DirectX::BoundingBox& outBox) const override
+		{
+			if (m_worldTriangles.empty()) return false;
+			outBox = m_worldAABB;
+			return true;
+		}
 		bool IntersectsFrustum(const DirectX::BoundingFrustum& frustum) const override;
 		void ReleaseDebugResources() override;
 	};

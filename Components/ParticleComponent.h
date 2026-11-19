@@ -740,6 +740,7 @@ void SetOffsets(const DirectX::SimpleMath::Vector3& baseLocal, const DirectX::Si
 
 		float GetImpactHeightOffset() const { return m_impactHeightOffset; }
 		void SetImpactHeightOffset(float offset) { m_impactHeightOffset = offset; }
+		static void ReleaseStaticGPUResources();
 
 #if HEIN_WITH_EDITOR
 		// - Editor-Only Separate "Particle View" Viewport Integration

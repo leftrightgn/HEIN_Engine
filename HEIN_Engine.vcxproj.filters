@@ -76,6 +76,9 @@
     <ClCompile Include="System\PostProcessSystem.cpp">
       <Filter>System</Filter>
     </ClCompile>
+    <ClCompile Include="System\SceneRenderer.cpp">
+      <Filter>System</Filter>
+    </ClCompile>
     <ClCompile Include="Components\PostProcessVolumeComponent.cpp">
       <Filter>Components</Filter>
     </ClCompile>
@@ -173,6 +176,9 @@
       <Filter>System</Filter>
     </ClInclude>
     <ClInclude Include="System\PostProcessSystem.h">
+      <Filter>System</Filter>
+    </ClInclude>
+    <ClInclude Include="System\SceneRenderer.h">
       <Filter>System</Filter>
     </ClInclude>
     <ClInclude Include="Components\PostProcessVolumeComponent.h">

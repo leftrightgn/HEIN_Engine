@@ -27,6 +27,11 @@ namespace HEIN
 			if (manager == nullptr || maxDistance < 0.001f) return maxDistance;
 
 			float closestHit = maxDistance;
+			DirectX::SimpleMath::Vector3 unitRayDir = rayDir;
+			if (unitRayDir.LengthSquared() > 1e-8f)
+			{
+				unitRayDir.Normalize();
+			}
 
 			for (const auto& pair : manager->GetAllActors())
 			{
@@ -36,15 +41,22 @@ namespace HEIN
 				if (actor->GetActorType() == ActorType::Player || actor->GetActorType() == ActorType::Enemy || actor->GetActorType() == ActorType::Ghost) continue;
 
 				// Mesh Colliders
-				std::vector<MeshColliderComponent*> meshes = actor->GetComponents<MeshColliderComponent>();
-				for (auto* mesh : meshes)
+				actor->ForEachComponent<MeshColliderComponent>([&](MeshColliderComponent* mesh)
 				{
-					if (mesh == nullptr || mesh->IsTrigger()) continue;
+					if (mesh == nullptr || mesh->IsTrigger()) return;
 					uint32_t layer = mesh->GetCollisionLayer();
-					if ((layer & (CollisionLayer::Layer_Player | CollisionLayer::Layer_Enemy | CollisionLayer::Layer_PlayerWeapon | CollisionLayer::Layer_EnemyWeapon)) != 0) continue;
+					if ((layer & (CollisionLayer::Layer_Player | CollisionLayer::Layer_Enemy | CollisionLayer::Layer_PlayerWeapon | CollisionLayer::Layer_EnemyWeapon)) != 0) return;
 					mesh->SyncColliderState();
 
 					const auto& triangles = mesh->GetWorldTriangles();
+					if (triangles.empty()) return;
+
+					float boxHitDist = 0.0f;
+					if (!mesh->GetWorldAABB().Intersects(rayOrigin, unitRayDir, boxHitDist) || boxHitDist >= closestHit)
+					{
+						return;
+					}
+
 					for (const auto& tri : triangles)
 					{
 						float hitDist = 0.0f;
@@ -61,13 +73,12 @@ namespace HEIN
 							}
 						}
 					}
-				}
+				});
 
 				// AABB Colliders
-				std::vector<AABBColliderComponent*> aabbs = actor->GetComponents<AABBColliderComponent>();
-				for (auto* aabb : aabbs)
+				actor->ForEachComponent<AABBColliderComponent>([&](AABBColliderComponent* aabb)
 				{
-					if (aabb == nullptr || aabb->IsTrigger()) continue;
+					if (aabb == nullptr || aabb->IsTrigger()) return;
 					aabb->SyncColliderState();
 					float hitDist = 0.0f;
 					if (CollisionMath::SweepSphereVsAABB(rayOrigin, rayDir, cameraRadius, aabb->GetWorldAABB(), hitDist))
@@ -81,13 +92,12 @@ namespace HEIN
 							}
 						}
 					}
-				}
+				});
 
 				// OBB Colliders
-				std::vector<OBBColliderComponent*> obbs = actor->GetComponents<OBBColliderComponent>();
-				for (auto* obb : obbs)
+				actor->ForEachComponent<OBBColliderComponent>([&](OBBColliderComponent* obb)
 				{
-					if (obb == nullptr || obb->IsTrigger()) continue;
+					if (obb == nullptr || obb->IsTrigger()) return;
 					obb->SyncColliderState();
 					float hitDist = 0.0f;
 					if (CollisionMath::SweepSphereVSOBB(rayOrigin, rayDir, cameraRadius, obb->GetWorldOBB(), hitDist))
@@ -101,13 +111,12 @@ namespace HEIN
 							}
 						}
 					}
-				}
+				});
 
 				// Terrain Colliders (Ray Marching approximation)
-				std::vector<TerrainColliderComponent*> terrains = actor->GetComponents<TerrainColliderComponent>();
-				for (auto* terrain : terrains)
+				actor->ForEachComponent<TerrainColliderComponent>([&](TerrainColliderComponent* terrain)
 				{
-					if (terrain == nullptr) continue;
+					if (terrain == nullptr) return;
 					
 					float stepSize = 0.5f; // half meter steps
 					float t = minDistance; // Start test at minDistance to avoid false self-occlusion at feet/ground
@@ -130,7 +139,7 @@ namespace HEIN
 						}
 						t += stepSize;
 					}
-				}
+				});
 			}
 
 			return closestHit;

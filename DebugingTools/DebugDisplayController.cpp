@@ -5,6 +5,7 @@
 #include "Common/InputManager.h"
 #include "System/ShadowSystem.h"
 #include "System/PostProcessSystem.h"
+#include "System/SceneRenderer.h"
 #include "DebugDisplayController.h"
 #include <Camera/DebugCameraMode.h>
 #include <Camera/CameraController.h>
@@ -287,25 +288,9 @@ namespace HEIN
             gameContext.showUI = false; // NO Game HUD in Scene View!
             gameContext.showColliders = m_debugUI.IsShowCollidersEnabled();
 
-            if (gameContext.shadowSystem != nullptr)
-            {
-                ID3D11ShaderResourceView* shadowSRV = gameContext.shadowSystem->GetShadowMapSRV();
-                context->PSSetShaderResources(4, 1, &shadowSRV);
-                ID3D11SamplerState* shadowSampler = gameContext.shadowSystem->GetShadowSampler();
-                context->PSSetSamplers(1, 1, &shadowSampler);
-            }
-
-            // Draw opaque 3D scene geometry
-            actorManager.DrawOpaque3D(gameContext, debugView, m_projMatrix);
-
-            // Draw Skybox AFTER opaque geometry so hardware Early-Z rejects occluded pixels
-            if (skybox)
-            {
-                skybox->Draw(gameContext, debugView, m_projMatrix);
-            }
-
-            // Draw transparent 3D scene geometry (ghosts, particles) over the skybox
-            actorManager.DrawTransparent3D(gameContext, debugView, m_projMatrix);
+            SceneRenderer::BindShadowResources(context, gameContext.shadowSystem);
+            SceneRenderer::RenderForwardSceneGeometry(gameContext, actorManager, skybox, debugView, m_projMatrix);
+            SceneRenderer::UnbindShadowResources(context);
 
             // Ensure Scene View RTV and DSV are active for debug wireframes
             ID3D11RenderTargetView* sceneRTV = m_sceneRenderTarget.GetRenderTargetView();
@@ -357,17 +342,8 @@ namespace HEIN
             m_gameRenderTarget.Resize(device, targetW, targetH);
             const float gameClearColor[4] = { 0.10f, 0.10f, 0.12f, 1.0f };
 
-            if (gameContext.postProcessSystem != nullptr)
-            {
-                gameContext.postProcessSystem->BeginHDRPass(
-                    device,
-                    context,
-                    gameContext.postProcessSystem->GetGameHDRTarget(),
-                    targetW,
-                    targetH,
-                    gameClearColor);
-            }
-            else
+            const bool useHDR = (gameContext.postProcessSystem != nullptr);
+            if (!useHDR)
             {
                 m_gameRenderTarget.Begin(context, gameClearColor);
             }
@@ -385,63 +361,25 @@ namespace HEIN
             gameContext.showUI = m_debugUI.IsShowUIEnabled() && !isTransitioning; // Suppress HUD underneath active transition
             gameContext.showColliders = false; // NO Colliders in Game View!
 
-            if (gameContext.postProcessSystem != nullptr)
-            {
-                // Depth Pre-Pass (Z-Prepass)
-                ID3D11DepthStencilView* gameDSV = gameContext.postProcessSystem->GetGameHDRTarget().GetDepthStencilView();
-                ID3D11RenderTargetView* nullRTV = nullptr;
-                context->OMSetRenderTargets(1, &nullRTV, gameDSV);
-                context->OMSetDepthStencilState(gameContext.postProcessSystem->GetDepthPrepassDSS(), 0);
-                actorManager.DrawDepthPrePass(gameContext, mainView, gameProj);
-
-                // Main 3D Pass: Re-bind Game HDR color RTV with read-only depth
-                ID3D11RenderTargetView* gameHDRRTV = gameContext.postProcessSystem->GetGameHDRTarget().GetRenderTargetView();
-                context->OMSetRenderTargets(1, &gameHDRRTV, gameDSV);
-                context->OMSetDepthStencilState(gameContext.postProcessSystem->GetDepthEqualReadOnlyDSS(), 0);
-            }
-
-            if (gameContext.shadowSystem != nullptr)
-            {
-                ID3D11ShaderResourceView* shadowSRV = gameContext.shadowSystem->GetShadowMapSRV();
-                context->PSSetShaderResources(4, 1, &shadowSRV);
-                ID3D11SamplerState* shadowSampler = gameContext.shadowSystem->GetShadowSampler();
-                context->PSSetSamplers(1, 1, &shadowSampler);
-            }
-
-            actorManager.DrawOpaque3D(gameContext, mainView, gameProj);
-
-            // Draw Skybox AFTER opaque geometry so hardware Early-Z skips occluded pixels
-            if (skybox)
-            {
-                skybox->Draw(gameContext, mainView, gameProj);
-            }
-
-            // Draw transparent 3D scene geometry (ghosts, particles) over the skybox
-            actorManager.DrawTransparent3D(gameContext, mainView, gameProj);
-
-            if (gameContext.postProcessSystem != nullptr)
-            {
-                gameContext.postProcessSystem->ExecutePostProcess(
-                    gameContext,
-                    gameContext.postProcessSystem->GetGameHDRTarget(),
-                    m_gameRenderTarget.GetRenderTargetView(),
-                    m_gameRenderTarget.GetViewport(),
-                    mainView,
-                    gameProj);
-
-                ID3D11RenderTargetView* gameRTV = m_gameRenderTarget.GetRenderTargetView();
-                ID3D11DepthStencilView* gameDSV = gameContext.postProcessSystem->GetGameHDRTarget().GetDepthStencilView();
-                context->OMSetRenderTargets(1, &gameRTV, gameDSV);
-                context->RSSetViewports(1, &m_gameRenderTarget.GetViewport());
-            }
-
-            if (gameContext.debugCollisionRenderer != nullptr)
-            {
-                gameContext.debugCollisionRenderer->RenderAndFlush(context, gameContext.commonStates, mainView, gameProj);
-            }
-
-            // Draw crisp 2D UI on top of the post-processed Game View output
-            actorManager.Draw2DAll(gameContext);
+            SceneMainPassDesc mainDesc;
+            mainDesc.actorManager = &actorManager;
+            mainDesc.shadowSystem = gameContext.shadowSystem;
+            mainDesc.postProcessSystem = gameContext.postProcessSystem;
+            mainDesc.hdrTarget = useHDR ? &gameContext.postProcessSystem->GetGameHDRTarget() : nullptr;
+            mainDesc.skybox = skybox;
+            mainDesc.outputRTV = m_gameRenderTarget.GetRenderTargetView();
+            mainDesc.outputDSV = m_gameRenderTarget.GetDepthStencilView();
+            mainDesc.viewport = m_gameRenderTarget.GetViewport();
+            mainDesc.view = mainView;
+            mainDesc.proj = gameProj;
+            for (int i = 0; i < 4; ++i) mainDesc.clearColor[i] = gameClearColor[i];
+            mainDesc.bindOutputTargetWhenNoPostProcess = false;
+            mainDesc.clearOutputRTVBeforePostProcess = false;
+            mainDesc.draw2D = true;
+            mainDesc.drawDebugBefore2D = true;
+            mainDesc.flushDebugCollision = true;
+            mainDesc.clearDebugCollisionWhenEmpty = false;
+            SceneRenderer::RenderMainPass(gameContext, context, mainDesc);
 
             // Render transition overlay ONLY inside the Game View panel
             if (gameContext.sceneManager && gameContext.sceneManager->IsTransitioning())

@@ -148,17 +148,6 @@ namespace HEIN
 				}
 			}
 
-			// Mirror to desktop project if available
-			const std::string desktopFontDir = "C:/Users/it252195/Desktop/Dual/\xe3\x83\x97\xe3\x83\xad\xe3\x82\xb8\xe3\x82\xa7\xe3\x82\xaf\xe3\x83\x88/Dual/Resources/Font";
-			if (std::filesystem::exists(desktopFontDir))
-			{
-				std::filesystem::path dest = std::filesystem::path(desktopFontDir) / filename;
-				if (std::filesystem::absolute(src) != std::filesystem::absolute(dest))
-				{
-					std::filesystem::copy_file(src, dest, std::filesystem::copy_options::overwrite_existing);
-				}
-			}
-
 			return relResult;
 		}
 		catch (...)

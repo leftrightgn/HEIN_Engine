@@ -41,6 +41,11 @@ namespace HEIN
 		void SetExtents(DirectX::SimpleMath::Vector3 extents) { m_extents = extents; }
 
 		DirectX::BoundingBox GetWorldAABB() const { return m_worldAABB; }
+		bool TryGetWorldBounds(DirectX::BoundingBox& outBox) const override
+		{
+			outBox = m_worldAABB;
+			return true;
+		}
 
 		bool IntersectsFrustum(const DirectX::BoundingFrustum& frustum) const override;
 	};

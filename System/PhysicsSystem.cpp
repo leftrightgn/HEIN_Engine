@@ -45,11 +45,10 @@ void HEIN::PhysicsSystem::UpdateMovement(GameContext& gameContext, HEIN::ActorMa
         const bool wasGrounded = rb ? rb->m_isGrounded : false;
         if (rb) rb->m_isGrounded = false;
 
-        std::vector<HEIN::ColliderComponent*> actorColliders = actor->GetComponents<HEIN::ColliderComponent>();
-        for (HEIN::ColliderComponent* col : actorColliders)
+        actor->ForEachComponent<HEIN::ColliderComponent>([](HEIN::ColliderComponent* col)
         {
             col->SetCollidingThisFrame(false);
-        }
+        });
 
         if (!rb || !transform) continue;
 
@@ -174,33 +173,38 @@ void HEIN::PhysicsSystem::UpdateMovement(GameContext& gameContext, HEIN::ActorMa
 }
 void HEIN::PhysicsSystem::UpdateCollisions(GameContext& gameContext, HEIN::ActorManager& actorManager, float deltaTime)
 {
-    std::vector<HEIN::ColliderComponent*> allColliders;
+    m_broadphaseColliders.clear();
 
-    // Gather active collider components across all actors
+    // Gather active collider components across all actors and cache world bounds for broadphase
     for (auto& pair : actorManager.GetAllActors())
     {
         HEIN::Actor* actor = pair.second.get();
         if (!actor || !actor->IsActive()) continue;
 
-        std::vector<HEIN::ColliderComponent*> actorColliders = actor->GetComponents<HEIN::ColliderComponent>();
-        for (HEIN::ColliderComponent* col : actorColliders)
+        actor->ForEachComponent<HEIN::ColliderComponent>([&](HEIN::ColliderComponent* col)
         {
-            if (!col->IsEnabled()) continue;
+            if (!col->IsEnabled()) return;
             col->TickContactSoundTimer(deltaTime);
             col->SyncColliderState();
-            allColliders.push_back(col);
-        }
+
+            BroadphaseColliderEntry entry;
+            entry.collider = col;
+            entry.hasFiniteBounds = col->TryGetWorldBounds(entry.worldBounds);
+            m_broadphaseColliders.push_back(entry);
+        });
     }
 
     std::vector<std::pair<const HEIN::ColliderComponent*, const HEIN::ColliderComponent*>> currentContactSoundPairs;
 
-    // Narrowphase collision pair detection and manifold resolution
-    for (size_t i = 0; i < allColliders.size(); ++i)
+    // Broadphase AABB rejection + narrowphase collision pair detection
+    for (size_t i = 0; i < m_broadphaseColliders.size(); ++i)
     {
-        for (size_t j = i + 1; j < allColliders.size(); ++j)
+        for (size_t j = i + 1; j < m_broadphaseColliders.size(); ++j)
         {
-            HEIN::ColliderComponent* colA = allColliders[i];
-            HEIN::ColliderComponent* colB = allColliders[j];
+            const BroadphaseColliderEntry& entryA = m_broadphaseColliders[i];
+            const BroadphaseColliderEntry& entryB = m_broadphaseColliders[j];
+            HEIN::ColliderComponent* colA = entryA.collider;
+            HEIN::ColliderComponent* colB = entryB.collider;
 
             if (colA->GetOwner() == colB->GetOwner()) continue;
 
@@ -215,6 +219,12 @@ void HEIN::PhysicsSystem::UpdateCollisions(GameContext& gameContext, HEIN::Actor
             bool wantsContactSound = (aWantsContactSoundWithB || bWantsContactSoundWithA);
 
             if (!physicalOrTriggerPair && !wantsContactSound) continue;
+
+            if (entryA.hasFiniteBounds && entryB.hasFiniteBounds &&
+                !entryA.worldBounds.Intersects(entryB.worldBounds))
+            {
+                continue;
+            }
 
             HEIN::CollisionManifold mainfold = HEIN::CollisionDispatcher::CheckCollision(colA, colB);
             if (mainfold.isColliding)

@@ -64,6 +64,23 @@ namespace HEIN
 		};
 		static_assert(sizeof(BindPoseVertex) == 64);
 
+		DirectX::XMMATRIX BlendLocalBoneMatrix(DirectX::FXMMATRIX matA, DirectX::FXMMATRIX matB, float alpha)
+		{
+			DirectX::XMVECTOR scaleA, rotA, transA;
+			DirectX::XMVECTOR scaleB, rotB, transB;
+			if (DirectX::XMMatrixDecompose(&scaleA, &rotA, &transA, matA) &&
+				DirectX::XMMatrixDecompose(&scaleB, &rotB, &transB, matB))
+			{
+				DirectX::XMVECTOR blendScale = DirectX::XMVectorLerp(scaleA, scaleB, alpha);
+				DirectX::XMVECTOR blendRot = DirectX::XMQuaternionSlerp(rotA, rotB, alpha);
+				DirectX::XMVECTOR blendTrans = DirectX::XMVectorLerp(transA, transB, alpha);
+				return DirectX::XMMatrixScalingFromVector(blendScale) *
+					   DirectX::XMMatrixRotationQuaternion(blendRot) *
+					   DirectX::XMMatrixTranslationFromVector(blendTrans);
+			}
+			return (alpha >= 0.5f) ? matB : matA;
+		}
+
 		struct CB_Skinning
 		{
 			uint32_t VertexCount;
@@ -626,6 +643,8 @@ namespace HEIN
 		m_shapShotBones = DirectX::ModelBone::MakeArray(m_model->bones.size());
 		m_blendedLocalBones = DirectX::ModelBone::MakeArray(m_model->bones.size());
 		m_snapshotLocalBones = DirectX::ModelBone::MakeArray(m_model->bones.size());
+		m_composedLocalBones = DirectX::ModelBone::MakeArray(m_model->bones.size());
+		m_overlaySnapshotLocalBones = DirectX::ModelBone::MakeArray(m_model->bones.size());
 
 		// Ensure they never hold uninitialized memory from the start
 		for (size_t i = 0; i < m_model->bones.size(); ++i)
@@ -636,7 +655,10 @@ namespace HEIN
 			m_shapShotBones[i] = DirectX::SimpleMath::Matrix::Identity;
 			m_blendedLocalBones[i] = DirectX::SimpleMath::Matrix::Identity;
 			m_snapshotLocalBones[i] = DirectX::SimpleMath::Matrix::Identity;
+			m_composedLocalBones[i] = DirectX::SimpleMath::Matrix::Identity;
+			m_overlaySnapshotLocalBones[i] = DirectX::SimpleMath::Matrix::Identity;
 		}
+		m_overlayMaskDirty = true;
 
 		// Load Shaders once and share across all SkinnedModelComponent instances
 		if (!s_sharedSkinnedVS || !s_sharedSkinnedPS || s_sharedSkinnedVSBytecode.empty())
@@ -1414,6 +1436,7 @@ namespace HEIN
 			if (m_hitFlashTimer < 0.0f) m_hitFlashTimer = 0.0f;
 		}
 		if (!m_model) return;
+		m_hasComposedLocalBones = false;
 
 		int rootIdx = m_enableRootMotion ? GetRootBoneIndex() : -1;
 		if (!m_enableRootMotion || rootIdx < 0 || m_currentAnimation == nullptr)
@@ -1523,26 +1546,7 @@ namespace HEIN
 
 				for (size_t i = 0; i < m_model->bones.size(); ++i)
 				{
-					DirectX::XMVECTOR scaleA, rotA, transA;
-					DirectX::XMVECTOR scaleB, rotB, transB;
-
-					bool decompA = DirectX::XMMatrixDecompose(&scaleA, &rotA, &transA, sourceLocalBones[i]);
-					bool decompB = DirectX::XMMatrixDecompose(&scaleB, &rotB, &transB, targetLocalBones[i]);
-
-					if (decompA && decompB)
-					{
-						DirectX::XMVECTOR blendScale = DirectX::XMVectorLerp(scaleA, scaleB, blendFactor);
-						DirectX::XMVECTOR blendRot = DirectX::XMQuaternionSlerp(rotA, rotB, blendFactor);
-						DirectX::XMVECTOR blendTrans = DirectX::XMVectorLerp(transA, transB, blendFactor);
-
-						m_blendedLocalBones[i] = DirectX::XMMatrixScalingFromVector(blendScale) *
-												 DirectX::XMMatrixRotationQuaternion(blendRot) *
-												 DirectX::XMMatrixTranslationFromVector(blendTrans);
-					}
-					else
-					{
-						m_blendedLocalBones[i] = sourceLocalBones[i];
-					}
+					m_blendedLocalBones[i] = BlendLocalBoneMatrix(sourceLocalBones[i], targetLocalBones[i], blendFactor);
 				}
 
 				m_model->CopyAbsoluteBoneTransforms(m_model->bones.size(), m_blendedLocalBones.get(), m_drawBones.get());
@@ -1573,6 +1577,87 @@ namespace HEIN
 			m_rootMotionDelta = DirectX::SimpleMath::Vector3::Zero;
 		}
 
+		// Upper-body bone-masked overlay layer driven generically by SkeletonProfile
+		if ((m_overlayActive || m_overlayWeight > 0.001f) && m_overlayAnimation != nullptr && m_composedLocalBones)
+		{
+			if (m_overlayMaskDirty || m_overlayBoneMask.size() != m_model->bones.size())
+			{
+				RebuildOverlayMask(m_overlaySplitBone);
+			}
+
+			const DirectX::XMMATRIX* baseLocal = m_isBlending
+				? m_blendedLocalBones.get()
+				: (m_currentAnimation ? m_currentAnimation->GetLocalBones() : nullptr);
+
+			if (m_overlayActive)
+			{
+				m_overlayAnimation->Update(deltaTime);
+				m_overlayAnimation->Apply(*m_model, m_model->bones.size(), m_targetBones.get());
+
+				float blendAlpha = 1.0f;
+				if (m_overlayHasBlend)
+				{
+					m_overlayBlendTimer += deltaTime;
+					blendAlpha = (m_overlayBlendDuration > 0.0001f)
+						? std::clamp(m_overlayBlendTimer / m_overlayBlendDuration, 0.0f, 1.0f)
+						: 1.0f;
+					if (blendAlpha >= 1.0f)
+					{
+						m_overlayHasBlend = false;
+					}
+				}
+
+				const DirectX::XMMATRIX* overlayLocal = m_overlayAnimation->GetLocalBones();
+				if (baseLocal != nullptr && overlayLocal != nullptr)
+				{
+					for (size_t i = 0; i < m_model->bones.size(); ++i)
+					{
+						if (!m_overlayBoneMask[i])
+						{
+							m_composedLocalBones[i] = baseLocal[i];
+						}
+						else if (m_overlayHasBlend && m_overlaySnapshotLocalBones)
+						{
+							m_composedLocalBones[i] = BlendLocalBoneMatrix(m_overlaySnapshotLocalBones[i], overlayLocal[i], blendAlpha);
+						}
+						else
+						{
+							m_composedLocalBones[i] = overlayLocal[i];
+						}
+					}
+					m_hasComposedLocalBones = true;
+					m_model->CopyAbsoluteBoneTransforms(m_model->bones.size(), m_composedLocalBones.get(), m_drawBones.get());
+				}
+			}
+			else
+			{
+				m_overlayBlendTimer += deltaTime;
+				float fadeT = (m_overlayBlendDuration > 0.0001f)
+					? std::clamp(m_overlayBlendTimer / m_overlayBlendDuration, 0.0f, 1.0f)
+					: 1.0f;
+				m_overlayWeight = 1.0f - fadeT;
+
+				if (fadeT >= 1.0f || baseLocal == nullptr || !m_overlaySnapshotLocalBones)
+				{
+					m_overlayWeight = 0.0f;
+					m_overlayHasBlend = false;
+					m_overlayAnimation = nullptr;
+					m_overlayAnimationName.clear();
+				}
+				else
+				{
+					for (size_t i = 0; i < m_model->bones.size(); ++i)
+					{
+						m_composedLocalBones[i] = m_overlayBoneMask[i]
+							? BlendLocalBoneMatrix(baseLocal[i], m_overlaySnapshotLocalBones[i], m_overlayWeight)
+							: baseLocal[i];
+					}
+					m_hasComposedLocalBones = true;
+					m_model->CopyAbsoluteBoneTransforms(m_model->bones.size(), m_composedLocalBones.get(), m_drawBones.get());
+				}
+			}
+		}
+
 		if (m_currentAnimation != nullptr)
 		{
 			for (size_t i = 0; i < m_model->bones.size(); i++)
@@ -1582,7 +1667,7 @@ namespace HEIN
 			m_currentAnimation->ApplySkinMatrix(*m_model, m_model->bones.size(), m_skinBones.get());
 		}
 
-		if (m_isBlending || m_currentAnimation != nullptr)
+		if (m_isBlending || m_currentAnimation != nullptr || m_hasComposedLocalBones)
 		{
 			m_skinningDirty = true;
 		}
@@ -2075,6 +2160,7 @@ namespace HEIN
 	void SkinnedModelComponent::LoadAnimation(const std::string& name, const wchar_t* animPath)
 	{
 		if (!m_model) return;
+		m_hasComposedLocalBones = false;
 
 		try 
 		{
@@ -2091,6 +2177,7 @@ namespace HEIN
 
 			bool wasCurrent = (m_currentAnimation != nullptr && m_animations.find(name) != m_animations.end() && m_currentAnimation == m_animations[name].get());
 			bool wasTarget = (m_targetAnimation != nullptr && m_animations.find(name) != m_animations.end() && m_targetAnimation == m_animations[name].get());
+			bool wasOverlay = (m_overlayAnimation != nullptr && m_animations.find(name) != m_animations.end() && m_overlayAnimation == m_animations[name].get());
 
 			m_animations[name] = std::move(newAnim);
 			m_animationPaths[name] = animPath;
@@ -2102,6 +2189,10 @@ namespace HEIN
 			if (wasTarget)
 			{
 				m_targetAnimation = m_animations[name].get();
+			}
+			if (wasOverlay)
+			{
+				m_overlayAnimation = m_animations[name].get();
 			}
 		}
 		catch (const std::exception& e)
@@ -2127,6 +2218,14 @@ namespace HEIN
 				m_targetAnimation = nullptr;
 				m_isBlending = false;
 				m_blendFromSnapshot = false;
+			}
+			if (m_overlayAnimation == it->second.get())
+			{
+				m_overlayAnimation = nullptr;
+				m_overlayAnimationName.clear();
+				m_overlayActive = false;
+				m_overlayHasBlend = false;
+				m_overlayWeight = 0.0f;
 			}
 			m_animations.erase(it);
 		}
@@ -2268,6 +2367,153 @@ namespace HEIN
 			return static_cast<float>(it->second->GetEndTime());
 		}
 		return 0.0f;
+	}
+
+	void SkinnedModelComponent::RebuildOverlayMask(HumanoidBone splitBone)
+	{
+		m_overlaySplitBone = splitBone;
+		m_overlayMaskDirty = false;
+		if (!m_model || m_model->bones.empty())
+		{
+			m_overlayBoneMask.clear();
+			return;
+		}
+
+		m_overlayBoneMask.assign(m_model->bones.size(), 0);
+		const std::wstring& rootName = m_skeletonProfile.GetBone(splitBone);
+		int splitIdx = -1;
+		for (size_t i = 0; i < m_model->bones.size(); ++i)
+		{
+			if (_wcsicmp(m_model->bones[i].name.c_str(), rootName.c_str()) == 0)
+			{
+				splitIdx = static_cast<int>(i);
+				break;
+			}
+		}
+		if (splitIdx < 0)
+		{
+			return;
+		}
+
+		m_overlayBoneMask[splitIdx] = 1;
+		for (size_t i = 0; i < m_model->bones.size(); ++i)
+		{
+			int parentIdx = m_model->bones[i].parentIndex;
+			while (parentIdx >= 0 && parentIdx < static_cast<int>(m_model->bones.size()))
+			{
+				if (parentIdx == splitIdx)
+				{
+					m_overlayBoneMask[i] = 1;
+					break;
+				}
+				parentIdx = m_model->bones[parentIdx].parentIndex;
+			}
+		}
+	}
+
+	void SkinnedModelComponent::SetOverlayAnimation(
+		const std::string& name,
+		float blendDuration,
+		bool looping,
+		HumanoidBone splitBone,
+		bool forceRestart)
+	{
+		auto it = m_animations.find(name);
+		if (it == m_animations.end() || !it->second)
+		{
+			ClearOverlayAnimation(blendDuration);
+			return;
+		}
+
+		DX::AnimationSDKMESH* requested = it->second.get();
+		if (m_overlayActive && m_overlayAnimation == requested && m_overlaySplitBone == splitBone && !forceRestart)
+		{
+			requested->SetLooping(looping);
+			return;
+		}
+
+		if (splitBone != m_overlaySplitBone || m_overlayMaskDirty || (m_model && m_overlayBoneMask.size() != m_model->bones.size()))
+		{
+			RebuildOverlayMask(splitBone);
+		}
+
+		if (m_model && m_overlaySnapshotLocalBones && blendDuration > 0.0001f)
+		{
+			const DirectX::SimpleMath::Matrix* currentLocal = GetCurrentLocalBones();
+			if (currentLocal)
+			{
+				for (size_t i = 0; i < m_model->bones.size(); ++i)
+				{
+					m_overlaySnapshotLocalBones[i] = currentLocal[i];
+				}
+			}
+		}
+
+		m_overlayAnimation = requested;
+		m_overlayAnimationName = name;
+		m_overlayActive = true;
+		m_overlayWeight = 1.0f;
+		requested->SetLooping(looping);
+		if (forceRestart || !looping)
+		{
+			requested->SetAnimTime(0.0);
+		}
+
+		if (blendDuration > 0.0001f)
+		{
+			m_overlayHasBlend = true;
+			m_overlayBlendTimer = 0.0f;
+			m_overlayBlendDuration = blendDuration;
+		}
+		else
+		{
+			m_overlayHasBlend = false;
+		}
+		m_skinningDirty = true;
+	}
+
+	void SkinnedModelComponent::ClearOverlayAnimation(float blendDuration)
+	{
+		if (!m_overlayActive && m_overlayWeight <= 0.001f)
+		{
+			m_overlayAnimation = nullptr;
+			m_overlayAnimationName.clear();
+			m_overlayHasBlend = false;
+			return;
+		}
+
+		if (blendDuration <= 0.0001f || !m_model || !m_overlaySnapshotLocalBones)
+		{
+			m_overlayActive = false;
+			m_overlayHasBlend = false;
+			m_overlayWeight = 0.0f;
+			m_overlayAnimation = nullptr;
+			m_overlayAnimationName.clear();
+			m_skinningDirty = true;
+			return;
+		}
+
+		if (m_overlayActive)
+		{
+			const DirectX::SimpleMath::Matrix* currentLocal = GetCurrentLocalBones();
+			if (currentLocal)
+			{
+				for (size_t i = 0; i < m_model->bones.size(); ++i)
+				{
+					m_overlaySnapshotLocalBones[i] = currentLocal[i];
+				}
+			}
+			m_overlayActive = false;
+			m_overlayHasBlend = true;
+			m_overlayBlendTimer = 0.0f;
+			m_overlayBlendDuration = blendDuration;
+			m_overlayWeight = 1.0f;
+		}
+		else
+		{
+			m_overlayBlendDuration = blendDuration;
+		}
+		m_skinningDirty = true;
 	}
 
 	bool SkinnedModelComponent::HasAnimation(const std::string& name) const

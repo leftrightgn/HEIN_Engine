@@ -7,6 +7,8 @@
 #include "Factory/ComponentFactory.h"
 #include "Message/Messenger.h"
 #include "Components/UIButtonComponent.h"
+#include "Components/GaugeComponent.h"
+#include "Components/ParticleComponent.h"
 #include "Camera/CameraController.h"
 #include "System/AudioSystem.h"
 #if HEIN_WITH_EDITOR
@@ -21,6 +23,34 @@ extern void ExitGame() noexcept;
 using namespace DirectX;
 
 using Microsoft::WRL::ComPtr;
+
+namespace
+{
+    std::vector<std::function<void()>>& GetDeviceCleanupRegistry()
+    {
+        static std::vector<std::function<void()>> s_callbacks;
+        return s_callbacks;
+    }
+}
+
+void Game::RegisterDeviceCleanupCallback(std::function<void()> callback)
+{
+    if (callback)
+    {
+        GetDeviceCleanupRegistry().push_back(std::move(callback));
+    }
+}
+
+void Game::FlushDeviceCleanupCallbacks()
+{
+    for (auto& cb : GetDeviceCleanupRegistry())
+    {
+        if (cb)
+        {
+            cb();
+        }
+    }
+}
 
 Game::Game() noexcept(false)
     : m_keyboardTracker{}
@@ -54,6 +84,11 @@ Game::~Game()
     }
 
     m_debugCollisionRenderer.ReleaseGPUResources();
+    HEIN::UIButtonComponent::ReleaseStaticGPUResources();
+    HEIN::GaugeComponent::ReleaseStaticGPUResources();
+    HEIN::ParticleComponent::ReleaseStaticGPUResources();
+    FlushDeviceCleanupCallbacks();
+    HEIN::Messenger::DestroyInstance();
     HEIN::AudioSystem::DestroyInstance();
     m_memoryProfiler.Shutdown();
 #if HEIN_WITH_EDITOR
@@ -93,10 +128,12 @@ void Game::Initialize(HWND window, int width, int height)
         *m_states               // <- CommonStates
     );
 
+    HEIN::Messenger::ResetTermination();
     m_gameContext->inputManager = &m_inputManager;
     m_gameContext->debugRenderer = &m_debugRenderer;
     m_gameContext->debugCollisionRenderer = &m_debugCollisionRenderer;
     m_gameContext->eventManager = &m_eventManager;
+    m_gameContext->messenger = HEIN::Messenger::GetInstance();
     m_gameContext->sceneManager = &m_sceneManager;
     m_gameContext->memoryProfiler = &m_memoryProfiler;
 
@@ -366,8 +403,11 @@ void Game::CreateWindowSizeDependentResources()
 
 void Game::OnDeviceLost()
 {
-    // TODO: Add Direct3D resource cleanup here.
-   
+    m_debugCollisionRenderer.ReleaseGPUResources();
+    HEIN::UIButtonComponent::ReleaseStaticGPUResources();
+    HEIN::GaugeComponent::ReleaseStaticGPUResources();
+    HEIN::ParticleComponent::ReleaseStaticGPUResources();
+    FlushDeviceCleanupCallbacks();
 }
 
 void Game::OnDeviceRestored()

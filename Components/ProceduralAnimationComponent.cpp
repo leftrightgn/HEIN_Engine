@@ -437,7 +437,12 @@ void ProceduralAnimationComponent::SolveTwoBoneIK(
                     DirectX::SimpleMath::Vector3 meshNormal = DirectX::SimpleMath::Vector3::Up;
                     for (auto* mc : m_meshColliders)
                     {
-                        if (!mc) continue;
+                        if (!mc || mc->GetWorldTriangles().empty()) continue;
+                        float boxDist = 0.0f;
+                        if (!mc->GetWorldAABB().Intersects(rayOrigin, rayDir, boxDist) || boxDist >= closestDist)
+                        {
+                            continue;
+                        }
                         for (const auto& tri : mc->GetWorldTriangles())
                         {
                             float dist;

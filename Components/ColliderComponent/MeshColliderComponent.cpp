@@ -5,6 +5,7 @@
 #if HEIN_WITH_EDITOR
 #include "ImGui/imgui.h"
 #endif
+#include <cstring>
 #include <fstream>
 #include <sstream>
 
@@ -23,6 +24,8 @@ void HEIN::MeshColliderComponent::LoadFromObj(const wchar_t* filePath, ID3D11Dev
 	m_debugIndices.clear();
 	m_localTriangles.clear();
 	m_worldTriangles.clear();
+	m_worldAABB = DirectX::BoundingBox(DirectX::XMFLOAT3(0.0f, 0.0f, 0.0f), DirectX::XMFLOAT3(0.0f, 0.0f, 0.0f));
+	m_hasSyncedTransform = false;
 	m_vertexBuffer.Reset();
 	m_indexBuffer.Reset();
 	m_indexCount = 0;
@@ -213,7 +216,16 @@ void HEIN::MeshColliderComponent::Start()
 
 void HEIN::MeshColliderComponent::SyncColliderState()
 {
-	DirectX::SimpleMath::Matrix worldMatrix = CalculateWorldMatrix();
+	const DirectX::SimpleMath::Matrix worldMatrix = CalculateWorldMatrix();
+	if (m_hasSyncedTransform &&
+		m_worldTriangles.size() == m_localTriangles.size() &&
+		std::memcmp(&m_lastWorldMatrix, &worldMatrix, sizeof(worldMatrix)) == 0)
+	{
+		return;
+	}
+
+	m_lastWorldMatrix = worldMatrix;
+	m_hasSyncedTransform = true;
 
 	if (m_worldTriangles.size() != m_localTriangles.size())
 	{
@@ -241,7 +253,9 @@ void HEIN::MeshColliderComponent::SyncColliderState()
 	if (!m_worldTriangles.empty())
 	{
 		m_worldAABB.Center = (minPt + maxPt) * 0.5f;
-		m_worldAABB.Extents = (maxPt - minPt) * 0.5f;
+		m_worldAABB.Extents.x = std::max(0.01f, (maxPt.x - minPt.x) * 0.5f);
+		m_worldAABB.Extents.y = std::max(0.01f, (maxPt.y - minPt.y) * 0.5f);
+		m_worldAABB.Extents.z = std::max(0.01f, (maxPt.z - minPt.z) * 0.5f);
 	}
 }
 

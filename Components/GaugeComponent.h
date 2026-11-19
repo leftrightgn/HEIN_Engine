@@ -399,5 +399,7 @@ namespace HEIN
 
         /** @brief Returns true if the player is currently within activation range. */
         bool IsInRange() const { return m_isInRange; }
+
+        static void ReleaseStaticGPUResources();
     };
 }
