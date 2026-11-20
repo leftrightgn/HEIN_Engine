@@ -252,7 +252,7 @@ void HEIN::ActorManager::BuildRenderProxies()
         proxy.particle = actor->GetComponent<ParticleComponent>();
         proxy.light = actor->GetComponent<LightComponent>();
         proxy.colliders = actor->GetComponents<ColliderComponent>();
-        proxy.isGhost = (actor->GetActorType() == ActorType::Ghost);
+        proxy.isGhost = (proxy.skinnedModel && proxy.skinnedModel->IsGhostMode()) || (proxy.staticModel && proxy.staticModel->IsGhostMode());
 
         if (proxy.skinnedModel != nullptr && proxy.staticModel != nullptr)
         {
@@ -276,7 +276,6 @@ void HEIN::ActorManager::BuildRenderProxies()
 
         proxy.canCull = (
             !proxy.isGhost
-            && actor->GetActorType() != ActorType::Player
             && !actor->HasWorldSpaceDynamicDraw()
             && proxy.terrain == nullptr
             && actor->IsFrustumCullingEnabled()
@@ -755,7 +754,12 @@ void HEIN::ActorManager::InitializeAfterDeserialize(GameContext& gameContext)
     m_renderProxiesDirty = true;
 }
 
-HEIN::Actor* HEIN::ActorManager::DuplicateActor(Actor* sourceActor, GameContext& gameContext, ActorID newParentID)
+HEIN::Actor* HEIN::ActorManager::DuplicateActorHierarchyPass(
+    Actor* sourceActor,
+    ActorID newParentID,
+    ActorRemapTable& remap,
+    std::vector<Actor*>& outClonedActors
+)
 {
     if (sourceActor == nullptr) return nullptr;
 
@@ -773,13 +777,15 @@ HEIN::Actor* HEIN::ActorManager::DuplicateActor(Actor* sourceActor, GameContext&
 
     newActor->SetActorType(sourceActor->GetActorType());
 
+    // Record old-to-new ID and tag mappings so Pass B can rewire all internal references
+    remap.idMap[sourceActor->GetID()] = newActor->GetID();
+    remap.tagMap[sourceActor->GetTag()] = copyName;
+
     // Serialize source actor excluding children from JSON payload (children are cloned recursively)
     nlohmann::json actorJson = sourceActor->Serialize(nullptr);
     actorJson["Name"] = std::string(copyName.begin(), copyName.end());
-
     newActor->Deserialize(actorJson, this);
 
-    // Parent and Owner assignment:
     ActorID parentToSet = (newParentID != INVALID_ACTOR_ID) ? newParentID : sourceActor->GetParentID();
     if (parentToSet != INVALID_ACTOR_ID)
     {
@@ -788,18 +794,10 @@ HEIN::Actor* HEIN::ActorManager::DuplicateActor(Actor* sourceActor, GameContext&
         {
             newActor->SetParent(parent->GetID());
             parent->AddChild(newActor->GetID());
-            newActor->SetOwnerID(parent->GetID());
-
-            // If this child actor has a socket attachment, re-target to the new parent
-            if (auto* socketComp = newActor->GetComponent<SocketAttachmentComponent>())
-            {
-                socketComp->SetOwnerTag(parent->GetTag());
-                socketComp->Initialize(parent->GetID(), socketComp->GetSocketName());
-            }
         }
     }
 
-    // If this is the root duplicated object, offset position slightly so it does not perfectly overlap
+    // Offset the top-level duplicated actor slightly so it does not overlap the source
     if (newParentID == INVALID_ACTOR_ID)
     {
         HEIN::TransformComponent* trans = newActor->GetComponent<HEIN::TransformComponent>();
@@ -812,22 +810,58 @@ HEIN::Actor* HEIN::ActorManager::DuplicateActor(Actor* sourceActor, GameContext&
         }
     }
 
+    outClonedActors.push_back(newActor);
+
     // Recursively duplicate any children of sourceActor
     for (ActorID childID : sourceActor->GetChildren())
     {
         Actor* child = GetActor(childID);
         if (child)
         {
-            DuplicateActor(child, gameContext, newActor->GetID());
+            DuplicateActorHierarchyPass(child, newActor->GetID(), remap, outClonedActors);
         }
     }
 
-    newActor->InitializeAfterDeserialize(gameContext);
-    newActor->Start();
+    return newActor;
+}
+
+HEIN::Actor* HEIN::ActorManager::DuplicateActor(Actor* sourceActor, GameContext& gameContext, ActorID newParentID)
+{
+    if (sourceActor == nullptr) return nullptr;
+
+    ActorRemapTable remap;
+    std::vector<Actor*> clonedActors;
+    Actor* rootCopy = DuplicateActorHierarchyPass(sourceActor, newParentID, remap, clonedActors);
+    if (!rootCopy) return nullptr;
+
+    // Remap OwnerID and every component's stored actor references before initializing or starting
+    for (Actor* cloned : clonedActors)
+    {
+        const ActorID curOwner = cloned->GetOwnerID();
+        if (remap.HasID(curOwner))
+        {
+            cloned->SetOwnerID(remap.RemapID(curOwner));
+        }
+        else if (cloned->GetParentID() != INVALID_ACTOR_ID)
+        {
+            cloned->SetOwnerID(cloned->GetParentID());
+        }
+        else
+        {
+            cloned->SetOwnerID(INVALID_ACTOR_ID);
+        }
+        cloned->RemapComponentActorReferences(remap);
+    }
+
+    for (Actor* cloned : clonedActors)
+    {
+        cloned->InitializeAfterDeserialize(gameContext);
+        cloned->Start();
+    }
+
     m_componentCacheDirty = true;
     m_renderProxiesDirty = true;
-
-    return newActor;
+    return rootCopy;
 }
 
 void HEIN::ActorManager::ClearAllActors()

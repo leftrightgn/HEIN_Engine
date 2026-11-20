@@ -22,7 +22,7 @@ namespace HEIN
 	private:
 
 		HEIN::ActorManager* m_manager;
-		HEIN::ActorID m_playerID = HEIN::INVALID_ACTOR_ID;
+		HEIN::ActorID m_ownerID = HEIN::INVALID_ACTOR_ID;
 		HEIN::ActorID m_targetID = HEIN::INVALID_ACTOR_ID;
 
 		DirectX::SimpleMath::Vector3 m_currentPosition;
@@ -45,7 +45,7 @@ namespace HEIN
 
 		LockOnCameraMode(
 			HEIN::ActorManager* manager,
-			HEIN::ActorID playerID,
+			HEIN::ActorID ownerID,
 			HEIN::ActorID targetID,
 			float freq = DEFAULT_FRE
 		);
@@ -75,7 +75,7 @@ namespace HEIN
 
 		static HEIN::ActorID FindBestLockOnTarget(
 			HEIN::ActorManager* manager,
-			HEIN::ActorID playerID,
+			HEIN::ActorID ownerID,
 			const DirectX::SimpleMath::Vector3& camPos,
 			const DirectX::SimpleMath::Vector3& camForward,
 			float maxRange = MAX_LOCK_RANGE

@@ -23,6 +23,17 @@ HEIN::Actor::Actor(ActorID id, const std::wstring& tag)
 {
 }
 
+HEIN::Actor::~Actor()
+{
+	// Mark actor as destroying and reset components in reverse order so no destructor sees a dangling unique_ptr
+	m_isDestroying = true;
+	for (size_t i = m_components.size(); i > 0; --i)
+	{
+		m_components[i - 1].reset();
+	}
+	m_components.clear();
+}
+
 void HEIN::Actor::Update(float deltaTime)
 {
 	if (!m_isActive) return;
@@ -58,43 +69,40 @@ void HEIN::Actor::LateUpdate(float deltaTime)
 
 
 
-namespace
+static DirectX::BoundingFrustum BuildCullingFrustum(
+	const GameContext& gameContext,
+	const DirectX::SimpleMath::Matrix& view,
+	const DirectX::SimpleMath::Matrix& proj)
 {
-	DirectX::BoundingFrustum BuildCullingFrustum(
-		const GameContext& gameContext,
-		const DirectX::SimpleMath::Matrix& view,
-		const DirectX::SimpleMath::Matrix& proj)
+	DirectX::SimpleMath::Matrix cullingView = view;
+	DirectX::SimpleMath::Matrix cullingProj = proj;
+
+	// Use Main Game Camera's View and Proj for culling so debug/editor camera can observe Main Camera culling
+	if (gameContext.mainCamera != nullptr)
 	{
-		DirectX::SimpleMath::Matrix cullingView = view;
-		DirectX::SimpleMath::Matrix cullingProj = proj;
+		cullingView = gameContext.mainCamera->GetView();
 
-		// Use Main Game Camera's View and Proj for culling so debug/editor camera can observe Main Camera culling
-		if (gameContext.mainCamera != nullptr)
-		{
-			cullingView = gameContext.mainCamera->GetView();
+		D3D11_VIEWPORT vp = gameContext.deviceResources.GetScreenViewport();
+		float aspect = (vp.Height > 0.0f) ? (vp.Width / vp.Height) : (1280.0f / 720.0f);
+		float fov = gameContext.mainCamera->GetFov();
+		if (fov <= 0.0f) fov = DirectX::XM_PI / 4.0f;
 
-			D3D11_VIEWPORT vp = gameContext.deviceResources.GetScreenViewport();
-			float aspect = (vp.Height > 0.0f) ? (vp.Width / vp.Height) : (1280.0f / 720.0f);
-			float fov = gameContext.mainCamera->GetFov();
-			if (fov <= 0.0f) fov = DirectX::XM_PI / 4.0f;
-
-			cullingProj = DirectX::SimpleMath::Matrix::CreatePerspectiveFieldOfView(
-				fov, aspect, 0.1f, 5000.0f
-			);
-		}
-
-		// DirectXTK SimpleMath produces Right-Handed matrices (rhcoords = true)
-		DirectX::BoundingFrustum worldFrustum(cullingProj, true);
-		const DirectX::SimpleMath::Matrix camWorld = (std::abs(cullingView.Determinant()) < 1e-6f)
-			? DirectX::SimpleMath::Matrix::Identity
-			: cullingView.Invert();
-
-		worldFrustum.Transform(worldFrustum, camWorld);
-		DirectX::XMVECTOR q = DirectX::XMLoadFloat4(&worldFrustum.Orientation);
-		q = DirectX::XMQuaternionNormalize(q);
-		DirectX::XMStoreFloat4(&worldFrustum.Orientation, q);
-		return worldFrustum;
+		cullingProj = DirectX::SimpleMath::Matrix::CreatePerspectiveFieldOfView(
+			fov, aspect, 0.1f, 5000.0f
+		);
 	}
+
+	// DirectXTK SimpleMath produces Right-Handed matrices (rhcoords = true)
+	DirectX::BoundingFrustum worldFrustum(cullingProj, true);
+	const DirectX::SimpleMath::Matrix camWorld = (std::abs(cullingView.Determinant()) < 1e-6f)
+		? DirectX::SimpleMath::Matrix::Identity
+		: cullingView.Invert();
+
+	worldFrustum.Transform(worldFrustum, camWorld);
+	DirectX::XMVECTOR q = DirectX::XMLoadFloat4(&worldFrustum.Orientation);
+	q = DirectX::XMQuaternionNormalize(q);
+	DirectX::XMStoreFloat4(&worldFrustum.Orientation, q);
+	return worldFrustum;
 }
 
 void HEIN::Actor::Draw(GameContext& gameContext, const DirectX::SimpleMath::Matrix& view, const DirectX::SimpleMath::Matrix& proj)
@@ -105,8 +113,7 @@ void HEIN::Actor::Draw(GameContext& gameContext, const DirectX::SimpleMath::Matr
 	if (!transform) return;
 
 	// Frustum Culling (Colliders, or LightComponent if no colliders attached)
-	bool isPlayer = (m_type == ActorType::Player || m_type == ActorType::Ghost);
-	if (!isPlayer && !HasWorldSpaceDynamicDraw() && gameContext.enableFrustumCulling && m_enableFrustumCulling)
+	if (!HasWorldSpaceDynamicDraw() && gameContext.enableFrustumCulling && m_enableFrustumCulling)
 	{
 		ColliderComponent* firstCollider = GetComponent<ColliderComponent>();
 		LightComponent* lightComp = GetComponent<LightComponent>();
@@ -167,8 +174,7 @@ void HEIN::Actor::DrawDepthOnly(GameContext& gameContext, const DirectX::SimpleM
 	if (!transform) return;
 
 	// Frustum Culling
-	bool isPlayer = (m_type == ActorType::Player || m_type == ActorType::Ghost);
-	if (!isPlayer && gameContext.enableFrustumCulling && m_enableFrustumCulling)
+	if (gameContext.enableFrustumCulling && m_enableFrustumCulling)
 	{
 		if (GetComponent<ColliderComponent>() != nullptr)
 		{
@@ -444,6 +450,17 @@ void HEIN::Actor::InitializeAfterDeserialize(GameContext& gameContext)
 	for (auto& comp : m_components)
 	{
 		comp->InitializeAfterDeserialize(gameContext);
+	}
+}
+
+void HEIN::Actor::RemapComponentActorReferences(const ActorRemapTable& remap)
+{
+	for (auto& comp : m_components)
+	{
+		if (comp)
+		{
+			comp->RemapActorReferences(remap);
+		}
 	}
 }
 

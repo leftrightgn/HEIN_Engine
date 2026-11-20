@@ -2,6 +2,7 @@
 #include "GaugeComponent.h"
 #include "DDSTextureLoader.h"
 #include "HealthComponent.h"
+#include "HudVisibility.h"
 #include "StaticModelComponent.h"
 #include "WICTextureLoader.h"
 #include "Camera/CameraController.h"
@@ -81,6 +82,7 @@ namespace
             case HEIN::GaugeType::Dodge:   return "Dodge";
             case HEIN::GaugeType::Block:   return "Block";
             case HEIN::GaugeType::Custom:  return "Custom";
+            case HEIN::GaugeType::Mana:    return "Mana";
             default: return "Unknown";
         }
     }
@@ -441,23 +443,6 @@ HEIN::Actor* HEIN::GaugeComponent::GetParentActor(GameContext& gameContext)
 }
 
 // ============================================================================
-// Helper: Find the Player actor in the scene
-// ============================================================================
-HEIN::Actor* HEIN::GaugeComponent::FindPlayerActor(GameContext& gameContext)
-{
-    if (!gameContext.actorManager) return nullptr;
-
-    for (auto& pair : gameContext.actorManager->GetAllActors())
-    {
-        if (pair.second && pair.second->GetActorType() == HEIN::ActorType::Player)
-        {
-            return pair.second.get();
-        }
-    }
-    return nullptr;
-}
-
-// ============================================================================
 // Helper: Get world position of the parent actor (or self if no parent)
 // Used for WorldToScreen projection and distance checks.
 // ============================================================================
@@ -571,87 +556,71 @@ void HEIN::GaugeComponent::Draw(
     // Auto-sync bound bar values from data source components
     SyncBoundBars(gameContext);
 
-    // Filter ScreenSpace mode: Only the active controlled Player and Enemy boss draw ScreenSpace HUDs.
-    if (m_anchorMode == GaugeAnchorMode::ScreenSpace)
+    const bool isEditingThis =
+#if HEIN_WITH_EDITOR
+        (gameContext.isEditorMode && HEIN::g_ActiveGizmoTarget == this);
+#else
+        false;
+#endif
+    if (!isEditingThis && !ShouldRenderActorHUD(m_owner, m_visibilityMode, gameContext))
     {
-        if (m_owner)
-        {
-            HEIN::ActorType ownerType = m_owner->GetActorType();
-            if (ownerType == HEIN::ActorType::Player)
-            {
-                // Only the currently active player actor draws the player HUD
-                Actor* activePlayer = FindPlayerActor(gameContext);
-#if HEIN_WITH_EDITOR
-#if HEIN_WITH_EDITOR
-                if (activePlayer && m_owner != activePlayer && (!gameContext.isEditorMode || HEIN::g_ActiveGizmoTarget != this))
-#else
-                if (activePlayer && m_owner != activePlayer)
-#endif
-#else
-                if (activePlayer && m_owner != activePlayer)
-#endif
-                {
-                    return; // Inactive or former player body - do not draw over active HUD
-                }
-            }
-            else if (ownerType == HEIN::ActorType::Enemy)
-            {
-                // Enemy boss HUD is allowed
-            }
-            else
-            {
-                // Dormant vessels (ActorType::Default), corpses, props, Ghost, etc.
-                // Do not draw a screen-space HUD unless actively being edited in editor.
-#if HEIN_WITH_EDITOR
-                if (!gameContext.isEditorMode || HEIN::g_ActiveGizmoTarget != this)
-                {
-                    return;
-                }
-#else
-                return;
-#endif
-            }
-        }
+        return;
     }
 
     // --- Range-based activation check ---
-    // When the gauge is a child of an enemy actor, only show it when
-    // the player is within activation range of the parent enemy.
+    // Show proximity/overhead gauges when the active viewer (or explicit target actor) is within range.
     if (m_useRangeActivation && !gameContext.isEditorMode)
     {
-        Actor* playerActor = FindPlayerActor(gameContext);
-        if (playerActor)
+        Actor* viewerActor = nullptr;
+        if (gameContext.actorManager)
         {
-            TransformComponent* playerTransform = playerActor->GetComponent<TransformComponent>();
-            if (playerTransform)
+            const ActorID targetID = (m_rangeTargetActorID != INVALID_ACTOR_ID)
+                ? m_rangeTargetActorID
+                : static_cast<ActorID>(gameContext.activeViewerActorID);
+            if (targetID != INVALID_ACTOR_ID)
             {
-                DirectX::SimpleMath::Vector3 playerPos = playerTransform->GetWorldMatrix().Translation();
-                DirectX::SimpleMath::Vector3 targetPos = GetTargetWorldPosition(gameContext);
-                float distance = DirectX::SimpleMath::Vector3::Distance(playerPos, targetPos);
+                viewerActor = gameContext.actorManager->GetActor(targetID);
+            }
+        }
 
-                // Hysteresis: use different thresholds for entering/leaving range
-                // to prevent flickering when the player is near the boundary.
-                if (m_isInRange)
+        DirectX::SimpleMath::Vector3 viewerPos = DirectX::SimpleMath::Vector3::Zero;
+        bool hasViewerPos = false;
+        if (viewerActor != nullptr)
+        {
+            if (TransformComponent* viewerTransform = viewerActor->GetComponent<TransformComponent>())
+            {
+                viewerPos = viewerTransform->GetWorldMatrix().Translation();
+                hasViewerPos = true;
+            }
+        }
+        else if (gameContext.mainCamera != nullptr)
+        {
+            viewerPos = gameContext.mainCamera->GetPosition();
+            hasViewerPos = true;
+        }
+
+        if (hasViewerPos)
+        {
+            DirectX::SimpleMath::Vector3 targetPos = GetTargetWorldPosition(gameContext);
+            float distance = DirectX::SimpleMath::Vector3::Distance(viewerPos, targetPos);
+
+            if (m_isInRange)
+            {
+                if (distance > m_deactivationRange)
                 {
-                    // Currently visible, hide when distance > deactivationRange
-                    if (distance > m_deactivationRange)
-                    {
-                        m_isInRange = false;
-                    }
+                    m_isInRange = false;
                 }
-                else
+            }
+            else
+            {
+                if (distance < m_activationRange)
                 {
-                    // Currently hidden, show when distance < activationRange
-                    if (distance < m_activationRange)
-                    {
-                        m_isInRange = true;
-                    }
+                    m_isInRange = true;
                 }
             }
         }
         else
         {
-            // No player found: don't show enemy gauges
             m_isInRange = false;
         }
 
@@ -1212,7 +1181,9 @@ nlohmann::json HEIN::GaugeComponent::Serialize()
     data["WorldOffsetY"] = m_worldOffset.y;
     data["WorldOffsetZ"] = m_worldOffset.z;
     data["IsVisible"] = m_isVisible;
+    data["VisibilityMode"] = static_cast<int>(m_visibilityMode);
     data["UseRangeActivation"] = m_useRangeActivation;
+    data["RangeTargetActorID"] = m_rangeTargetActorID;
     data["ActivationRange"] = m_activationRange;
     data["DeactivationRange"] = m_deactivationRange;
 
@@ -1234,6 +1205,7 @@ nlohmann::json HEIN::GaugeComponent::Serialize()
         b["ClipTexture"] = bar.clipTexture;
         b["FillTexMatchesFrame"] = bar.fillTexMatchesFrame;
         b["AutoBind"] = bar.autoBind;
+        b["CustomSyncKey"] = bar.customSyncKey;
 
         b["FillColorR"] = bar.fillColor.x;
         b["FillColorG"] = bar.fillColor.y;
@@ -1307,8 +1279,20 @@ void HEIN::GaugeComponent::Deserialize(const nlohmann::json& data)
     if (data.contains("WorldOffsetZ")) m_worldOffset.z = data["WorldOffsetZ"];
     if (data.contains("IsVisible")) m_isVisible = data["IsVisible"];
     if (data.contains("UseRangeActivation")) m_useRangeActivation = data["UseRangeActivation"];
+    if (data.contains("RangeTargetActorID")) m_rangeTargetActorID = data["RangeTargetActorID"];
     if (data.contains("ActivationRange")) m_activationRange = data["ActivationRange"];
     if (data.contains("DeactivationRange")) m_deactivationRange = data["DeactivationRange"];
+    if (data.contains("VisibilityMode"))
+    {
+        m_visibilityMode = static_cast<HudVisibilityMode>(data["VisibilityMode"].get<int>());
+    }
+    else
+    {
+        // Legacy scenes: proximity/overhead bars remain Always visible; personal ScreenSpace HUDs follow active viewer.
+        m_visibilityMode = (m_anchorMode == GaugeAnchorMode::WorldToScreen || m_useRangeActivation)
+            ? HudVisibilityMode::Always
+            : HudVisibilityMode::ActiveViewerOnly;
+    }
 
     m_bars.clear();
     if (data.contains("Bars"))
@@ -1334,6 +1318,14 @@ void HEIN::GaugeComponent::Deserialize(const nlohmann::json& data)
             if (b.contains("ClipTexture")) bar.clipTexture = b["ClipTexture"];
             if (b.contains("FillTexMatchesFrame")) bar.fillTexMatchesFrame = b["FillTexMatchesFrame"];
             if (b.contains("AutoBind")) bar.autoBind = b["AutoBind"];
+            if (b.contains("CustomSyncKey") && b["CustomSyncKey"].is_string())
+            {
+                bar.customSyncKey = b["CustomSyncKey"].get<std::string>();
+            }
+            if (bar.gaugeType == GaugeType::Custom && bar.autoBind && bar.name == "Mana")
+            {
+                bar.gaugeType = GaugeType::Mana;
+            }
 
             if (b.contains("FillColorR"))
             {
@@ -1435,17 +1427,25 @@ void HEIN::GaugeComponent::OnInspectorGUI(GameContext& gameContext)
     HWND windowHandle = gameContext.deviceResources.GetWindow();
 
     bool isActive = (HEIN::g_ActiveGizmoTarget == this);
-    if (ImGui::RadioButton("Edit Gauge with Gizmo", isActive))
+    if (ImGui::RadioButton("Edit Gauge Group with Gizmo", isActive && m_selectedGizmoBarIndex < 0))
     {
         HEIN::g_ActiveGizmoTarget = this;
+        m_selectedGizmoBarIndex = -1;
     }
 
     if (ImGui::CollapsingHeader("Gauge Component", ImGuiTreeNodeFlags_DefaultOpen))
     {
         ImGui::Checkbox("Visible##Gauge", &m_isVisible);
 
+        const char* visModes[] = { "Always (World / Boss / Shared)", "Active / Selected Character Only" };
+        int visIdx = static_cast<int>(m_visibilityMode);
+        if (ImGui::Combo("HUD Visibility", &visIdx, visModes, IM_ARRAYSIZE(visModes)))
+        {
+            m_visibilityMode = static_cast<HudVisibilityMode>(visIdx);
+        }
+
         // Anchor Mode
-        const char* anchorModes[] = { "Screen Space (Player HUD)", "World To Screen (Enemy Overhead)" };
+        const char* anchorModes[] = { "Screen Space (Fixed HUD)", "World To Screen (Overhead)" };
         int anchorIdx = static_cast<int>(m_anchorMode);
         if (ImGui::Combo("Anchor Mode", &anchorIdx, anchorModes, IM_ARRAYSIZE(anchorModes)))
         {
@@ -1470,6 +1470,11 @@ void HEIN::GaugeComponent::OnInspectorGUI(GameContext& gameContext)
 
         if (m_useRangeActivation)
         {
+            int rangeTarget = static_cast<int>(m_rangeTargetActorID);
+            if (ImGui::InputInt("Range Target ActorID (0=Active Viewer)", &rangeTarget))
+            {
+                m_rangeTargetActorID = (rangeTarget > 0) ? static_cast<uint32_t>(rangeTarget) : 0u;
+            }
             ImGui::DragFloat("Activation Range", &m_activationRange, 0.5f, 0.0f, 500.0f, "%.1f units");
             ImGui::DragFloat("Deactivation Range", &m_deactivationRange, 0.5f, 0.0f, 500.0f, "%.1f units");
 
@@ -1480,7 +1485,7 @@ void HEIN::GaugeComponent::OnInspectorGUI(GameContext& gameContext)
             }
 
             ImGui::TextColored(ImVec4(0.7f, 0.7f, 0.7f, 1.0f),
-                "Gauge appears when player enters %.0f units,\nhides when player leaves %.0f units.",
+                "Gauge appears when viewer enters %.0f units,\nhides when viewer leaves %.0f units.",
                 m_activationRange, m_deactivationRange);
 
             // Live status indicator
@@ -1536,6 +1541,18 @@ void HEIN::GaugeComponent::OnInspectorGUI(GameContext& gameContext)
             m_bars.push_back(bar);
         }
         ImGui::SameLine();
+        if (ImGui::Button("+ Add Mana Bar"))
+        {
+            GaugeBarDef bar;
+            bar.name = "Mana";
+            bar.gaugeType = GaugeType::Mana;
+            bar.fillColor = { 0.12f, 0.48f, 0.95f, 1.0f };
+            bar.offset = { 0.0f, -539.0f };
+            bar.size = { 220.0f, 20.0f };
+            bar.autoBind = true;
+            m_bars.push_back(bar);
+        }
+        ImGui::SameLine();
         if (ImGui::Button("+ Add Dodge Bar"))
         {
             GaugeBarDef bar;
@@ -1579,9 +1596,16 @@ void HEIN::GaugeComponent::OnInspectorGUI(GameContext& gameContext)
 
             if (ImGui::CollapsingHeader(headerLabel))
             {
+                const bool isBarGizmo = (HEIN::g_ActiveGizmoTarget == this && m_selectedGizmoBarIndex == i);
+                if (ImGui::SmallButton(isBarGizmo ? "Editing This Bar (Click for Group)" : "Edit This Bar with Gizmo"))
+                {
+                    HEIN::g_ActiveGizmoTarget = this;
+                    m_selectedGizmoBarIndex = isBarGizmo ? -1 : i;
+                }
+
                 // Name & Type
                 ImGui::InputText("Name", &bar.name);
-                const char* typeNames[] = { "HP", "Stamina", "Dodge", "Block", "Custom" };
+                const char* typeNames[] = { "HP", "Stamina", "Dodge", "Block", "Custom", "Mana" };
                 int typeIdx = static_cast<int>(bar.gaugeType);
                 if (ImGui::Combo("Gauge Type", &typeIdx, typeNames, IM_ARRAYSIZE(typeNames)))
                 {
@@ -1628,16 +1652,22 @@ void HEIN::GaugeComponent::OnInspectorGUI(GameContext& gameContext)
 
                 // Auto-Bind
                 ImGui::Checkbox("Auto-Bind", &bar.autoBind);
-                if (bar.autoBind && bar.gaugeType != GaugeType::Custom)
+                if (bar.autoBind && bar.gaugeType == GaugeType::Custom)
+                {
+                    ImGui::InputText("Custom Sync Key", &bar.customSyncKey);
+                }
+                if (bar.autoBind)
                 {
                     ImGui::SameLine();
-                    const char* bindTarget = "?";
+                    const char* bindTarget = "Manual";
                     switch (bar.gaugeType)
                     {
                         case GaugeType::HP:      bindTarget = "HealthComponent"; break;
                         case GaugeType::Stamina: bindTarget = "CombatBlackBoard.Stamina / PlayerBlackBoard"; break;
+                        case GaugeType::Mana:    bindTarget = "CombatBlackBoard.Mana"; break;
                         case GaugeType::Dodge:   bindTarget = "CombatBlackBoard.Dodge (Legacy)"; break;
                         case GaugeType::Block:   bindTarget = "CombatBlackBoard.Block (Legacy)"; break;
+                        case GaugeType::Custom:  bindTarget = bar.customSyncKey.empty() ? "Manual" : bar.customSyncKey.c_str(); break;
                         default: break;
                     }
                     ImGui::TextColored(ImVec4(0.4f, 0.8f, 0.4f, 1.0f), "-> %s", bindTarget);
@@ -1943,14 +1973,21 @@ void HEIN::GaugeComponent::DrawGizmo(
 {
     if (m_anchorMode != GaugeAnchorMode::ScreenSpace) return;
 
+    if (m_selectedGizmoBarIndex >= static_cast<int>(m_bars.size()))
+    {
+        m_selectedGizmoBarIndex = -1;
+    }
+
     ImGuizmo::SetOrthographic(true);
-    // Drawlist is configured by DebugUIManager for the active Scene View / Game View window
+    // Drawlist is configured for the active Game View window
     float vpX = 0.0f, vpY = 0.0f, displayW = kRefWidth, displayH = kRefHeight;
     HEIN::DebugUIManager::GetActiveViewportRect(vpX, vpY, displayW, displayH);
 
-    float scaleX = displayW / kRefWidth;
-    float scaleY = displayH / kRefHeight;
+    const float scaleX = std::max(0.001f, displayW / kRefWidth);
+    const float scaleY = std::max(0.001f, displayH / kRefHeight);
 
+    ImDrawList* drawList = ImGui::GetWindowDrawList();
+    ImGuizmo::SetDrawlist(drawList);
     ImGuizmo::SetRect(vpX, vpY, displayW, displayH);
     ImGuizmo::SetGizmoSizeClipSpace(0.12f);
 
@@ -1959,22 +1996,39 @@ void HEIN::GaugeComponent::DrawGizmo(
         vpX, vpX + displayW, vpY + displayH, vpY, -1000.0f, 1000.0f
     );
 
-    // Compute bounding box of all bars combined
+    float minOffsetX = 0.0f, minOffsetY = 0.0f;
     float minX = 99999.0f, minY = 99999.0f;
     float maxX = -99999.0f, maxY = -99999.0f;
-    for (const auto& bar : m_bars)
-    {
-        float bx = vpX + (m_screenPosition.x + bar.offset.x) * scaleX;
-        float by = vpY + (m_screenPosition.y + bar.offset.y) * scaleY;
-        float bw = bar.size.x * scaleX;
-        float bh = bar.size.y * scaleY;
-        minX = std::min(minX, bx);
-        minY = std::min(minY, by);
-        maxX = std::max(maxX, bx + bw);
-        maxY = std::max(maxY, by + bh);
-    }
 
-    if (m_bars.empty())
+    if (m_selectedGizmoBarIndex >= 0)
+    {
+        const GaugeBarDef& selBar = m_bars[m_selectedGizmoBarIndex];
+        minOffsetX = selBar.offset.x;
+        minOffsetY = selBar.offset.y;
+        minX = vpX + (m_screenPosition.x + selBar.offset.x) * scaleX;
+        minY = vpY + (m_screenPosition.y + selBar.offset.y) * scaleY;
+        maxX = minX + selBar.size.x * scaleX;
+        maxY = minY + selBar.size.y * scaleY;
+    }
+    else if (!m_bars.empty())
+    {
+        minOffsetX = 99999.0f;
+        minOffsetY = 99999.0f;
+        for (const auto& bar : m_bars)
+        {
+            minOffsetX = std::min(minOffsetX, bar.offset.x);
+            minOffsetY = std::min(minOffsetY, bar.offset.y);
+            float bx = vpX + (m_screenPosition.x + bar.offset.x) * scaleX;
+            float by = vpY + (m_screenPosition.y + bar.offset.y) * scaleY;
+            float bw = bar.size.x * scaleX;
+            float bh = bar.size.y * scaleY;
+            minX = std::min(minX, bx);
+            minY = std::min(minY, by);
+            maxX = std::max(maxX, bx + bw);
+            maxY = std::max(maxY, by + bh);
+        }
+    }
+    else
     {
         minX = vpX + m_screenPosition.x * scaleX;
         minY = vpY + m_screenPosition.y * scaleY;
@@ -1982,8 +2036,8 @@ void HEIN::GaugeComponent::DrawGizmo(
         maxY = minY + GaugeBarDef::DEFAULT_BAR_HEIGHT * scaleY;
     }
 
-    float groupW = maxX - minX;
-    float groupH = maxY - minY;
+    float groupW = std::max(8.0f, maxX - minX);
+    float groupH = std::max(6.0f, maxY - minY);
 
     DirectX::SimpleMath::Vector3 centerPos((minX + maxX) * 0.5f, (minY + maxY) * 0.5f, 0.0f);
     DirectX::SimpleMath::Vector3 scale(groupW, groupH, 1.0f);
@@ -2004,21 +2058,54 @@ void HEIN::GaugeComponent::DrawGizmo(
         DirectX::SimpleMath::Quaternion newRot;
         if (worldMat.Decompose(newScale, newRot, newPos))
         {
-            float newMinX = (newPos.x - vpX) - std::abs(newScale.x) * 0.5f;
-            float newMinY = (newPos.y - vpY) - std::abs(newScale.y) * 0.5f;
-            m_screenPosition.x = newMinX / scaleX - (m_bars.empty() ? 0.0f : m_bars[0].offset.x);
-            m_screenPosition.y = newMinY / scaleY - (m_bars.empty() ? 0.0f : m_bars[0].offset.y);
+            float newW = std::max(8.0f, std::abs(newScale.x));
+            float newH = std::max(6.0f, std::abs(newScale.y));
+            float newMinX = (newPos.x - vpX) - newW * 0.5f;
+            float newMinY = (newPos.y - vpY) - newH * 0.5f;
+            if (m_selectedGizmoBarIndex >= 0)
+            {
+                GaugeBarDef& selBar = m_bars[m_selectedGizmoBarIndex];
+                selBar.offset.x = (newMinX / scaleX) - m_screenPosition.x;
+                selBar.offset.y = (newMinY / scaleY) - m_screenPosition.y;
+                selBar.size.x = std::max(8.0f, newW / scaleX);
+                selBar.size.y = std::max(6.0f, newH / scaleY);
+            }
+            else
+            {
+                m_screenPosition.x = (newMinX / scaleX) - minOffsetX;
+                m_screenPosition.y = (newMinY / scaleY) - minOffsetY;
+            }
         }
     }
 
-    // Draw editor overlay
-    ImDrawList* drawList = ImGui::GetForegroundDrawList();
-    ImU32 borderColor = IM_COL32(255, 180, 50, 255);
+    // Draw sibling bar guides
+    for (int i = 0; i < static_cast<int>(m_bars.size()); ++i)
+    {
+        if (i == m_selectedGizmoBarIndex) continue;
+        const auto& bar = m_bars[i];
+        float bx = vpX + (m_screenPosition.x + bar.offset.x) * scaleX;
+        float by = vpY + (m_screenPosition.y + bar.offset.y) * scaleY;
+        float bw = bar.size.x * scaleX;
+        float bh = bar.size.y * scaleY;
+        drawList->AddRect(ImVec2(bx, by), ImVec2(bx + bw, by + bh), IM_COL32(255, 220, 120, 120), 0.0f, 0, 1.0f);
+    }
+
+    // Draw editor selection outline & badge
+    ImU32 borderColor = (m_selectedGizmoBarIndex >= 0) ? IM_COL32(0, 240, 255, 255) : IM_COL32(255, 180, 50, 255);
     drawList->AddRect(ImVec2(minX, minY), ImVec2(maxX, maxY), borderColor, 0.0f, 0, 2.0f);
 
-    char badgeBuf[128];
-    sprintf_s(badgeBuf, "Gauge  Pos:(%.0f, %.0f)  Bars:%d",
-              m_screenPosition.x, m_screenPosition.y, static_cast<int>(m_bars.size()));
+    char badgeBuf[160];
+    if (m_selectedGizmoBarIndex >= 0)
+    {
+        const auto& selBar = m_bars[m_selectedGizmoBarIndex];
+        sprintf_s(badgeBuf, "Bar [%d] %s  Off:(%.0f, %.0f)  Size:(%.0f, %.0f)",
+                  m_selectedGizmoBarIndex, selBar.name.c_str(), selBar.offset.x, selBar.offset.y, selBar.size.x, selBar.size.y);
+    }
+    else
+    {
+        sprintf_s(badgeBuf, "Gauge Group  Anchor:(%.0f, %.0f)  Bars:%d",
+                  m_screenPosition.x, m_screenPosition.y, static_cast<int>(m_bars.size()));
+    }
     ImVec2 badgeSize = ImGui::CalcTextSize(badgeBuf);
     ImVec2 bMin(minX, minY - badgeSize.y - 6.0f);
     ImVec2 bMax(minX + badgeSize.x + 8.0f, minY - 2.0f);

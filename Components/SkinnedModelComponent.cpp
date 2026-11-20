@@ -21,6 +21,7 @@
 #include <cstring>
 #include <d3dcompiler.h>
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <Windows.h>
 
@@ -36,23 +37,21 @@ namespace HEIN
 		ID3D11ShaderResourceView** textureView
 	);
 
-	namespace
+	static ID3D11Device* s_skinnedShaderDevice = nullptr;
+	static Microsoft::WRL::ComPtr<ID3D11VertexShader> s_sharedSkinnedVS;
+	static Microsoft::WRL::ComPtr<ID3D11PixelShader> s_sharedSkinnedPS;
+	static Microsoft::WRL::ComPtr<ID3D11SamplerState> s_sharedSkinnedSampler;
+	static std::vector<uint8_t> s_sharedSkinnedVSBytecode;
+	static Microsoft::WRL::ComPtr<ID3D11ComputeShader> s_sharedSkinningCS;
+	static Microsoft::WRL::ComPtr<ID3D11VertexShader> s_sharedPreSkinnedVS;
+	static Microsoft::WRL::ComPtr<ID3D11InputLayout> s_sharedPreSkinnedInputLayout;
+	struct CachedBindPoseSRV
 	{
-		ID3D11Device* s_skinnedShaderDevice = nullptr;
-		Microsoft::WRL::ComPtr<ID3D11VertexShader> s_sharedSkinnedVS;
-		Microsoft::WRL::ComPtr<ID3D11PixelShader> s_sharedSkinnedPS;
-		Microsoft::WRL::ComPtr<ID3D11SamplerState> s_sharedSkinnedSampler;
-		std::vector<uint8_t> s_sharedSkinnedVSBytecode;
-		Microsoft::WRL::ComPtr<ID3D11ComputeShader> s_sharedSkinningCS;
-		Microsoft::WRL::ComPtr<ID3D11VertexShader> s_sharedPreSkinnedVS;
-		Microsoft::WRL::ComPtr<ID3D11InputLayout> s_sharedPreSkinnedInputLayout;
-		struct CachedBindPoseSRV
-		{
-			std::weak_ptr<DirectX::Model> ownerModel;
-			uint32_t vertexCount = 0;
-			Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> srv;
-		};
-		std::unordered_map<ID3D11Buffer*, CachedBindPoseSRV> s_sharedBindPoseSRVCache;
+		std::weak_ptr<DirectX::Model> ownerModel;
+		uint32_t vertexCount = 0;
+		Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> srv;
+	};
+	static std::unordered_map<ID3D11Buffer*, CachedBindPoseSRV> s_sharedBindPoseSRVCache;
 
 		struct BindPoseVertex
 		{
@@ -64,16 +63,21 @@ namespace HEIN
 		};
 		static_assert(sizeof(BindPoseVertex) == 64);
 
-		DirectX::XMMATRIX BlendLocalBoneMatrix(DirectX::FXMMATRIX matA, DirectX::FXMMATRIX matB, float alpha)
+	static DirectX::XMMATRIX BlendLocalBoneMatrix(DirectX::FXMMATRIX matA, DirectX::FXMMATRIX matB, float alpha)
 		{
 			DirectX::XMVECTOR scaleA, rotA, transA;
 			DirectX::XMVECTOR scaleB, rotB, transB;
 			if (DirectX::XMMatrixDecompose(&scaleA, &rotA, &transA, matA) &&
 				DirectX::XMMatrixDecompose(&scaleB, &rotB, &transB, matB))
 			{
-				DirectX::XMVECTOR blendScale = DirectX::XMVectorLerp(scaleA, scaleB, alpha);
-				DirectX::XMVECTOR blendRot = DirectX::XMQuaternionSlerp(rotA, rotB, alpha);
-				DirectX::XMVECTOR blendTrans = DirectX::XMVectorLerp(transA, transB, alpha);
+				if (DirectX::XMVectorGetX(DirectX::XMVector4Dot(rotA, rotB)) < 0.0f)
+				{
+					rotB = DirectX::XMVectorNegate(rotB);
+				}
+				const float clampedAlpha = std::clamp(alpha, 0.0f, 1.0f);
+				DirectX::XMVECTOR blendScale = DirectX::XMVectorLerp(scaleA, scaleB, clampedAlpha);
+				DirectX::XMVECTOR blendRot = DirectX::XMQuaternionSlerp(rotA, rotB, clampedAlpha);
+				DirectX::XMVECTOR blendTrans = DirectX::XMVectorLerp(transA, transB, clampedAlpha);
 				return DirectX::XMMatrixScalingFromVector(blendScale) *
 					   DirectX::XMMatrixRotationQuaternion(blendRot) *
 					   DirectX::XMMatrixTranslationFromVector(blendTrans);
@@ -95,7 +99,7 @@ namespace HEIN
 			DirectX::XMMATRIX LightViewProj;
 		};
 
-		uint32_t DxgiFormatByteSize(DXGI_FORMAT fmt) noexcept
+	static uint32_t DxgiFormatByteSize(DXGI_FORMAT fmt) noexcept
 		{
 			switch (fmt)
 			{
@@ -127,7 +131,7 @@ namespace HEIN
 			}
 		}
 
-		bool ReadFloat3Attribute(
+	static bool ReadFloat3Attribute(
 			const uint8_t* vertexPtr,
 			uint32_t offset,
 			uint32_t stride,
@@ -163,7 +167,7 @@ namespace HEIN
 			return false;
 		}
 
-		bool ReadFloat2Attribute(
+	static bool ReadFloat2Attribute(
 			const uint8_t* vertexPtr,
 			uint32_t offset,
 			uint32_t stride,
@@ -189,7 +193,7 @@ namespace HEIN
 			return false;
 		}
 
-		bool ReadBoneIndicesAttribute(
+	static bool ReadBoneIndicesAttribute(
 			const uint8_t* vertexPtr,
 			uint32_t offset,
 			uint32_t stride,
@@ -219,7 +223,7 @@ namespace HEIN
 			return false;
 		}
 
-		bool ReadBoneWeightsAttribute(
+	static bool ReadBoneWeightsAttribute(
 			const uint8_t* vertexPtr,
 			uint32_t offset,
 			uint32_t stride,
@@ -256,7 +260,7 @@ namespace HEIN
 			return false;
 		}
 
-		bool UnpackBindPoseVertices(
+	static bool UnpackBindPoseVertices(
 			ID3D11Device* device,
 			ID3D11DeviceContext* context,
 			const DirectX::ModelMeshPart& part,
@@ -372,7 +376,7 @@ namespace HEIN
 			return true;
 		}
 
-		bool LoadShaderBytecode(
+	static bool LoadShaderBytecode(
 			const wchar_t* csoName,
 			const wchar_t* hlslRelName,
 			const char* entryPoint,
@@ -441,7 +445,7 @@ namespace HEIN
 			return !outBytecode.empty();
 		}
 
-		void UnbindVertexBufferSlot0(ID3D11DeviceContext* context) noexcept
+	static void UnbindVertexBufferSlot0(ID3D11DeviceContext* context) noexcept
 		{
 			if (!context) return;
 			ID3D11Buffer* nullVB = nullptr;
@@ -450,7 +454,7 @@ namespace HEIN
 			context->IASetVertexBuffers(0, 1, &nullVB, &zeroStride, &zeroOffset);
 		}
 
-		void UpdatePreSkinnedMatrices(
+	static void UpdatePreSkinnedMatrices(
 			ID3D11DeviceContext* context,
 			ID3D11Buffer* cbBuffer,
 			const DirectX::XMMATRIX& world,
@@ -515,7 +519,6 @@ namespace HEIN
 				TryLoadTexture(m_pDevice, m_dir, name, textureView);
 			}
 		};
-	}
 
 	void SkinnedModelComponent::PruneModelCache()
 	{
@@ -1139,7 +1142,7 @@ namespace HEIN
 		const DirectX::SimpleMath::Matrix& view,
 		const DirectX::SimpleMath::Matrix& proj)
 	{
-		bool isGhost = m_isGhostMode || (m_owner != nullptr && m_owner->GetActorType() == HEIN::ActorType::Ghost);
+		bool isGhost = m_isGhostMode;
 		if (!m_model || !m_isVisible || isGhost) return;
 		if (!m_useComputeSkinning || !s_sharedPreSkinnedVS || !s_sharedPreSkinnedInputLayout || !m_cbStaticMatrices || m_skinnedPartResources.empty())
 		{
@@ -1460,9 +1463,10 @@ namespace HEIN
 			m_targetAnimation != nullptr)
 		{
 			m_blendTimer += deltaTime;
-			float blendFactor = (m_blendDuration > 0.0001f) ? (m_blendTimer / m_blendDuration) : 1.0f;
+			float rawFactor = (m_blendDuration > 0.0001f) ? std::clamp(m_blendTimer / m_blendDuration, 0.0f, 1.0f) : 1.0f;
+			float blendFactor = rawFactor * rawFactor * (3.0f - 2.0f * rawFactor);
 
-			if (blendFactor >= 1.0f)
+			if (rawFactor >= 1.0f)
 			{
 				m_currentAnimation = m_targetAnimation;
 				m_targetAnimation = nullptr;
@@ -1591,17 +1595,22 @@ namespace HEIN
 
 			if (m_overlayActive)
 			{
-				m_overlayAnimation->Update(deltaTime);
-				m_overlayAnimation->Apply(*m_model, m_model->bones.size(), m_targetBones.get());
+				// Skip ticking the overlay clip when it is also the base or crossfade target, so it never plays at double speed
+				if (m_overlayAnimation != m_currentAnimation && m_overlayAnimation != m_targetAnimation)
+				{
+					m_overlayAnimation->Update(deltaTime);
+					m_overlayAnimation->Apply(*m_model, m_model->bones.size(), m_targetBones.get());
+				}
 
 				float blendAlpha = 1.0f;
 				if (m_overlayHasBlend)
 				{
 					m_overlayBlendTimer += deltaTime;
-					blendAlpha = (m_overlayBlendDuration > 0.0001f)
+					float rawOverlayT = (m_overlayBlendDuration > 0.0001f)
 						? std::clamp(m_overlayBlendTimer / m_overlayBlendDuration, 0.0f, 1.0f)
 						: 1.0f;
-					if (blendAlpha >= 1.0f)
+					blendAlpha = rawOverlayT * rawOverlayT * (3.0f - 2.0f * rawOverlayT);
+					if (rawOverlayT >= 1.0f)
 					{
 						m_overlayHasBlend = false;
 					}
@@ -1632,12 +1641,13 @@ namespace HEIN
 			else
 			{
 				m_overlayBlendTimer += deltaTime;
-				float fadeT = (m_overlayBlendDuration > 0.0001f)
+				float rawFadeT = (m_overlayBlendDuration > 0.0001f)
 					? std::clamp(m_overlayBlendTimer / m_overlayBlendDuration, 0.0f, 1.0f)
 					: 1.0f;
+				float fadeT = rawFadeT * rawFadeT * (3.0f - 2.0f * rawFadeT);
 				m_overlayWeight = 1.0f - fadeT;
 
-				if (fadeT >= 1.0f || baseLocal == nullptr || !m_overlaySnapshotLocalBones)
+				if (rawFadeT >= 1.0f || baseLocal == nullptr || !m_overlaySnapshotLocalBones)
 				{
 					m_overlayWeight = 0.0f;
 					m_overlayHasBlend = false;
@@ -1768,7 +1778,7 @@ namespace HEIN
 				cbLight->FogPadding = 0.0f;
 
 				// Ghost effect parameters
-				bool isGhost = m_isGhostMode || (m_owner != nullptr && m_owner->GetActorType() == HEIN::ActorType::Ghost);
+				bool isGhost = m_isGhostMode;
 				cbLight->IsGhost = isGhost ? 1 : 0;
 				cbLight->GhostColor = m_ghostColor;
 				cbLight->GhostRimPower = m_ghostRimPower;
@@ -1917,7 +1927,7 @@ namespace HEIN
 				// Rasterizer state: CullNone ensures two-sided geometry remains visible
 				context->RSSetState(gameContext.commonStates.CullNone());
 
-				bool isGhost = m_isGhostMode || (m_owner != nullptr && m_owner->GetActorType() == HEIN::ActorType::Ghost);
+				bool isGhost = m_isGhostMode;
 				bool usePrepassDepth = (computeRes != nullptr)
 					&& !isGhost
 					&& !part->isAlpha
@@ -1962,7 +1972,7 @@ namespace HEIN
 
 	void SkinnedModelComponent::DrawShadow(GameContext& gameContext, const DirectX::SimpleMath::Matrix& lightViewProj)
 	{
-		bool isGhost = m_isGhostMode || (m_owner != nullptr && m_owner->GetActorType() == HEIN::ActorType::Ghost);
+		bool isGhost = m_isGhostMode;
 		if (!m_model || !m_isVisible || isGhost) return;
 
 		ID3D11DeviceContext* context = gameContext.deviceResources.GetD3DDeviceContext();
@@ -2157,30 +2167,37 @@ namespace HEIN
 		return -1;
 	}
 
-	void SkinnedModelComponent::LoadAnimation(const std::string& name, const wchar_t* animPath)
+	void SkinnedModelComponent::LoadAnimationInternal(const std::string& name, const wchar_t* animPath, bool isBaseSetClip)
 	{
-		if (!m_model) return;
+		if (!m_model || !animPath || animPath[0] == L'\0') return;
 		m_hasComposedLocalBones = false;
 
-		try 
+		try
 		{
 			// The Animation loader strictly requires backslashes in the file path or loading will fail.
 			std::wstring safePath = animPath;
-			for (wchar_t& c : safePath) 
+			for (wchar_t& c : safePath)
 			{
 				if (c == L'/') c = L'\\';
 			}
 
 			std::unique_ptr<DX::AnimationSDKMESH> newAnim = std::make_unique<DX::AnimationSDKMESH>();
 			DX::ThrowIfFailed(newAnim->Load(safePath.c_str()));
-			newAnim->Bind(*m_model);
+			newAnim->Bind(*m_model, m_translationRetargetMode, GetRootBoneIndex());
 
 			bool wasCurrent = (m_currentAnimation != nullptr && m_animations.find(name) != m_animations.end() && m_currentAnimation == m_animations[name].get());
 			bool wasTarget = (m_targetAnimation != nullptr && m_animations.find(name) != m_animations.end() && m_targetAnimation == m_animations[name].get());
 			bool wasOverlay = (m_overlayAnimation != nullptr && m_animations.find(name) != m_animations.end() && m_overlayAnimation == m_animations[name].get());
 
 			m_animations[name] = std::move(newAnim);
-			m_animationPaths[name] = animPath;
+			if (isBaseSetClip)
+			{
+				m_baseAnimationPaths[name] = animPath;
+			}
+			else
+			{
+				m_animationPaths[name] = animPath;
+			}
 
 			if (m_currentAnimation == nullptr || wasCurrent)
 			{
@@ -2204,8 +2221,153 @@ namespace HEIN
 		}
 	}
 
+	void SkinnedModelComponent::LoadAnimation(const std::string& name, const wchar_t* animPath)
+	{
+		LoadAnimationInternal(name, animPath, false);
+	}
+
+	void SkinnedModelComponent::LoadBaseAnimSet(const std::string& animSetPath)
+	{
+		m_baseAnimationPaths.clear();
+		if (animSetPath.empty() || !m_model) return;
+
+		const std::vector<std::string> candidates = {
+			animSetPath,
+			"Dual/" + animSetPath,
+			"../" + animSetPath,
+			"../Dual/" + animSetPath
+		};
+
+		std::ifstream file;
+		for (const std::string& candidate : candidates)
+		{
+			file.open(candidate);
+			if (file.is_open()) break;
+		}
+		if (!file.is_open())
+		{
+			OutputDebugStringA(("Failed to open BaseAnimSet file: " + animSetPath + "\n").c_str());
+			return;
+		}
+
+		try
+		{
+			nlohmann::json setData;
+			file >> setData;
+			const char* arrayKey = setData.contains("animations") ? "animations" : (setData.contains("Animations") ? "Animations" : nullptr);
+			if (arrayKey && setData[arrayKey].is_array())
+			{
+				for (const auto& entry : setData[arrayKey])
+				{
+					if (!entry.is_object()) continue;
+					std::string animName = entry.value("Name", entry.value("name", std::string()));
+					std::string animRelPath = entry.value("Path", entry.value("path", std::string()));
+					if (!animName.empty() && !animRelPath.empty())
+					{
+						LoadAnimationInternal(animName, StringUtils::ToWString(animRelPath).c_str(), true);
+					}
+				}
+			}
+		}
+		catch (const std::exception& e)
+		{
+			OutputDebugStringA(("Failed to parse BaseAnimSet JSON '" + animSetPath + "': " + e.what() + "\n").c_str());
+		}
+	}
+
+	void SkinnedModelComponent::ReloadAllAnimations()
+	{
+		// Remove non-overridden clips from the previous base set before loading the new base set + actor overrides
+		for (const auto& kv : m_baseAnimationPaths)
+		{
+			if (m_animationPaths.find(kv.first) != m_animationPaths.end()) continue;
+			auto animIt = m_animations.find(kv.first);
+			if (animIt != m_animations.end())
+			{
+				if (m_currentAnimation == animIt->second.get()) m_currentAnimation = nullptr;
+				if (m_targetAnimation == animIt->second.get())
+				{
+					m_targetAnimation = nullptr;
+					m_isBlending = false;
+					m_blendFromSnapshot = false;
+				}
+				if (m_overlayAnimation == animIt->second.get())
+				{
+					m_overlayAnimation = nullptr;
+					m_overlayAnimationName.clear();
+					m_overlayActive = false;
+					m_overlayHasBlend = false;
+					m_overlayWeight = 0.0f;
+				}
+				m_animations.erase(animIt);
+			}
+		}
+		m_baseAnimationPaths.clear();
+
+		if (!m_model) return;
+
+		// Load shared base set first so per-actor overrides applied afterward always take precedence
+		if (!m_baseAnimSetPath.empty())
+		{
+			LoadBaseAnimSet(m_baseAnimSetPath);
+		}
+		for (const auto& pair : m_animationPaths)
+		{
+			LoadAnimationInternal(pair.first, pair.second.c_str(), false);
+		}
+
+		if (m_currentAnimation == nullptr)
+		{
+			auto idleIt = m_animations.find("Idle");
+			if (idleIt != m_animations.end())
+			{
+				m_currentAnimation = idleIt->second.get();
+			}
+			else if (!m_animations.empty())
+			{
+				m_currentAnimation = m_animations.begin()->second.get();
+			}
+		}
+		ResetRootMotionTracking();
+		m_skinningDirty = true;
+	}
+
+	void SkinnedModelComponent::SetBaseAnimSetPath(const std::string& path)
+	{
+		m_baseAnimSetPath = path;
+		if (m_model)
+		{
+			ReloadAllAnimations();
+		}
+	}
+
+	void SkinnedModelComponent::SetTranslationRetargetMode(DX::TranslationRetargetMode mode)
+	{
+		if (m_translationRetargetMode == mode) return;
+		m_translationRetargetMode = mode;
+		for (auto& pair : m_animations)
+		{
+			if (pair.second)
+			{
+				pair.second->SetTranslationRetargetMode(mode);
+			}
+		}
+		ResetRootMotionTracking();
+		m_skinningDirty = true;
+	}
+
 	void SkinnedModelComponent::RemoveAnimation(const std::string& name)
 	{
+		m_animationPaths.erase(name);
+
+		// If the clip exists in the loaded BaseAnimSet, restore the base clip instead of deleting it completely
+		auto baseIt = m_baseAnimationPaths.find(name);
+		if (baseIt != m_baseAnimationPaths.end() && m_model)
+		{
+			LoadAnimationInternal(name, baseIt->second.c_str(), true);
+			return;
+		}
+
 		auto it = m_animations.find(name);
 		if (it != m_animations.end())
 		{
@@ -2229,8 +2391,6 @@ namespace HEIN
 			}
 			m_animations.erase(it);
 		}
-
-		m_animationPaths.erase(name);
 
 		if (m_currentAnimation == nullptr && !m_animations.empty())
 		{
@@ -2618,22 +2778,54 @@ namespace HEIN
 			}
 
 			ImGui::Separator();
+			ImGui::Text("Shared AnimSet & Proportion Retargeting:");
+			if (ImGui::InputText("Base AnimSet Path", &m_baseAnimSetPath))
+			{
+				ReloadAllAnimations();
+			}
+			ImGui::SameLine();
+			if (ImGui::Button("Browse##AnimSet"))
+			{
+				std::wstring file = HEIN::EditorUtils::OpenFileDialog(L"AnimSet JSON\0*.json\0All Files\0*.*\0", windowHandle);
+				if (!file.empty())
+				{
+					SetBaseAnimSetPath(StringUtils::ToString(HEIN::EditorUtils::MakeRelativePath(file)));
+				}
+			}
+			ImGui::SameLine();
+			if (ImGui::Button("Reload##AnimSet"))
+			{
+				ReloadAllAnimations();
+			}
+
+			int retargetModeInt = static_cast<int>(m_translationRetargetMode);
+			const char* retargetModeLabels[] = { "Animation (Raw)", "SkeletonScaledRoot (Proportion-Safe)" };
+			if (ImGui::Combo("Translation Retarget", &retargetModeInt, retargetModeLabels, 2))
+			{
+				SetTranslationRetargetMode(static_cast<DX::TranslationRetargetMode>(retargetModeInt));
+			}
+
+			ImGui::Separator();
 			ImGui::Text("Loaded Animations:");
 
 			std::string animToRemove = "";
 			for (auto& pair : m_animations)
 			{
+				const bool isOverride = m_animationPaths.find(pair.first) != m_animationPaths.end();
+				const bool isBase = m_baseAnimationPaths.find(pair.first) != m_baseAnimationPaths.end();
+				const char* originTag = isOverride ? "[Override]" : (isBase ? "[Base]" : "[Direct]");
+
 				ImGui::PushID(pair.first.c_str());
 				if (ImGui::Button("Play"))
 				{
 					CrossfadeAnimation(pair.first, 0.2f, true);
 				}
 				ImGui::SameLine();
-				ImGui::Text("%s", pair.first.c_str());
+				ImGui::Text("%s %s", pair.first.c_str(), originTag);
 				ImGui::SameLine();
 				ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.7f, 0.2f, 0.2f, 0.8f));
 				ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.9f, 0.3f, 0.3f, 1.0f));
-				if (ImGui::Button("Remove"))
+				if (ImGui::Button(isOverride && isBase ? "Revert" : "Remove"))
 				{
 					animToRemove = pair.first;
 				}
@@ -2679,29 +2871,15 @@ namespace HEIN
 					for (wchar_t& c : m_textureDir) if (c == L'\\') c = L'/';
 				}
 				Initialize(gameContext, m_modelPath.c_str(), m_textureDir.c_str());
-
-				// Re-bind existing animations to the newly loaded model bones if any
-				for (const auto& pair : m_animationPaths)
-				{
-					LoadAnimation(pair.first, pair.second.c_str());
-				}
-				if (m_animations.find("Idle") != m_animations.end())
-				{
-					m_currentAnimation = m_animations["Idle"].get();
-				}
-				else if (!m_animations.empty())
-				{
-					m_currentAnimation = m_animations.begin()->second.get();
-				}
+				ReloadAllAnimations();
 			}
 		}
 	}
 #else
 void SkinnedModelComponent::OnInspectorGUI(GameContext& /*gameContext*/) {}
 #endif
-}
 
-nlohmann::json HEIN::SkinnedModelComponent::Serialize()
+nlohmann::json SkinnedModelComponent::Serialize()
 {
     nlohmann::json data = IComponent::Serialize();
     data["ModelPath"] = StringUtils::ToString(m_modelPath);
@@ -2710,10 +2888,18 @@ nlohmann::json HEIN::SkinnedModelComponent::Serialize()
     data["RootMotionExtractY"] = m_rootMotionExtractY;
     data["RootBoneName"] = StringUtils::ToString(m_rootBoneName);
     data["IsVisible"] = m_isVisible;
+    data["BaseAnimSetPath"] = m_baseAnimSetPath;
+    data["TranslationRetargetMode"] = static_cast<int>(m_translationRetargetMode);
 
     nlohmann::json animsArray = nlohmann::json::array();
     for (const auto& pair : m_animationPaths)
     {
+        // Only write overrides that are absent from or differ from the loaded base AnimSet
+        auto baseIt = m_baseAnimationPaths.find(pair.first);
+        if (baseIt != m_baseAnimationPaths.end() && baseIt->second == pair.second)
+        {
+            continue;
+        }
         nlohmann::json animData;
         animData["Name"] = pair.first;
         animData["Path"] = StringUtils::ToString(pair.second);
@@ -2724,9 +2910,14 @@ nlohmann::json HEIN::SkinnedModelComponent::Serialize()
     return data;
 }
 
-void HEIN::SkinnedModelComponent::Deserialize(const nlohmann::json& data)
+void SkinnedModelComponent::Deserialize(const nlohmann::json& data)
 {
     IComponent::Deserialize(data);
+    m_baseAnimSetPath.clear();
+    m_baseAnimationPaths.clear();
+    m_animationPaths.clear();
+    m_translationRetargetMode = DX::TranslationRetargetMode::Animation;
+
     if (data.contains("EnableRootMotion")) m_enableRootMotion = data["EnableRootMotion"];
     if (data.contains("RootMotionExtractY")) m_rootMotionExtractY = data["RootMotionExtractY"];
     if (data.contains("RootBoneName"))
@@ -2742,6 +2933,21 @@ void HEIN::SkinnedModelComponent::Deserialize(const nlohmann::json& data)
     {
         m_textureDir = StringUtils::ToWString(data["TextureDir"].get<std::string>());
     }
+    if (data.contains("BaseAnimSetPath"))
+    {
+        m_baseAnimSetPath = data["BaseAnimSetPath"].get<std::string>();
+    }
+    if (data.contains("TranslationRetargetMode"))
+    {
+        const int modeInt = data["TranslationRetargetMode"].get<int>();
+        m_translationRetargetMode = (modeInt == static_cast<int>(DX::TranslationRetargetMode::SkeletonScaledRoot))
+            ? DX::TranslationRetargetMode::SkeletonScaledRoot
+            : DX::TranslationRetargetMode::Animation;
+    }
+    else if (!m_baseAnimSetPath.empty())
+    {
+        m_translationRetargetMode = DX::TranslationRetargetMode::SkeletonScaledRoot;
+    }
     if (data.contains("Animations"))
     {
         for (const auto& animData : data["Animations"])
@@ -2752,7 +2958,7 @@ void HEIN::SkinnedModelComponent::Deserialize(const nlohmann::json& data)
     }
 }
 
-void HEIN::SkinnedModelComponent::InitializeAfterDeserialize(GameContext& gameContext)
+void SkinnedModelComponent::InitializeAfterDeserialize(GameContext& gameContext)
 {
     if (!m_modelPath.empty())
     {
@@ -2762,25 +2968,11 @@ void HEIN::SkinnedModelComponent::InitializeAfterDeserialize(GameContext& gameCo
             m_textureDir = p.parent_path().wstring() + L"/";
         }
         Initialize(gameContext, m_modelPath.c_str(), m_textureDir.c_str());
-
-        for (const auto& pair : m_animationPaths)
-        {
-            LoadAnimation(pair.first, pair.second.c_str());
-        }
-
-        if (m_animations.find("Idle") != m_animations.end())
-        {
-            m_currentAnimation = m_animations["Idle"].get();
-        }
-        else if (!m_animations.empty())
-        {
-            m_currentAnimation = m_animations.begin()->second.get();
-        }
+        ReloadAllAnimations();
     }
 }
 
-
-void HEIN::SkinnedModelComponent::OverrideBones(const DirectX::SimpleMath::Matrix* localBones)
+void SkinnedModelComponent::OverrideBones(const DirectX::SimpleMath::Matrix* localBones)
 {
 	if (!m_model) return;
 
@@ -2803,3 +2995,4 @@ void HEIN::SkinnedModelComponent::OverrideBones(const DirectX::SimpleMath::Matri
 	}
 	m_skinningDirty = true;
 }
+} // namespace HEIN

@@ -29,11 +29,6 @@ namespace HEIN
 		HEIN::ActorManager m_actorManager;
 
 		DebugUIManager m_debugUI;
-		HEIN::ActorID m_debugPlayerID = HEIN::INVALID_ACTOR_ID;
-		HEIN::ActorID m_debugSwordID = HEIN::INVALID_ACTOR_ID;
-		HEIN::ActorID m_debugAxeID = HEIN::INVALID_ACTOR_ID;
-		HEIN::ActorID m_debugStageID = HEIN::INVALID_ACTOR_ID;
-		HEIN::ActorID m_debugEnemyID = HEIN::INVALID_ACTOR_ID;
 		HEIN::ActorID m_debugCameraID = HEIN::INVALID_ACTOR_ID;
 
 		HEIN::EditorAction m_currentAction = HEIN::EditorAction::None;
@@ -63,14 +58,6 @@ namespace HEIN
 
 		const DirectX::SimpleMath::Matrix GetViewMatrix() const;
 		const DirectX::SimpleMath::Matrix GetProjMatrix() const;
-
-		void SetDebugTargets(
-			HEIN::ActorID playerID = HEIN::INVALID_ACTOR_ID,
-			HEIN::ActorID swordID = HEIN::INVALID_ACTOR_ID,
-			HEIN::ActorID axeID = HEIN::INVALID_ACTOR_ID,
-			HEIN::ActorID stageID = HEIN::INVALID_ACTOR_ID,
-			HEIN::ActorID enemyID = HEIN::INVALID_ACTOR_ID
-		);
 
 		EditorAction GetUIAction() const { return m_currentAction; }
 		DebugUIManager& GetDebugUI() { return m_debugUI; }
@@ -105,7 +92,6 @@ namespace HEIN
 		bool isVisible() { return false; }
 		const DirectX::SimpleMath::Matrix GetViewMatrix() const { return DirectX::SimpleMath::Matrix::Identity; }
 		const DirectX::SimpleMath::Matrix GetProjMatrix() const { return DirectX::SimpleMath::Matrix::Identity; }
-		void SetDebugTargets(HEIN::ActorID = HEIN::INVALID_ACTOR_ID, HEIN::ActorID = HEIN::INVALID_ACTOR_ID, HEIN::ActorID = HEIN::INVALID_ACTOR_ID, HEIN::ActorID = HEIN::INVALID_ACTOR_ID, HEIN::ActorID = HEIN::INVALID_ACTOR_ID) {}
 		EditorAction GetUIAction() const { return EditorAction::None; }
 		DebugUIManager& GetDebugUI() { static DebugUIManager dummy; return dummy; }
 		const DebugUIManager& GetDebugUI() const { static DebugUIManager dummy; return dummy; }

@@ -99,5 +99,10 @@ struct GameContext
 	bool showFPS = true;
 	/// @brief Whether Game View has captured input focus in editor play mode
 	bool isGameViewFocused = false;
+	/// @brief Currently controlled or active camera-viewer ActorID for HUD and targeting
+	uint32_t activeViewerActorID = 0;
+	/// @brief Editor-only selected ActorID whose ScreenSpace HUD is previewed in Game View
+	uint32_t previewHudActorID = 0;
+	bool showAllCharacterHudsInEditor = false;
 };
 

@@ -5,6 +5,7 @@
 #include "UIButtonComponent.h"
 #include "DDSTextureLoader.h"
 #include "WICTextureLoader.h"
+#include "Components/HudVisibility.h"
 #include "Components/StaticModelComponent.h"
 #include "Components/SoundComponent.h"
 #include "Entities/Actor.h"
@@ -393,7 +394,7 @@ void HEIN::UIButtonComponent::Start()
 
 void HEIN::UIButtonComponent::Update(float deltaTime)
 {
-    if (!m_isVisible)
+    if (!m_isVisible || !m_wasRenderedLastFrame)
     {
         m_currentState = ButtonState::Normal;
         m_previousState = ButtonState::Normal;
@@ -562,7 +563,24 @@ void HEIN::UIButtonComponent::Draw2D(GameContext& gameContext)
 
 void HEIN::UIButtonComponent::Draw(GameContext& gameContext, const DirectX::SimpleMath::Matrix& /*world*/, const DirectX::SimpleMath::Matrix& /*view*/, const DirectX::SimpleMath::Matrix& /*proj*/)
 {
-    if (!m_isVisible || !gameContext.showUI || gameContext.isSceneViewPass) return;
+    if (!m_isVisible || !gameContext.showUI || gameContext.isSceneViewPass)
+    {
+        m_wasRenderedLastFrame = false;
+        return;
+    }
+
+    const bool isEditingThis =
+#if HEIN_WITH_EDITOR
+        (gameContext.isEditorMode && HEIN::g_ActiveGizmoTarget == this);
+#else
+        false;
+#endif
+    if (!isEditingThis && !ShouldRenderActorHUD(m_owner, m_hudVisibilityMode, gameContext))
+    {
+        m_wasRenderedLastFrame = false;
+        return;
+    }
+    m_wasRenderedLastFrame = true;
 
     // Query current active viewport to support responsive scaling in full view, windowed mode, and sub-viewports
     D3D11_VIEWPORT vp = {};
@@ -880,6 +898,7 @@ nlohmann::json HEIN::UIButtonComponent::Serialize()
     data["HoverTex"] = StringUtils::ToString(m_hoverTexPath);
     data["PressedTex"] = StringUtils::ToString(m_pressedTexPath);
     data["IsVisible"] = m_isVisible;
+    data["HudVisibilityMode"] = static_cast<int>(m_hudVisibilityMode);
     data["SubmitKeys"] = m_submitKeys;
     data["HoverSoundCue"] = m_hoverSoundCue;
     data["ClickSoundCue"] = m_clickSoundCue;
@@ -938,6 +957,14 @@ void HEIN::UIButtonComponent::Deserialize(const nlohmann::json& data)
         }
     }
     if (data.contains("IsVisible")) m_isVisible = data["IsVisible"];
+    if (data.contains("HudVisibilityMode"))
+    {
+        m_hudVisibilityMode = static_cast<HudVisibilityMode>(data["HudVisibilityMode"].get<int>());
+    }
+    else
+    {
+        m_hudVisibilityMode = HudVisibilityMode::Always;
+    }
     // Older scene files have no SubmitKeys entry and stay mouse-only
     m_submitKeys.clear();
     if (data.contains("SubmitKeys") && data["SubmitKeys"].is_array())
@@ -1021,6 +1048,14 @@ void HEIN::UIButtonComponent::OnInspectorGUI(GameContext& gameContext)
         ImGui::DragFloat2("Position (Screen X, Y)", &m_position.x, 1.0f);
         ImGui::DragFloat2("Size (Width, Height)", &m_size.x, 1.0f, 10.0f, 4000.0f);
         ImGui::Checkbox("Is Visible", &m_isVisible);
+        {
+            const char* visModes[] = { "Always (Menus / Global)", "Active / Selected Character Only" };
+            int visIdx = static_cast<int>(m_hudVisibilityMode);
+            if (ImGui::Combo("HUD Visibility", &visIdx, visModes, IM_ARRAYSIZE(visModes)))
+            {
+                m_hudVisibilityMode = static_cast<HudVisibilityMode>(visIdx);
+            }
+        }
 
         // Keyboard shortcuts: keys that also activate this button (empty = mouse only)
         if (m_elementType == UIElementType::Button)
@@ -1344,6 +1379,7 @@ void HEIN::UIButtonComponent::DrawGizmo(
     float scaleX = displayW / kRefWidth;
     float scaleY = displayH / kRefHeight;
 
+    ImGuizmo::SetDrawlist(ImGui::GetWindowDrawList());
     ImGuizmo::SetRect(vpX, vpY, displayW, displayH);
     ImGuizmo::SetGizmoSizeClipSpace(0.12f);
 
@@ -1391,7 +1427,7 @@ void HEIN::UIButtonComponent::DrawGizmo(
     }
 
     // Interactive Screen Space Box Overlay
-    ImDrawList* drawList = ImGui::GetForegroundDrawList();
+    ImDrawList* drawList = ImGui::GetWindowDrawList();
     ImVec2 pMin(screenPosX, screenPosY);
     ImVec2 pMax(screenPosX + screenSizeX, screenPosY + screenSizeY);
 

@@ -18,6 +18,12 @@
 
 namespace DX
 {
+    enum class TranslationRetargetMode
+    {
+        Animation = 0,          // Raw clip translation on all bones (legacy default)
+        SkeletonScaledRoot = 1  // Target bind translation on child bones, proportion-scaled translation on root/pelvis
+    };
+
     class AnimationSDKMESH
     {
     public:
@@ -70,7 +76,14 @@ namespace DX
         // Release resources
         void Release();
         // Bind model
-        bool Bind(const DirectX::Model& model);
+        bool Bind(
+            const DirectX::Model& model,
+            TranslationRetargetMode retargetMode = TranslationRetargetMode::Animation,
+            int rootBoneIndex = -1
+        );
+        TranslationRetargetMode GetTranslationRetargetMode() const noexcept { return m_retargetMode; }
+        void SetTranslationRetargetMode(TranslationRetargetMode mode) noexcept { m_retargetMode = mode; }
+        float GetRootTranslationScale() const noexcept { return m_rootTranslationScale; }
         // Update animation
         void Update(float delta);
         // Apply bone transformations
@@ -101,6 +114,11 @@ namespace DX
         float m_blendFactor;
         // Whether the animation loops or clamps at the last keyframe
         bool m_isLooping = true;
+        TranslationRetargetMode m_retargetMode = TranslationRetargetMode::Animation;
+        int m_rootBoneIndex = -1;
+        float m_rootTranslationScale = 1.0f;
+        std::vector<DirectX::XMFLOAT3> m_bindTranslations;
+        std::vector<DirectX::XMFLOAT3> m_bindScales;
     };
 
     class AnimationCMO

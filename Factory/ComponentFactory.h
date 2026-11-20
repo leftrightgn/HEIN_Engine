@@ -28,8 +28,10 @@
 #include "Components/TwoBoneLinkComponent.h"
 #include "Components/UIButtonComponent.h"
 #include "Components/ParticleComponent.h"
+#include "Components/QuickSlotHUDComponent.h"
 #include "Components/SoundComponent.h"
 #include "Components/PostProcessVolumeComponent.h"
+#include "Components/FactionComponent.h"
 #include <algorithm>
 #include <functional>
 #include <string>
@@ -81,7 +83,8 @@ namespace HEIN
 		static HEIN::IComponent* CreateComponent(const std::string& name, HEIN::Actor* owner, HEIN::ActorManager* manager = nullptr)
 		{
 			if (m_creators.empty()) Initialize();
-			auto it = m_creators.find(name);
+			const std::string resolvedName = (name == "SpellSlotHUDComponent") ? "QuickSlotHUDComponent" : name;
+			auto it = m_creators.find(resolvedName);
 			if (it != m_creators.end())
 			{
 				return it->second(owner, manager);
@@ -130,9 +133,11 @@ namespace HEIN
 			RegisterComponent<FogComponent>("FogComponent");
 			RegisterComponent<FoliageComponent>("FoliageComponent");
 			RegisterComponent<GaugeComponent>("GaugeComponent");
+			RegisterComponent<QuickSlotHUDComponent>("QuickSlotHUDComponent");
 			RegisterComponent<ParticleComponent>("ParticleComponent");
 			RegisterComponent<SoundComponent>("SoundComponent");
 			RegisterComponent<PostProcessVolumeComponent>("PostProcessVolumeComponent");
+			RegisterComponent<FactionComponent>("FactionComponent");
 		}
 	};
 }

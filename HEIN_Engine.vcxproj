@@ -272,10 +272,13 @@
     <ClInclude Include="Components\FoliageComponent.h" />
     <ClInclude Include="Components\TerrainComponent.h" />
     <ClInclude Include="Components\GaugeComponent.h" />
+    <ClInclude Include="Components\QuickSlotHUDComponent.h" />
     <ClInclude Include="Components\UIButtonComponent.h" />
     <ClInclude Include="Components\ParticleComponent.h" />
     <ClInclude Include="Components\SoundComponent.h" />
     <ClInclude Include="Components\PostProcessVolumeComponent.h" />
+    <ClInclude Include="Components\FactionComponent.h" />
+    <ClInclude Include="Components\HudVisibility.h" />
     <ClInclude Include="System\PostProcessSystem.h" />
     <ClInclude Include="System\SceneRenderer.h" />
     <ClInclude Include="System\AudioSystem.h" />
@@ -296,10 +299,12 @@
     <ClCompile Include="Components\FoliageComponent.cpp" />
     <ClCompile Include="Components\TerrainComponent.cpp" />
     <ClCompile Include="Components\GaugeComponent.cpp" />
+    <ClCompile Include="Components\QuickSlotHUDComponent.cpp" />
     <ClCompile Include="Components\UIButtonComponent.cpp" />
     <ClCompile Include="Components\ParticleComponent.cpp" />
     <ClCompile Include="Components\SoundComponent.cpp" />
     <ClCompile Include="Components\PostProcessVolumeComponent.cpp" />
+    <ClCompile Include="Components\FactionComponent.cpp" />
     <ClCompile Include="System\PostProcessSystem.cpp" />
     <ClCompile Include="System\SceneRenderer.cpp" />
     <ClCompile Include="System\AudioSystem.cpp" />

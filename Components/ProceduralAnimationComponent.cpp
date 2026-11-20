@@ -168,34 +168,45 @@ void ProceduralAnimationComponent::SolveWholeBodyIK(float deltaTime)
         return;
     }
 
-    if (!m_terrain && m_meshColliders.empty() && m_environmentAABBs.empty())
+    if (!m_actorManager && m_owner)
     {
-        if (m_actorManager)
-        {
-            for (auto& pair : m_actorManager->GetAllActors())
-            {
-                Actor* act = pair.second.get();
-                if (!act || act == m_owner) continue;
+        m_actorManager = m_owner->GetActorManager();
+    }
 
-                if (!m_terrain)
-                    m_terrain = act->GetComponent<TerrainColliderComponent>();
-                for (auto* mc : act->GetComponents<MeshColliderComponent>())
-                {
-                    if (mc) m_meshColliders.push_back(mc);
-                }
-                for (auto* aabb : act->GetComponents<AABBColliderComponent>())
-                {
-                    if (aabb && !aabb->IsTrigger() && !aabb->IsWall() && (aabb->IsGround() || (aabb->GetCollisionLayer() & (CollisionLayer::Layer_Environment | CollisionLayer::Layer_Ground))))
-                    {
-                        m_environmentAABBs.push_back(aabb);
-                    }
-                }
+    // Refresh environment colliders every frame so destroyed or deactivated geometry never leaves dangling pointers
+    m_terrain = nullptr;
+    m_meshColliders.clear();
+    m_environmentAABBs.clear();
+
+    if (m_actorManager)
+    {
+        for (TerrainColliderComponent* tc : m_actorManager->GetActiveComponents<TerrainColliderComponent>())
+        {
+            if (tc && tc->GetOwner() != m_owner)
+            {
+                m_terrain = tc;
+                break;
             }
         }
-        else
+        for (MeshColliderComponent* mc : m_actorManager->GetActiveComponents<MeshColliderComponent>())
         {
-            OutputDebugStringA("[IK] m_actorManager is null -> terrain/mesh can never be found\n");
+            if (mc && mc->GetOwner() != m_owner)
+            {
+                m_meshColliders.push_back(mc);
+            }
         }
+        for (AABBColliderComponent* aabb : m_actorManager->GetActiveComponents<AABBColliderComponent>())
+        {
+            if (!aabb || aabb->GetOwner() == m_owner) continue;
+            if (!aabb->IsTrigger() && !aabb->IsWall() && (aabb->IsGround() || (aabb->GetCollisionLayer() & (CollisionLayer::Layer_Environment | CollisionLayer::Layer_Ground))))
+            {
+                m_environmentAABBs.push_back(aabb);
+            }
+        }
+    }
+    else
+    {
+        OutputDebugStringA("[IK] m_actorManager is null -> terrain/mesh can never be found\n");
     }
 
     const DirectX::SimpleMath::Matrix* currentLocalBones = m_skinnedModel->GetCurrentLocalBones();

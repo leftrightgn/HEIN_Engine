@@ -52,6 +52,7 @@ namespace HEIN
 		bool m_isVisible = true;
 		bool m_isActive = true;
 		bool m_enableFrustumCulling = true;
+		bool m_isDestroying = false;
 
 		// Per-Actor Time Dilation (Anticipation Wind-Up Pause) & Hitstop (Hit Freeze)
 		float m_localTimeScale = 1.0f;
@@ -63,10 +64,9 @@ namespace HEIN
 		std::wstring m_tag;
 
 	public:
-
 		Actor(ActorID id, const std::wstring& tag = L"Actor");
-
-		~Actor() = default;
+		~Actor();
+		bool IsDestroying() const noexcept { return m_isDestroying; }
 
 		void Update(float deltaTime);
 
@@ -110,6 +110,7 @@ namespace HEIN
 		nlohmann::json Serialize(ActorManager* manager = nullptr);
 		void Deserialize(const nlohmann::json& actorData, ActorManager* manager = nullptr);
 		void InitializeAfterDeserialize(GameContext& gameContext);
+		void RemapComponentActorReferences(const ActorRemapTable& remap);
 
 		ActorID GetID() const { return m_id; }
 		std::wstring GetTag() const { return m_tag; }
@@ -184,9 +185,28 @@ namespace HEIN
 		template <typename T>
 		T* GetComponent()
 		{
+			if (m_isDestroying) return nullptr;
 			for (std::unique_ptr<HEIN::IComponent>& comp : m_components)
 			{
+				if (!comp) continue;
 				T* target = dynamic_cast<T*>(comp.get());
+				if (target != nullptr)
+				{
+					return target;
+				}
+			}
+			return nullptr;
+		}
+
+		// Searches the Actor for a read-only component type
+		template <typename T>
+		const T* GetComponent() const
+		{
+			if (m_isDestroying) return nullptr;
+			for (const std::unique_ptr<HEIN::IComponent>& comp : m_components)
+			{
+				if (!comp) continue;
+				const T* target = dynamic_cast<const T*>(comp.get());
 				if (target != nullptr)
 				{
 					return target;
@@ -197,21 +217,28 @@ namespace HEIN
 
 		void RemoveComponent(HEIN::IComponent* componentToRemove)
 		{
-			m_components.erase(
-				std::remove_if(m_components.begin(), m_components.end(),
-					[componentToRemove](const std::unique_ptr<HEIN::IComponent>& comp) {
-						return comp.get() == componentToRemove;
-					}),
-				m_components.end()
-			);
+			if (!componentToRemove || m_isDestroying) return;
+			for (auto it = m_components.begin(); it != m_components.end(); ++it)
+			{
+				if (it->get() == componentToRemove)
+				{
+					// Detach from vector before destroying so its destructor never sees a stale slot
+					std::unique_ptr<HEIN::IComponent> doomed = std::move(*it);
+					m_components.erase(it);
+					doomed.reset();
+					return;
+				}
+			}
 		}
 
 		template <typename T>
 		std::vector<T*> GetComponents()
 		{
 			std::vector<T*> result;
+			if (m_isDestroying) return result;
 			for (std::unique_ptr<HEIN::IComponent>& comp : m_components)
 			{
+				if (!comp) continue;
 				T* target = dynamic_cast<T*>(comp.get());
 				if (target != nullptr)
 				{
@@ -227,8 +254,10 @@ namespace HEIN
 		template <typename T, typename Func>
 		void ForEachComponent(Func&& func)
 		{
+			if (m_isDestroying) return;
 			for (std::unique_ptr<HEIN::IComponent>& comp : m_components)
 			{
+				if (!comp) continue;
 				if (T* target = dynamic_cast<T*>(comp.get()))
 				{
 					func(target);

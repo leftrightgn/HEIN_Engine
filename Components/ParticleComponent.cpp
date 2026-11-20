@@ -629,16 +629,6 @@ namespace HEIN
 				listenID = INVALID_ACTOR_ID;
 			}
 		}
-
-		// - Fallback: Player actor if not an enemy weapon
-		if (listenID == INVALID_ACTOR_ID && m_actorManager != nullptr && m_owner->GetActorType() != ActorType::Enemy)
-		{
-			if (Actor* player = m_actorManager->GetFirstActorByType(ActorType::Player))
-			{
-				listenID = player->GetID();
-			}
-		}
-
 		if (listenID != INVALID_ACTOR_ID && listenID != m_registeredListenID)
 		{
 			Messenger* msg = Messenger::GetInstance();

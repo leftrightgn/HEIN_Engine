@@ -2,6 +2,7 @@
 #include "DamageSystem.h"
 #include "Components/ColliderComponent/ColliderComponent.h"
 #include "Components/DamageDealerComponent.h"
+#include "Components/FactionComponent.h"
 #include "Components/HealthComponent.h"
 #include "Components/SocketAttachmentComponent.h"
 #include "Entities/Actor.h"
@@ -47,13 +48,29 @@ void HEIN::DamageSystem::HandlTriggerHit(const HEIN::TriggerEventPayLoad& payLoa
 		{
 			return;
 		}
+
+		Actor* attacker = actorManager.GetActor(attackerID);
+		if (!attacker) attacker = weaponActor;
+
+		// Skip untargetable victims and prevent friendly fire between allied factions
+		const FactionComponent* attackerFaction = attacker ? attacker->GetComponent<FactionComponent>() : nullptr;
+		const FactionComponent* victimFaction = victimActor->GetComponent<FactionComponent>();
+		if (victimFaction != nullptr && !victimFaction->IsTargetable())
+		{
+			return;
+		}
+		if (attackerFaction != nullptr && attackerFaction->GetHostileMask() != 0u && victimFaction != nullptr)
+		{
+			if (!attackerFaction->IsHostileTo(victimFaction))
+			{
+				return;
+			}
+		}
+
 		// Immediately lock in this victim for the remainder of this swing
 		dealer->RegisterHitActor(victimActor->GetID());
 		dealer->SetLastContactPoint(payLoad.contactPoint);
 		dealer->SetLastContactNormal(payLoad.contactNormal);
-
-		Actor* attacker = actorManager.GetActor(attackerID);
-		if (!attacker) attacker = weaponActor;
 
 		float damage = dealer->GetDamageAmount();
 		bool applyDamage = true;

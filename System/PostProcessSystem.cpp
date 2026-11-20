@@ -21,9 +21,7 @@
 
 namespace HEIN
 {
-	namespace
-	{
-		struct alignas(16) CB_BloomPass
+	struct alignas(16) CB_BloomPass
 		{
 			DirectX::SimpleMath::Vector2 TexelSize;
 			float Threshold;
@@ -140,7 +138,7 @@ namespace HEIN
 			float Padding0;
 		};
 
-		bool LoadOrCompileShaderBytecode(
+		static bool LoadOrCompileShaderBytecode(
 			const wchar_t* csoName,
 			const wchar_t* hlslName,
 			const char* entryPoint,
@@ -197,7 +195,6 @@ namespace HEIN
 
 			return false;
 		}
-	}
 
 	void PostProcessSystem::Initialize(ID3D11Device* device)
 	{

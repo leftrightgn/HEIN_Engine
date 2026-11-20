@@ -104,6 +104,13 @@ namespace HEIN
 
 		std::vector<ActorID> m_pendingDestorys;
 
+		Actor* DuplicateActorHierarchyPass(
+			Actor* sourceActor,
+			ActorID newParentID,
+			ActorRemapTable& remap,
+			std::vector<Actor*>& outClonedActors
+		);
+
 	public:
 
 		ActorManager() = default;

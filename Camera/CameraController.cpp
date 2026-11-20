@@ -656,8 +656,8 @@ void CameraController::OnInspectorGUI(GameContext& gameContext)
 				}
 			}
 
-			// Target-Agnostic Track Generator (Any Boss, Gate, Item, or Landmark)
-			if (ImGui::TreeNode("Generate Track for Scene Entity (Any Boss / Object)"))
+			// Target-Agnostic Track Generator
+			if (ImGui::TreeNode("Generate Track for Scene Entity"))
 			{
 				static int selectedEntityIdx = 0;
 				std::vector<Actor*> candidateActors;
@@ -706,11 +706,14 @@ void CameraController::OnInspectorGUI(GameContext& gameContext)
 						auto* tTrans = target->GetComponent<TransformComponent>();
 						DirectX::SimpleMath::Vector3 viewerPos = m_data.position;
 
-						if (auto* player = gameContext.actorManager->GetFirstActorByType(ActorType::Player))
+						if (gameContext.activeViewerActorID != INVALID_ACTOR_ID)
 						{
-							if (auto* pTrans = player->GetComponent<TransformComponent>())
+							if (auto* viewer = gameContext.actorManager->GetActor(gameContext.activeViewerActorID))
 							{
-								viewerPos = pTrans->GetPosition();
+								if (auto* vTrans = viewer->GetComponent<TransformComponent>())
+								{
+									viewerPos = vTrans->GetPosition();
+								}
 							}
 						}
 
@@ -820,19 +823,15 @@ void CameraController::OnInspectorGUI(GameContext& gameContext)
 				ImGui::SliderFloat("FOV (deg)", &activeWp.fovDegrees, 15.0f, 120.0f, "%.1f deg");
 				ImGui::DragFloat("Duration (s)", &activeWp.duration, 0.1f, 0.1f, 30.0f, "%.2f s");
 
-				if (ImGui::Button("Look at Boss"))
+				if (ImGui::Button("Look at Tracked Target"))
 				{
-					if (gameContext.actorManager)
+					if (gameContext.actorManager && cinematic->GetTargetID() != INVALID_ACTOR_ID)
 					{
-						auto* enemy = gameContext.actorManager->GetFirstActorByType(ActorType::Enemy);
-
-						if (enemy)
+						if (auto* target = gameContext.actorManager->GetActor(cinematic->GetTargetID()))
 						{
-							auto* eTrans = enemy->GetComponent<TransformComponent>();
-
-							if (eTrans)
+							if (auto* tTrans = target->GetComponent<TransformComponent>())
 							{
-								activeWp.lookAtPosition = eTrans->GetPosition() + DirectX::SimpleMath::Vector3(0.0f, 2.5f, 0.0f);
+								activeWp.lookAtPosition = tTrans->GetPosition() + DirectX::SimpleMath::Vector3(0.0f, 2.5f, 0.0f);
 							}
 						}
 					}
@@ -840,19 +839,15 @@ void CameraController::OnInspectorGUI(GameContext& gameContext)
 
 				ImGui::SameLine();
 
-				if (ImGui::Button("Look at Player"))
+				if (ImGui::Button("Look at Active Viewer"))
 				{
-					if (gameContext.actorManager)
+					if (gameContext.actorManager && gameContext.activeViewerActorID != INVALID_ACTOR_ID)
 					{
-						auto* player = gameContext.actorManager->GetFirstActorByType(ActorType::Player);
-
-						if (player)
+						if (auto* viewer = gameContext.actorManager->GetActor(gameContext.activeViewerActorID))
 						{
-							auto* pTrans = player->GetComponent<TransformComponent>();
-
-							if (pTrans)
+							if (auto* vTrans = viewer->GetComponent<TransformComponent>())
 							{
-								activeWp.lookAtPosition = pTrans->GetPosition() + DirectX::SimpleMath::Vector3(0.0f, 1.5f, 0.0f);
+								activeWp.lookAtPosition = vTrans->GetPosition() + DirectX::SimpleMath::Vector3(0.0f, 1.5f, 0.0f);
 							}
 						}
 					}

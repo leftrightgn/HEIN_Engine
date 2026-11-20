@@ -14,9 +14,7 @@ namespace HEIN
 		static const uint32_t DISPLAY_COLLISION_MAX = 200;
 
 		bool m_modelActive;
-
 		bool m_lineActive;
-
 		uint32_t m_collisionMax;
 
 		struct SphereData
@@ -24,7 +22,6 @@ namespace HEIN
 			DirectX::SimpleMath::Vector3 center;
 
 			float radius;
-
 			DirectX::SimpleMath::Color lineColor;
 
 			constexpr SphereData(
@@ -40,7 +37,6 @@ namespace HEIN
 			DirectX::SimpleMath::Vector3 center;
 
 			DirectX::SimpleMath::Vector3 extents;
-
 			DirectX::SimpleMath::Color lineColor;
 
 			constexpr AABBData(
@@ -55,9 +51,7 @@ namespace HEIN
 			DirectX::SimpleMath::Vector3 center;
 
 			DirectX::SimpleMath::Vector3 extents;
-
 			DirectX::SimpleMath::Quaternion rotate;
-
 			DirectX::SimpleMath::Color lineColor;
 
 			constexpr OBBData(
@@ -99,35 +93,20 @@ namespace HEIN
 		};
 
 		std::vector<SphereData> m_spheres;
-
 		std::vector<AABBData> m_aabb;
-
 		std::vector<OBBData> m_obb;
-
 		std::vector<MeshData> m_meshes;
-
 		std::vector<LineSegmentData> m_lineSegments;
-		
 	    std::unique_ptr<DirectX::GeometricPrimitive> m_modelSphere;
-
 		std::unique_ptr<DirectX::GeometricPrimitive> m_modelBox;
-
 		std::unique_ptr<DirectX::NormalMapEffect> m_modelEffect;
-
 		Microsoft::WRL::ComPtr<ID3D11InputLayout> m_modelInputLayout;
-
 		std::unique_ptr<DirectX::BasicEffect> m_meshEffect;
-
 		Microsoft::WRL::ComPtr<ID3D11InputLayout> m_meshInputLayout;
-
 		std::unique_ptr<DirectX::PrimitiveBatch<DirectX::VertexPosition>> m_meshBatch;
-
 		Microsoft::WRL::ComPtr<ID3D11Buffer> m_instancedVB;
-
 		std::unique_ptr<DirectX::PrimitiveBatch<DirectX::VertexPositionColor>> m_primitiveBatch;
-
 		std::unique_ptr<DirectX::BasicEffect> m_lineEffect;
-
 		Microsoft::WRL::ComPtr<ID3D11InputLayout> m_lineInputLayout;
 
 		ID3D11Device* m_device = nullptr;
@@ -177,7 +156,6 @@ namespace HEIN
 		void Clear();
 		void ReleaseDebugMemory();
 		void ReleaseGPUResources();
-
 
 		void QueueSphere(
 			DirectX::BoundingSphere sphere,
@@ -244,10 +222,8 @@ namespace HEIN
 		}
 
 		bool HasQueuedData() const { return !m_lineSegments.empty() || !m_spheres.empty() || !m_aabb.empty() || !m_obb.empty() || !m_meshes.empty(); }
-
 		void SetSolidRenderingEnable(bool active) { m_modelActive = active; }
 
 		void SetWireFrameRenderingEnable(bool active) { m_lineActive = active; }
 	};
-
 }

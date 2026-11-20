@@ -21,7 +21,8 @@ namespace HEIN
         Stamina = 1,
         Dodge = 2,
         Block = 3,
-        Custom = 4
+        Custom = 4,
+        Mana = 5
     };
 
     /**
@@ -92,9 +93,11 @@ namespace HEIN
         bool fillTexMatchesFrame = true;
 
         // Auto-bind: when true, values are automatically synced from data source components.
-        // HP reads from HealthComponent; Stamina (and legacy Dodge/Block) are pushed by game-side CombatBlackBoard.
-        // Custom type always requires manual SetValue().
+        // HP reads from HealthComponent; Stamina / Mana (and legacy Dodge/Block) are pushed by game-side sync handler.
         bool autoBind = true;
+
+        // Optional custom sync key when gaugeType == GaugeType::Custom (or game-defined bindings).
+        std::string customSyncKey;
 
         // Colors
         DirectX::SimpleMath::Vector4 fillColor = { 0.72f, 0.14f, 0.14f, 1.0f };    // Crimson fill
@@ -259,14 +262,17 @@ namespace HEIN
 
         // Visibility
         bool m_isVisible = true;
+        HudVisibilityMode m_visibilityMode = HudVisibilityMode::ActiveViewerOnly;
 
         // --- Range-based activation ---
-        // When the gauge is a child actor of an enemy, it should only appear
-        // when the player is within activationRange of the parent enemy.
+        // When the gauge is attached to an actor with range activation, only show it
+        // when the viewer (activeViewerActorID or m_rangeTargetActorID) is within range.
         bool m_useRangeActivation = true;     // Enable/disable range check
+        uint32_t m_rangeTargetActorID = 0;    // 0 = resolve activeViewerActorID automatically
         float m_activationRange = kDefaultActivationRange;      // Distance in world units
         float m_deactivationRange = kDefaultDeactivationRange;  // Slightly larger to prevent flickering (hysteresis)
         bool m_isInRange = false;             // Runtime state: currently within range?
+        int m_selectedGizmoBarIndex = -1;     // Editor-only: -1 = panel anchor, >= 0 = individual bar
 
         void LoadBarFont(ID3D11Device* device, GaugeBarDef& bar);
         static std::shared_ptr<DirectX::SpriteFont> GetOrCreateFont(ID3D11Device* device, const std::wstring& path);
@@ -293,13 +299,10 @@ namespace HEIN
                                 const DirectX::SimpleMath::Vector3& worldPos,
                                 float& outX, float& outY);
 
-        /** @brief Finds the parent enemy actor via the owner's ParentID. */
+        /** @brief Finds the parent actor via the owner's ParentID. */
         Actor* GetParentActor(GameContext& gameContext);
 
-        /** @brief Finds the Player actor in the scene. */
-        Actor* FindPlayerActor(GameContext& gameContext);
-
-        /** @brief Gets the world position of the parent enemy (or self if no parent). */
+        /** @brief Gets the world position of the parent actor (or self if no parent). */
         DirectX::SimpleMath::Vector3 GetTargetWorldPosition(GameContext& gameContext);
 
         /** @brief Auto-syncs bar values from data source components (HP from HealthComponent). */
@@ -315,6 +318,7 @@ namespace HEIN
 
         // Renders via Draw2D path (2D overlay on top of 3D scene)
         bool Is2D() const override { return true; }
+        bool Is2DGizmo() const override { return true; }
         void Draw2D(GameContext& gameContext) override;
 
         // Also supports Draw() for editor preview
@@ -387,9 +391,23 @@ namespace HEIN
         bool IsVisible() const { return m_isVisible; }
         void SetVisible(bool visible) { m_isVisible = visible; }
 
-        // Range-based activation (for enemy child gauges)
+        HudVisibilityMode GetVisibilityMode() const { return m_visibilityMode; }
+        void SetVisibilityMode(HudVisibilityMode mode) { m_visibilityMode = mode; }
+
+        // Range-based activation (for proximity/overhead gauges)
         bool GetUseRangeActivation() const { return m_useRangeActivation; }
         void SetUseRangeActivation(bool use) { m_useRangeActivation = use; }
+
+        uint32_t GetRangeTargetActorID() const { return m_rangeTargetActorID; }
+        void SetRangeTargetActorID(uint32_t actorID) { m_rangeTargetActorID = actorID; }
+
+        void RemapActorReferences(const ActorRemapTable& remap) override
+        {
+            if (m_rangeTargetActorID != 0)
+            {
+                m_rangeTargetActorID = remap.RemapID(m_rangeTargetActorID);
+            }
+        }
 
         float GetActivationRange() const { return m_activationRange; }
         void SetActivationRange(float range) { m_activationRange = range; }
@@ -397,7 +415,10 @@ namespace HEIN
         float GetDeactivationRange() const { return m_deactivationRange; }
         void SetDeactivationRange(float range) { m_deactivationRange = range; }
 
-        /** @brief Returns true if the player is currently within activation range. */
+        int GetSelectedGizmoBarIndex() const { return m_selectedGizmoBarIndex; }
+        void SetSelectedGizmoBarIndex(int index) { m_selectedGizmoBarIndex = index; }
+
+        /** @brief Returns true if the target viewer is currently within activation range. */
         bool IsInRange() const { return m_isInRange; }
 
         static void ReleaseStaticGPUResources();

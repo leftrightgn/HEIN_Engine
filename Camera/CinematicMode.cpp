@@ -33,7 +33,7 @@ HEIN::CinematicMode::CinematicMode(
 	, m_lastMouseY(0.0f)
 {
 	CinematicTrack defaultTrack;
-	defaultTrack.name = "Boss_Intro";
+	defaultTrack.name = "Default";
 	m_tracks.push_back(defaultTrack);
 }
 
@@ -373,14 +373,6 @@ void HEIN::CinematicMode::GenerateOrbitTrack(
 	m_isPlaying = false;
 }
 
-void HEIN::CinematicMode::SetupBossIntroPreset(
-	const DirectX::SimpleMath::Vector3& bossPos,
-	const DirectX::SimpleMath::Vector3& playerPos
-)
-{
-	GenerateActorRevealTrack("Boss_Intro", bossPos, playerPos);
-}
-
 void HEIN::CinematicMode::ProcessInput(const CameraInputState& input)
 {
 	auto& waypoints = GetWaypoints();
@@ -662,7 +654,7 @@ void HEIN::CinematicMode::DeserializeTracks(const nlohmann::json& data)
 	if (m_tracks.empty())
 	{
 		CinematicTrack defaultTrack;
-		defaultTrack.name = "Boss_Intro";
+		defaultTrack.name = "Default";
 		m_tracks.push_back(defaultTrack);
 	}
 

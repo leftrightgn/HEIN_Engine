@@ -39,6 +39,9 @@ namespace HEIN
 
 		std::unordered_map<std::string, std::unique_ptr<DX::AnimationSDKMESH>> m_animations;
 		std::unordered_map<std::string, std::wstring> m_animationPaths;
+		std::unordered_map<std::string, std::wstring> m_baseAnimationPaths;
+		std::string m_baseAnimSetPath;
+		DX::TranslationRetargetMode m_translationRetargetMode = DX::TranslationRetargetMode::Animation;
 		std::string m_lastError;
 
 		DX::AnimationSDKMESH* m_currentAnimation = nullptr;
@@ -133,6 +136,8 @@ namespace HEIN
 		void PopulateMeshBonePalette(const DirectX::ModelMesh& mesh, DirectX::XMMATRIX* outBones) const;
 		const SkinnedPartComputeResources* FindComputePartResources(const DirectX::ModelMeshPart& part) const;
 		void BindPreSkinnedOutputBuffer(ID3D11DeviceContext* context, const SkinnedPartComputeResources& res, const DirectX::ModelMeshPart& part) const;
+		void LoadAnimationInternal(const std::string& name, const wchar_t* animPath, bool isBaseSetClip);
+		void ReloadAllAnimations();
 
 	public:
 		static void PruneModelCache();
@@ -212,6 +217,11 @@ namespace HEIN
 
 		void LoadAnimation(const std::string& name, const wchar_t* animPath);
 		void RemoveAnimation(const std::string& name);
+		const std::string& GetBaseAnimSetPath() const noexcept { return m_baseAnimSetPath; }
+		void SetBaseAnimSetPath(const std::string& path);
+		DX::TranslationRetargetMode GetTranslationRetargetMode() const noexcept { return m_translationRetargetMode; }
+		void SetTranslationRetargetMode(DX::TranslationRetargetMode mode);
+		void LoadBaseAnimSet(const std::string& animSetPath);
 		void ChangeAnimation(const std::string& name);
 		void CrossfadeAnimation(const std::string& name, float duration, bool forceRestart = false);
 		void SetOverlayAnimation(

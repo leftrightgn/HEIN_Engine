@@ -10,6 +10,7 @@
 #include "Entities/Actor.h"
 #include "Entities/ActorManager.h"
 #include <algorithm>
+#include <cfloat>
 
 namespace HEIN
 {
@@ -17,10 +18,10 @@ void HEIN::PhysicsSystem::UpdateMovement(GameContext& gameContext, HEIN::ActorMa
 {
     // Dynamic terrain collider lookup for ground alignment
     HEIN::TerrainColliderComponent* activeTerrain = nullptr;
-    for (auto& pair : actorManager.GetAllActors())
+    const auto& activeTerrains = actorManager.GetActiveComponents<HEIN::TerrainColliderComponent>();
+    if (!activeTerrains.empty())
     {
-        activeTerrain = pair.second->GetComponent<HEIN::TerrainColliderComponent>();
-        if (activeTerrain) break;
+        activeTerrain = activeTerrains.front();
     }
 
     // Active camera position query for distance-based simulation culling
@@ -70,31 +71,27 @@ void HEIN::PhysicsSystem::UpdateMovement(GameContext& gameContext, HEIN::ActorMa
                 }
             }
 
-            // Query static environment AABB colliders (e.g. stage floor)
-            for (auto& envPair : actorManager.GetAllActors())
+            // Query active static environment AABB colliders (e.g. stage floor)
+            for (HEIN::AABBColliderComponent* aabbComp : actorManager.GetActiveComponents<HEIN::AABBColliderComponent>())
             {
-                if (!envPair.second || !envPair.second->IsActive()) continue;
-                for (auto* aabbComp : envPair.second->GetComponents<HEIN::AABBColliderComponent>())
+                if (!aabbComp || aabbComp->IsTrigger()) continue;
+                if (aabbComp->IsWall()) continue;
+                if (!aabbComp->IsGround() && (aabbComp->GetCollisionLayer() & (HEIN::CollisionLayer::Layer_Environment | HEIN::CollisionLayer::Layer_Default)) == 0) continue;
+
+                const auto& aabb = aabbComp->GetWorldAABB();
+                float minX = aabb.Center.x - aabb.Extents.x;
+                float maxX = aabb.Center.x + aabb.Extents.x;
+                float minZ = aabb.Center.z - aabb.Extents.z;
+                float maxZ = aabb.Center.z + aabb.Extents.z;
+                float topY = aabb.Center.y + aabb.Extents.y;
+                float botY = aabb.Center.y - aabb.Extents.y;
+
+                if (pos.x >= minX && pos.x <= maxX && pos.z >= minZ && pos.z <= maxZ && pos.y >= (botY - 5.0f))
                 {
-                    if (!aabbComp || aabbComp->IsTrigger()) continue;
-                    if (aabbComp->IsWall()) continue;
-                    if (!aabbComp->IsGround() && (aabbComp->GetCollisionLayer() & (HEIN::CollisionLayer::Layer_Environment | HEIN::CollisionLayer::Layer_Default)) == 0) continue;
-
-                    const auto& aabb = aabbComp->GetWorldAABB();
-                    float minX = aabb.Center.x - aabb.Extents.x;
-                    float maxX = aabb.Center.x + aabb.Extents.x;
-                    float minZ = aabb.Center.z - aabb.Extents.z;
-                    float maxZ = aabb.Center.z + aabb.Extents.z;
-                    float topY = aabb.Center.y + aabb.Extents.y;
-                    float botY = aabb.Center.y - aabb.Extents.y;
-
-                    if (pos.x >= minX && pos.x <= maxX && pos.z >= minZ && pos.z <= maxZ && pos.y >= (botY - 5.0f))
+                    if (!foundGround || topY > highestGround)
                     {
-                        if (!foundGround || topY > highestGround)
-                        {
-                            highestGround = topY;
-                            foundGround = true;
-                        }
+                        highestGround = topY;
+                        foundGround = true;
                     }
                 }
             }
@@ -139,7 +136,7 @@ void HEIN::PhysicsSystem::UpdateMovement(GameContext& gameContext, HEIN::ActorMa
         {
             if (rb->UsesGravity() && !wasGrounded)
             {
-                DirectX::SimpleMath::Vector3 gravityForce(0.0f, rb->GRAVITY_FORCE, 0.0f);
+                DirectX::SimpleMath::Vector3 gravityForce(0.0f, rb->GRAVITY_FORCE * rb->GetGravityScale(), 0.0f);
                 rb->m_acceleration += gravityForce;
             }
 
@@ -181,6 +178,8 @@ void HEIN::PhysicsSystem::UpdateCollisions(GameContext& gameContext, HEIN::Actor
         HEIN::Actor* actor = pair.second.get();
         if (!actor || !actor->IsActive()) continue;
 
+        const HEIN::RigidBodyComponent* rb = actor->GetComponent<HEIN::RigidBodyComponent>();
+        const bool isStaticActorNonTriggerBase = (rb == nullptr || rb->isKinematic());
         actor->ForEachComponent<HEIN::ColliderComponent>([&](HEIN::ColliderComponent* col)
         {
             if (!col->IsEnabled()) return;
@@ -190,22 +189,39 @@ void HEIN::PhysicsSystem::UpdateCollisions(GameContext& gameContext, HEIN::Actor
             BroadphaseColliderEntry entry;
             entry.collider = col;
             entry.hasFiniteBounds = col->TryGetWorldBounds(entry.worldBounds);
+            if (entry.hasFiniteBounds)
+            {
+                entry.minX = entry.worldBounds.Center.x - entry.worldBounds.Extents.x;
+                entry.maxX = entry.worldBounds.Center.x + entry.worldBounds.Extents.x;
+            }
+            entry.isStaticNonTrigger = !col->IsTrigger() && isStaticActorNonTriggerBase;
             m_broadphaseColliders.push_back(entry);
         });
     }
+
+    // Sort colliders by world minX so Sweep-and-Prune can exit early once boxes separate on X
+    std::sort(m_broadphaseColliders.begin(), m_broadphaseColliders.end(),
+        [](const BroadphaseColliderEntry& a, const BroadphaseColliderEntry& b)
+        {
+            return a.minX < b.minX;
+        });
 
     std::vector<std::pair<const HEIN::ColliderComponent*, const HEIN::ColliderComponent*>> currentContactSoundPairs;
 
     // Broadphase AABB rejection + narrowphase collision pair detection
     for (size_t i = 0; i < m_broadphaseColliders.size(); ++i)
     {
+        const BroadphaseColliderEntry& entryA = m_broadphaseColliders[i];
+        HEIN::ColliderComponent* colA = entryA.collider;
         for (size_t j = i + 1; j < m_broadphaseColliders.size(); ++j)
         {
-            const BroadphaseColliderEntry& entryA = m_broadphaseColliders[i];
             const BroadphaseColliderEntry& entryB = m_broadphaseColliders[j];
-            HEIN::ColliderComponent* colA = entryA.collider;
-            HEIN::ColliderComponent* colB = entryB.collider;
+            if (entryA.hasFiniteBounds && entryB.hasFiniteBounds && entryB.minX > entryA.maxX)
+            {
+                break;
+            }
 
+            HEIN::ColliderComponent* colB = entryB.collider;
             if (colA->GetOwner() == colB->GetOwner()) continue;
 
             bool aCanHitB = (colA->GetCollisionMask() & colB->GetCollisionLayer()) != 0;
@@ -219,6 +235,7 @@ void HEIN::PhysicsSystem::UpdateCollisions(GameContext& gameContext, HEIN::Actor
             bool wantsContactSound = (aWantsContactSoundWithB || bWantsContactSoundWithA);
 
             if (!physicalOrTriggerPair && !wantsContactSound) continue;
+            if (entryA.isStaticNonTrigger && entryB.isStaticNonTrigger && !wantsContactSound) continue;
 
             if (entryA.hasFiniteBounds && entryB.hasFiniteBounds &&
                 !entryA.worldBounds.Intersects(entryB.worldBounds))

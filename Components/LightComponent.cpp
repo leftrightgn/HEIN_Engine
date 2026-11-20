@@ -124,8 +124,7 @@ void LightComponent::OnInspectorGUI(GameContext& /*gameContext*/) {}
         if (!trans) return;
 
         DirectX::SimpleMath::Vector3 pos = trans->GetWorldMatrix().Translation();
-
-        // 1. Render Physical Self-Luminous HDR Light Sphere into scene HDR target (visible in both game and editor)
+        // - Render Physical Self-Luminous HDR Light Sphere into scene HDR target (visible in both game and editor)
         if (m_showBloomSphere)
         {
             ID3D11Device* device = gameContext.deviceResources.GetD3DDevice();
@@ -158,9 +157,8 @@ void LightComponent::OnInspectorGUI(GameContext& /*gameContext*/) {}
             }
         }
 
-        // 2. Editor-Only Debug Wireframe Rendering
+        // - Editor-Only Debug Wireframe Rendering
         if (!gameContext.isEditorMode) return;
-
         if (gameContext.debugRenderer)
         {
             gameContext.debugRenderer->Begin(view, proj);

@@ -16,12 +16,9 @@
 
 namespace HEIN
 {
-	namespace
+	static float LerpScalar(float a, float b, float t) noexcept
 	{
-		float LerpScalar(float a, float b, float t) noexcept
-		{
-			return a + (b - a) * t;
-		}
+		return a + (b - a) * t;
 	}
 
 	PostProcessSettings PostProcessSettings::Lerp(const PostProcessSettings& a, const PostProcessSettings& b, float t)

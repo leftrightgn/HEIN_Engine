@@ -75,6 +75,7 @@ namespace HEIN
 
 		CameraType GetType() const override { return CameraType::Cinematic; }
 		bool RequiresRelativeMouse() const override { return true; }
+		HEIN::ActorID GetTargetID() const { return m_targetID; }
 
 		// Track Management API
 		size_t GetTrackCount() const { return m_tracks.size(); }
@@ -126,12 +127,6 @@ namespace HEIN
 			float radius = 8.0f,
 			float height = 3.0f,
 			float totalDuration = 6.0f
-		);
-
-		// Backwards-compatible Boss preset wrapper
-		void SetupBossIntroPreset(
-			const DirectX::SimpleMath::Vector3& bossPos,
-			const DirectX::SimpleMath::Vector3& playerPos
 		);
 
 		// Serialization

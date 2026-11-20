@@ -1,16 +1,45 @@
 #pragma once
 #include "Common/json.hpp"
+#include <cstdint>
+#include <string>
+#include <unordered_map>
 
 #ifndef HEIN_WITH_EDITOR
 #define HEIN_WITH_EDITOR 1
 #endif
-
 
 struct GameContext;
 
 namespace HEIN
 {
 	class Actor;
+
+	/**
+	 * @brief Maps source actor IDs and tags to their cloned counterparts during duplication.
+	 */
+	struct ActorRemapTable
+	{
+		std::unordered_map<uint32_t, uint32_t> idMap;
+		std::unordered_map<std::wstring, std::wstring> tagMap;
+
+		bool HasID(uint32_t oldID) const { return idMap.find(oldID) != idMap.end(); }
+
+		// Swap an old actor ID for its newly duplicated copy if it belonged to the cloned tree
+		uint32_t RemapID(uint32_t oldID) const
+		{
+			auto it = idMap.find(oldID);
+			return (it != idMap.end()) ? it->second : oldID;
+		}
+
+		bool HasTag(const std::wstring& oldTag) const { return tagMap.find(oldTag) != tagMap.end(); }
+
+		// Swap an old actor tag for its newly duplicated copy if it belonged to the cloned tree
+		std::wstring RemapTag(const std::wstring& oldTag) const
+		{
+			auto it = tagMap.find(oldTag);
+			return (it != tagMap.end()) ? it->second : oldTag;
+		}
+	};
 
 	/**
 	 * @brief Interface for all components attached to an Actor.
@@ -118,6 +147,9 @@ namespace HEIN
 
 		/** @brief Initializes the component after deserialization. */
 		virtual void InitializeAfterDeserialize(GameContext& /*gameContext*/) {}
+
+		/** @brief Rewires stored actor IDs or tags after an actor hierarchy is duplicated. */
+		virtual void RemapActorReferences(const ActorRemapTable& /*remap*/) {}
 
 		/** @brief Gets the owner Actor. */
 		Actor* GetOwner() const { return m_owner; }

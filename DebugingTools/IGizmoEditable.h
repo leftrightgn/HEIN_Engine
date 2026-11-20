@@ -3,16 +3,23 @@
 
 namespace HEIN
 {
+	enum class HudVisibilityMode
+	{
+		Always = 0,
+		ActiveViewerOnly = 1
+	};
+
 	class IGizmoEditable
 	{
 	public:
+		virtual ~IGizmoEditable() = default;
 
-		~IGizmoEditable() = default;
+		virtual bool Is2DGizmo() const { return false; }
 
 		virtual void DrawGizmo(
 			const DirectX::SimpleMath::Matrix& view,
 			const DirectX::SimpleMath::Matrix& proj,
-			int opertaion,
+			int operation,
 			int mode
 		) = 0;
 	};

@@ -7,7 +7,9 @@
 
 #include "pch.h"
 #include "Animation.h"
+#include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <fstream>
 #include <stdexcept>
 #include <string>
@@ -186,12 +188,14 @@ HRESULT AnimationSDKMESH::Load(_In_z_ const wchar_t* fileName)
 }
 
 // Bind model and bones
-bool AnimationSDKMESH::Bind(const Model& model)
+bool AnimationSDKMESH::Bind(const Model& model, TranslationRetargetMode retargetMode, int rootBoneIndex)
 {
     assert(m_animData && m_animSize > 0);
 
     if (model.bones.empty())
         return false;
+
+    m_retargetMode = retargetMode;
 
     const SDKANIMATION_FILE_HEADER* header = reinterpret_cast<const SDKANIMATION_FILE_HEADER*>(m_animData.get());
     assert(header->Version == SDKMESH_FILE_VERSION);
@@ -232,6 +236,90 @@ bool AnimationSDKMESH::Bind(const Model& model)
             }
             count++;
         }
+    }
+
+    // Cache each target bone's bind translation and scale so non-root bones keep the target skeleton's exact proportions
+    m_bindScales.resize(model.bones.size(), DirectX::XMFLOAT3(1.0f, 1.0f, 1.0f));
+    m_bindTranslations.resize(model.bones.size(), DirectX::XMFLOAT3(0.0f, 0.0f, 0.0f));
+    for (size_t i = 0; i < model.bones.size(); ++i)
+    {
+        XMVECTOR bindScale, bindRot, bindTrans;
+        if (XMMatrixDecompose(&bindScale, &bindRot, &bindTrans, model.boneMatrices[i]))
+        {
+            XMStoreFloat3(&m_bindScales[i], bindScale);
+            XMStoreFloat3(&m_bindTranslations[i], bindTrans);
+        }
+    }
+
+    // Resolve the root/pelvis bone index used to scale whole-body vertical/root motion
+    m_rootBoneIndex = -1;
+    if (rootBoneIndex >= 0 && rootBoneIndex < static_cast<int>(model.bones.size()))
+    {
+        m_rootBoneIndex = rootBoneIndex;
+    }
+    else
+    {
+        auto containsCaseInsensitive = [](const std::wstring& hay, const wchar_t* needle) -> bool
+        {
+            std::wstring h = hay;
+            std::wstring n = needle;
+            for (wchar_t& ch : h) ch = towlower(ch);
+            for (wchar_t& ch : n) ch = towlower(ch);
+            return h.find(n) != std::wstring::npos;
+        };
+        const wchar_t* rootCandidates[] = { L"Hips", L"Pelvis", L"Root" };
+        for (const wchar_t* cand : rootCandidates)
+        {
+            for (size_t i = 0; i < model.bones.size(); ++i)
+            {
+                if (containsCaseInsensitive(model.bones[i].name, cand))
+                {
+                    m_rootBoneIndex = static_cast<int>(i);
+                    break;
+                }
+            }
+            if (m_rootBoneIndex >= 0) break;
+        }
+        if (m_rootBoneIndex < 0)
+        {
+            for (size_t i = 0; i < model.bones.size(); ++i)
+            {
+                if (model.bones[i].parentIndex == DirectX::ModelBone::c_Invalid)
+                {
+                    m_rootBoneIndex = static_cast<int>(i);
+                    break;
+                }
+            }
+        }
+    }
+
+    // Compare total bound child bone lengths between target bind pose and source clip so crouch/jump start poses never skew root scale
+    double targetLenSum = 0.0;
+    double sourceLenSum = 0.0;
+    if (header->NumAnimationKeys > 0)
+    {
+        for (size_t i = 0; i < model.bones.size(); ++i)
+        {
+            if (static_cast<int>(i) == m_rootBoneIndex) continue;
+            if (model.bones[i].parentIndex == DirectX::ModelBone::c_Invalid) continue;
+            const uint32_t track = m_boneToTrack[i];
+            if (track == DirectX::ModelBone::c_Invalid) continue;
+
+            const XMFLOAT3& bt = m_bindTranslations[i];
+            const XMFLOAT3& st = frameData[track].pAnimationData[0].Translation;
+            const float targetLen = std::sqrt(bt.x * bt.x + bt.y * bt.y + bt.z * bt.z);
+            const float sourceLen = std::sqrt(st.x * st.x + st.y * st.y + st.z * st.z);
+            targetLenSum += static_cast<double>(targetLen);
+            sourceLenSum += static_cast<double>(sourceLen);
+        }
+    }
+    if (targetLenSum > 0.001 && sourceLenSum > 0.001)
+    {
+        m_rootTranslationScale = std::clamp(static_cast<float>(targetLenSum / sourceLenSum), 0.25f, 4.0f);
+    }
+    else
+    {
+        m_rootTranslationScale = 1.0f;
     }
 
     // Allocate bone array
@@ -312,6 +400,20 @@ void AnimationSDKMESH::Apply(const DirectX::Model& model, size_t nbones, XMMATRI
             XMVECTOR scale2 = XMLoadFloat3(&data2->Scaling);
             XMVECTOR interpolatedScale = XMVectorLerp(scale1, scale2, lerpFactor);
 
+            // Proportion-safe translation retargeting: scale root translation by skeleton ratio and preserve target child bone lengths
+            if (m_retargetMode == TranslationRetargetMode::SkeletonScaledRoot)
+            {
+                if (static_cast<int>(j) == m_rootBoneIndex)
+                {
+                    interpolatedPosition = XMVectorScale(interpolatedPosition, m_rootTranslationScale);
+                }
+                else if (j < m_bindTranslations.size())
+                {
+                    interpolatedPosition = XMLoadFloat3(&m_bindTranslations[j]);
+                    interpolatedScale = XMLoadFloat3(&m_bindScales[j]);
+                }
+            }
+
             // Fix matrix multiplication order (Scale x Rotation x Translation)
             XMMATRIX scale = XMMatrixScalingFromVector(interpolatedScale);
             XMMATRIX rotation = XMMatrixRotationQuaternion(interpolatedRotation);
@@ -347,6 +449,10 @@ void AnimationSDKMESH::Release()
     m_animData.reset();
     m_boneToTrack.clear();
     m_animBones.reset();
+    m_bindTranslations.clear();
+    m_bindScales.clear();
+    m_rootTranslationScale = 1.0f;
+    m_rootBoneIndex = -1;
 }
 
 DirectX::SimpleMath::Vector3 AnimationSDKMESH::GetRootTranslationAtKey(int boneIndex, uint32_t key) const
@@ -365,7 +471,12 @@ DirectX::SimpleMath::Vector3 AnimationSDKMESH::GetRootTranslationAtKey(int boneI
     uint32_t clampedKey = (key < header->NumAnimationKeys) ? key : (header->NumAnimationKeys - 1);
     const auto* frameData = reinterpret_cast<const SDKANIMATION_FRAME_DATA*>(m_animData.get() + header->AnimationDataOffset);
     const auto* keyData = &frameData[track].pAnimationData[clampedKey];
-    return DirectX::SimpleMath::Vector3(keyData->Translation.x, keyData->Translation.y, keyData->Translation.z);
+    DirectX::SimpleMath::Vector3 result(keyData->Translation.x, keyData->Translation.y, keyData->Translation.z);
+    if (m_retargetMode == TranslationRetargetMode::SkeletonScaledRoot && boneIndex == m_rootBoneIndex)
+    {
+        result *= m_rootTranslationScale;
+    }
+    return result;
 }
 
 DirectX::SimpleMath::Vector3 AnimationSDKMESH::GetRootTranslationAtTime(int boneIndex, double time) const
@@ -387,11 +498,15 @@ DirectX::SimpleMath::Vector3 AnimationSDKMESH::GetRootTranslationAtTime(int bone
     uint32_t tick1 = static_cast<uint32_t>(timeInTicks);
     const auto* frameData = reinterpret_cast<const SDKANIMATION_FRAME_DATA*>(m_animData.get() + header->AnimationDataOffset);
 
+    const float scale = (m_retargetMode == TranslationRetargetMode::SkeletonScaledRoot && boneIndex == m_rootBoneIndex)
+        ? m_rootTranslationScale
+        : 1.0f;
+
     // Clamp to last key (do NOT wrap back to 0 when sampling continuous time within a cycle!)
     if (tick1 >= header->NumAnimationKeys - 1)
     {
         const auto* keyData = &frameData[track].pAnimationData[header->NumAnimationKeys - 1];
-        return DirectX::SimpleMath::Vector3(keyData->Translation.x, keyData->Translation.y, keyData->Translation.z);
+        return DirectX::SimpleMath::Vector3(keyData->Translation.x * scale, keyData->Translation.y * scale, keyData->Translation.z * scale);
     }
 
     uint32_t tick2 = tick1 + 1;
@@ -405,7 +520,7 @@ DirectX::SimpleMath::Vector3 AnimationSDKMESH::GetRootTranslationAtTime(int bone
     DirectX::XMVECTOR p = DirectX::XMVectorLerp(p1, p2, lerpFactor);
     DirectX::SimpleMath::Vector3 result;
     DirectX::XMStoreFloat3(&result, p);
-    return result;
+    return result * scale;
 }
 
 uint32_t AnimationSDKMESH::GetNumAnimationKeys() const

@@ -59,7 +59,10 @@ namespace HEIN
         if (!m_isVisible)
         {
             m_isMagnified = false;
-            const_cast<GameContext&>(gameContext).showColliders = false;
+            auto& mutableCtx = const_cast<GameContext&>(gameContext);
+            mutableCtx.showColliders = false;
+            mutableCtx.previewHudActorID = 0;
+            mutableCtx.showAllCharacterHudsInEditor = false;
             if (gameContext.mainCamera != nullptr && gameContext.isGameViewFocused)
             {
                 gameContext.mainCamera->UpdateMouseMode();
@@ -398,16 +401,13 @@ namespace HEIN
                     {
                         HEIN::Actor* actor = pair.second.get();
                         if (!actor || !actor->IsVisible() || !actor->IsActive()) continue;
-                        auto uiComps = actor->GetComponents<HEIN::UIButtonComponent>();
-                        for (auto* ui : uiComps)
+                        actor->ForEachComponent<HEIN::IComponent>([&](HEIN::IComponent* comp)
                         {
-                            if (ui) ui->Draw(gameContext, DirectX::SimpleMath::Matrix::Identity, mainView, gameProj);
-                        }
-                        auto gaugeComps = actor->GetComponents<HEIN::GaugeComponent>();
-                        for (auto* gauge : gaugeComps)
-                        {
-                            if (gauge) gauge->Draw(gameContext, DirectX::SimpleMath::Matrix::Identity, mainView, gameProj);
-                        }
+                            if (comp && comp->Is2D())
+                            {
+                                comp->Draw2D(gameContext);
+                            }
+                        });
                     }
                 }
             }
@@ -556,16 +556,6 @@ namespace HEIN
 	{
 		return m_projMatrix;
 	}
-
-    void DebugDisplayController::SetDebugTargets(HEIN::ActorID playerID, HEIN::ActorID swordID, HEIN::ActorID axeID, HEIN::ActorID stageID, HEIN::ActorID enemyID)
-    {
-        m_debugPlayerID = playerID;
-        m_debugSwordID = swordID;
-        m_debugStageID = stageID;
-        m_debugEnemyID = enemyID;
-        m_debugAxeID = axeID;
-    }
-
 
 }
 

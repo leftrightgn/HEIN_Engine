@@ -86,7 +86,7 @@ bool HEIN::SlidingDoorComponent::CheckPlayerInteraction(TransformComponent* door
 
 			// Generic trigger check: compare actor type mask (eliminates hardcoded string tags)
 			uint32_t actorTypeBit = 1 << static_cast<uint32_t>(actor->GetActorType());
-			bool canTrigger = (actorTypeBit & m_triggerActorTypeMask) != 0 || (m_triggerActorTypeMask == 1 && actor->GetActorType() == ActorType::Player);
+			bool canTrigger = (actorTypeBit & m_triggerActorTypeMask) != 0;
 
 			if (canTrigger)
 			{

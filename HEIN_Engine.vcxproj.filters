@@ -49,6 +49,9 @@
     <ClCompile Include="Components\GaugeComponent.cpp">
       <Filter>Components</Filter>
     </ClCompile>
+    <ClCompile Include="Components\QuickSlotHUDComponent.cpp">
+      <Filter>Components</Filter>
+    </ClCompile>
     <ClCompile Include="Components\ParticleComponent.cpp">
       <Filter>Components</Filter>
     </ClCompile>
@@ -149,6 +152,9 @@
       <Filter>Common</Filter>
     </ClInclude>
     <ClInclude Include="Components\GaugeComponent.h">
+      <Filter>Components</Filter>
+    </ClInclude>
+    <ClInclude Include="Components\QuickSlotHUDComponent.h">
       <Filter>Components</Filter>
     </ClInclude>
     <ClInclude Include="Components\ParticleComponent.h">

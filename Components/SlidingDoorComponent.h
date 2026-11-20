@@ -31,7 +31,7 @@ namespace HEIN
 		float m_moveSpeed = 3.0f;              // Units per second
 		float m_triggerDistance = 5.0f;        // Distance to player for auto-open
 		bool m_useProximityTrigger = true;     // Open when player approaches
-		uint32_t m_triggerActorTypeMask = 1;   // Mask of ActorTypes that can trigger (1 = Player)
+		uint32_t m_triggerActorTypeMask = (1u << 0) | (1u << 1); // Bitmask of ActorTypes that can trigger proximity open
 		bool m_useCollisionTrigger = true;     // Open when player touches collider
 		bool m_autoClose = true;               // Automatically close when player leaves
 		float m_closeDelay = 2.0f;             // Delay before closing in seconds
@@ -80,6 +80,13 @@ namespace HEIN
 		void OnInspectorGUI(GameContext& gameContext) override;
 		nlohmann::json Serialize() override;
 		void Deserialize(const nlohmann::json& data) override;
+		void RemapActorReferences(const ActorRemapTable& remap) override
+		{
+			if (m_targetActorID != 0)
+			{
+				m_targetActorID = remap.RemapID(m_targetActorID);
+			}
+		}
 
 	private:
 		TransformComponent* ResolveTargetTransform();

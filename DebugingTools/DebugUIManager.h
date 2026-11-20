@@ -12,6 +12,7 @@ namespace HEIN
 	enum class RightPanelMode
 	{
 		Inspector,
+		UIStudio,
 		SceneTransition,
 		PostProcessStudio
 	};
@@ -108,6 +109,7 @@ namespace HEIN
 
 		RightPanelMode GetRightPanelMode() const { return m_rightPanelMode; }
 		void SetRightPanelMode(RightPanelMode mode) { m_rightPanelMode = mode; }
+		void RenderUIStudioPanel(GameContext& gameContext, HEIN::ActorManager& manager);
 		void RenderSceneTransitionPanel(GameContext& gameContext);
 
 		static void GetActiveViewportRect(float& outX, float& outY, float& outW, float& outH);

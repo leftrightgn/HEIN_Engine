@@ -129,5 +129,92 @@ namespace HEIN
 			s_unreal.rightToe = L"ball_r";
 			return s_unreal;
 		}
+
+		struct BoneNameEntry
+		{
+			HumanoidBone bone;
+			const char* name;
+		};
+
+		/**
+		 * @brief Canonical table mapping HumanoidBone enum values to serialized/editor string names.
+		 */
+		static const BoneNameEntry* GetBoneTable(size_t& outCount)
+		{
+			static const BoneNameEntry s_table[] =
+			{
+				{ HumanoidBone::Spine,         "Spine" },
+				{ HumanoidBone::Spine1,        "Spine1" },
+				{ HumanoidBone::Spine2,        "Spine2" },
+				{ HumanoidBone::Neck,          "Neck" },
+				{ HumanoidBone::Head,          "Head" },
+				{ HumanoidBone::LeftShoulder,  "LeftShoulder" },
+				{ HumanoidBone::LeftArm,       "LeftArm" },
+				{ HumanoidBone::LeftForeArm,   "LeftForeArm" },
+				{ HumanoidBone::LeftHand,      "LeftHand" },
+				{ HumanoidBone::RightShoulder, "RightShoulder" },
+				{ HumanoidBone::RightArm,      "RightArm" },
+				{ HumanoidBone::RightForeArm,  "RightForeArm" },
+				{ HumanoidBone::RightHand,     "RightHand" },
+				{ HumanoidBone::Hips,          "Hips" },
+				{ HumanoidBone::LeftUpLeg,     "LeftUpLeg" },
+				{ HumanoidBone::LeftLeg,       "LeftLeg" },
+				{ HumanoidBone::LeftFoot,      "LeftFoot" },
+				{ HumanoidBone::LeftToe,       "LeftToe" },
+				{ HumanoidBone::RightUpLeg,    "RightUpLeg" },
+				{ HumanoidBone::RightLeg,      "RightLeg" },
+				{ HumanoidBone::RightFoot,     "RightFoot" },
+				{ HumanoidBone::RightToe,      "RightToe" },
+				{ HumanoidBone::HeadTop,       "HeadTop" }
+			};
+			outCount = sizeof(s_table) / sizeof(s_table[0]);
+			return s_table;
+		}
+
+		/**
+		 * @brief Returns the canonical string name for a HumanoidBone value.
+		 */
+		static const char* BoneToString(HumanoidBone bone)
+		{
+			size_t count = 0;
+			const BoneNameEntry* table = GetBoneTable(count);
+			for (size_t i = 0; i < count; ++i)
+			{
+				if (table[i].bone == bone) return table[i].name;
+			}
+			return "Spine";
+		}
+
+		/**
+		 * @brief Parses a case-insensitive bone identifier (e.g. "Spine", "RightArm") into HumanoidBone.
+		 */
+		static bool TryParseBoneName(const std::string& name, HumanoidBone& outBone)
+		{
+			if (name.empty()) return false;
+			size_t count = 0;
+			const BoneNameEntry* table = GetBoneTable(count);
+			for (size_t i = 0; i < count; ++i)
+			{
+				const char* entryName = table[i].name;
+				size_t j = 0;
+				while (entryName[j] != '\0' && j < name.size())
+				{
+					const char ca = (entryName[j] >= 'A' && entryName[j] <= 'Z')
+						? static_cast<char>(entryName[j] + ('a' - 'A'))
+						: entryName[j];
+					const char cb = (name[j] >= 'A' && name[j] <= 'Z')
+						? static_cast<char>(name[j] + ('a' - 'A'))
+						: name[j];
+					if (ca != cb) break;
+					++j;
+				}
+				if (entryName[j] == '\0' && j == name.size())
+				{
+					outBone = table[i].bone;
+					return true;
+				}
+			}
+			return false;
+		}
 	};
 }

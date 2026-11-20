@@ -27,19 +27,17 @@
 
 namespace HEIN
 {
-    namespace
-    {
-        ID3D11Device* s_cachedDevice = nullptr;
-        std::unordered_map<std::wstring, Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>> s_fileTextureCache;
-        std::unordered_map<std::wstring, std::wstring> s_aliasToFileKey;
-        Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> s_whiteFallbackSRV;
+    static ID3D11Device* s_cachedDevice = nullptr;
+    static std::unordered_map<std::wstring, Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>> s_fileTextureCache;
+    static std::unordered_map<std::wstring, std::wstring> s_aliasToFileKey;
+    static Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> s_whiteFallbackSRV;
 
-        Microsoft::WRL::ComPtr<ID3D11VertexShader> s_sharedVS;
-        Microsoft::WRL::ComPtr<ID3D11PixelShader> s_sharedPS;
-        Microsoft::WRL::ComPtr<ID3D11SamplerState> s_sharedSampler;
-        std::vector<uint8_t> s_sharedVSBytecode;
+    static Microsoft::WRL::ComPtr<ID3D11VertexShader> s_sharedVS;
+    static Microsoft::WRL::ComPtr<ID3D11PixelShader> s_sharedPS;
+    static Microsoft::WRL::ComPtr<ID3D11SamplerState> s_sharedSampler;
+    static std::vector<uint8_t> s_sharedVSBytecode;
 
-        void EnsureStaticPartInputLayout(
+    static void EnsureStaticPartInputLayout(
             ID3D11Device* device,
             const DirectX::ModelMeshPart& part,
             Microsoft::WRL::ComPtr<ID3D11InputLayout>& inOutLayout)
@@ -87,7 +85,7 @@ namespace HEIN
             }
         }
 
-        std::wstring NormalizeTextureKey(const std::wstring& pathStr)
+        static std::wstring NormalizeTextureKey(const std::wstring& pathStr)
         {
             std::error_code ec;
             std::filesystem::path p(pathStr);
@@ -104,7 +102,7 @@ namespace HEIN
             return norm;
         }
 
-        void EnsureDeviceCacheValid(ID3D11Device* device)
+        static void EnsureDeviceCacheValid(ID3D11Device* device)
         {
             if (s_cachedDevice != device)
             {
@@ -119,7 +117,7 @@ namespace HEIN
             }
         }
 
-        void PruneUnusedCachedTextures()
+        static void PruneUnusedCachedTextures()
         {
             for (auto it = s_fileTextureCache.begin(); it != s_fileTextureCache.end(); )
             {
@@ -153,7 +151,7 @@ namespace HEIN
             }
         }
 
-        bool LoadOrGetCachedFileTexture(
+        static bool LoadOrGetCachedFileTexture(
             ID3D11Device* device,
             const std::wstring& candidatePath,
             const std::wstring& aliasKey,
@@ -223,7 +221,6 @@ namespace HEIN
 
             return false;
         }
-    }
 
     bool TryLoadCachedTextureFile(
         ID3D11Device* device,
@@ -891,7 +888,7 @@ void HEIN::StaticModelComponent::Draw(
             cbLight->FogPadding = 0.0f;
 
             // Ghost effect parameters
-            bool isGhost = m_isGhostMode || (m_owner != nullptr && m_owner->GetActorType() == HEIN::ActorType::Ghost);
+            bool isGhost = m_isGhostMode;
             cbLight->IsGhost = isGhost ? 1 : 0;
             cbLight->GhostColor = m_ghostColor;
             cbLight->GhostRimPower = m_ghostRimPower;
@@ -972,7 +969,7 @@ void HEIN::StaticModelComponent::Draw(
                     context->PSSetSamplers(1, 1, &shadowSampler);
                 }
 
-                bool isGhost = m_isGhostMode || (m_owner != nullptr && m_owner->GetActorType() == HEIN::ActorType::Ghost);
+                bool isGhost = m_isGhostMode;
                 context->RSSetState(gameContext.commonStates.CullNone());
                 if (isGhost)
                 {
@@ -994,7 +991,7 @@ void HEIN::StaticModelComponent::Draw(
             else
             {
                 // Fallback to basic part draw if layout creation failed
-                bool isGhost = m_isGhostMode || (m_owner != nullptr && m_owner->GetActorType() == HEIN::ActorType::Ghost);
+                bool isGhost = m_isGhostMode;
                 context->RSSetState(gameContext.commonStates.CullNone());
                 if (isGhost)
                 {
@@ -1037,7 +1034,7 @@ void HEIN::StaticModelComponent::DrawShadow(
     const DirectX::SimpleMath::Matrix& lightViewProj
 )
 {
-    bool isGhost = m_isGhostMode || (m_owner != nullptr && m_owner->GetActorType() == HEIN::ActorType::Ghost);
+    bool isGhost = m_isGhostMode;
     if (!m_isVisible || !m_model || !m_castShadows || isGhost) return;
 
     ID3D11DeviceContext* context = gameContext.deviceResources.GetD3DDeviceContext();

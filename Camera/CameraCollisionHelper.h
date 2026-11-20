@@ -21,7 +21,8 @@ namespace HEIN
 			const DirectX::SimpleMath::Vector3& rayDir,
 			float maxDistance,
 			float cameraRadius = 1.0f,
-			float minDistance = 2.0f
+			float minDistance = 2.0f,
+			uint32_t occlusionLayerMask = (CollisionLayer::Layer_Default | CollisionLayer::Layer_Environment | CollisionLayer::Layer_Ground | CollisionLayer::Layer_Wall)
 		)
 		{
 			if (manager == nullptr || maxDistance < 0.001f) return maxDistance;
@@ -37,15 +38,12 @@ namespace HEIN
 			{
 				Actor* actor = pair.second.get();
 				if (actor == nullptr || actor->GetID() == ignoredActorID) continue;
-				// Never treat character entities (Player, Enemy, Ghost) as camera-occluding walls
-				if (actor->GetActorType() == ActorType::Player || actor->GetActorType() == ActorType::Enemy || actor->GetActorType() == ActorType::Ghost) continue;
 
 				// Mesh Colliders
 				actor->ForEachComponent<MeshColliderComponent>([&](MeshColliderComponent* mesh)
 				{
 					if (mesh == nullptr || mesh->IsTrigger()) return;
-					uint32_t layer = mesh->GetCollisionLayer();
-					if ((layer & (CollisionLayer::Layer_Player | CollisionLayer::Layer_Enemy | CollisionLayer::Layer_PlayerWeapon | CollisionLayer::Layer_EnemyWeapon)) != 0) return;
+					if ((mesh->GetCollisionLayer() & occlusionLayerMask) == 0) return;
 					mesh->SyncColliderState();
 
 					const auto& triangles = mesh->GetWorldTriangles();
@@ -79,6 +77,7 @@ namespace HEIN
 				actor->ForEachComponent<AABBColliderComponent>([&](AABBColliderComponent* aabb)
 				{
 					if (aabb == nullptr || aabb->IsTrigger()) return;
+					if ((aabb->GetCollisionLayer() & occlusionLayerMask) == 0) return;
 					aabb->SyncColliderState();
 					float hitDist = 0.0f;
 					if (CollisionMath::SweepSphereVsAABB(rayOrigin, rayDir, cameraRadius, aabb->GetWorldAABB(), hitDist))
@@ -98,6 +97,7 @@ namespace HEIN
 				actor->ForEachComponent<OBBColliderComponent>([&](OBBColliderComponent* obb)
 				{
 					if (obb == nullptr || obb->IsTrigger()) return;
+					if ((obb->GetCollisionLayer() & occlusionLayerMask) == 0) return;
 					obb->SyncColliderState();
 					float hitDist = 0.0f;
 					if (CollisionMath::SweepSphereVSOBB(rayOrigin, rayDir, cameraRadius, obb->GetWorldOBB(), hitDist))
@@ -116,7 +116,8 @@ namespace HEIN
 				// Terrain Colliders (Ray Marching approximation)
 				actor->ForEachComponent<TerrainColliderComponent>([&](TerrainColliderComponent* terrain)
 				{
-					if (terrain == nullptr) return;
+					if (terrain == nullptr || terrain->IsTrigger()) return;
+					if ((terrain->GetCollisionLayer() & occlusionLayerMask) == 0) return;
 					
 					float stepSize = 0.5f; // half meter steps
 					float t = minDistance; // Start test at minDistance to avoid false self-occlusion at feet/ground
@@ -151,7 +152,8 @@ namespace HEIN
 			const DirectX::SimpleMath::Vector3& rayOrigin,
 			const DirectX::SimpleMath::Vector3& desiredCamPos,
 			float cameraRadius = 1.0f,
-			float minDistance = 2.0f
+			float minDistance = 2.0f,
+			uint32_t occlusionLayerMask = (CollisionLayer::Layer_Default | CollisionLayer::Layer_Environment | CollisionLayer::Layer_Ground | CollisionLayer::Layer_Wall)
 		)
 		{
 			if (manager == nullptr) return desiredCamPos;
@@ -161,7 +163,7 @@ namespace HEIN
 			if (maxDist < 0.001f) return desiredCamPos;
 
 			DirectX::SimpleMath::Vector3 rayDir = toCamera / maxDist;
-			float safeDist = ResolveOcclusionDistance(manager, ignoredActorID, rayOrigin, rayDir, maxDist, cameraRadius, minDistance);
+			float safeDist = ResolveOcclusionDistance(manager, ignoredActorID, rayOrigin, rayDir, maxDist, cameraRadius, minDistance, occlusionLayerMask);
 
 			return rayOrigin + rayDir * safeDist;
 		}

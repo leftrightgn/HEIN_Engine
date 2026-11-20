@@ -32,6 +32,42 @@ void HEIN::SocketAttachmentComponent::Initialize(HEIN::ActorID targetActorID, co
 	}
 }
 
+void HEIN::SocketAttachmentComponent::RemapActorReferences(const ActorRemapTable& remap)
+{
+	// Re-point socket owner ID and tag to the cloned actor when duplicated together
+	if (!m_socketOwnerTag.empty())
+	{
+		m_socketOwnerTag = remap.RemapTag(m_socketOwnerTag);
+	}
+	if (remap.HasID(m_socketOwnerActorID))
+	{
+		m_socketOwnerActorID = remap.RemapID(m_socketOwnerActorID);
+	}
+	else if (m_actorManager != nullptr && !m_socketOwnerTag.empty())
+	{
+		Actor* target = m_actorManager->GetActorByName(m_socketOwnerTag);
+		if (target)
+		{
+			m_socketOwnerActorID = target->GetID();
+		}
+	}
+	else if (m_owner && m_owner->GetParentID() != HEIN::INVALID_ACTOR_ID)
+	{
+		m_socketOwnerActorID = m_owner->GetParentID();
+		if (m_actorManager)
+		{
+			if (Actor* parent = m_actorManager->GetActor(m_socketOwnerActorID))
+			{
+				m_socketOwnerTag = parent->GetTag();
+			}
+		}
+	}
+	if (m_owner && m_socketOwnerActorID != HEIN::INVALID_ACTOR_ID)
+	{
+		m_owner->SetOwnerID(m_socketOwnerActorID);
+	}
+}
+
 void HEIN::SocketAttachmentComponent::LateUpdate(float /*deltaTime*/)
 {
 	if (m_actorManager == nullptr) return;
@@ -58,17 +94,6 @@ void HEIN::SocketAttachmentComponent::LateUpdate(float /*deltaTime*/)
 		}
 	}
 
-	// Fallback: If still invalid, try to find active Player actor
-	if (m_socketOwnerActorID == HEIN::INVALID_ACTOR_ID && m_owner && m_owner->GetActorType() != ActorType::Enemy)
-	{
-		if (Actor* player = m_actorManager->GetFirstActorByType(ActorType::Player))
-		{
-			m_socketOwnerActorID = player->GetID();
-			m_socketOwnerTag = player->GetTag();
-			m_owner->SetOwnerID(m_socketOwnerActorID);
-		}
-	}
-
 	if (m_socketOwnerActorID == HEIN::INVALID_ACTOR_ID) return;
 
 	HEIN::Actor* targetActor = m_actorManager->GetActor(m_socketOwnerActorID);
@@ -79,16 +104,6 @@ void HEIN::SocketAttachmentComponent::LateUpdate(float /*deltaTime*/)
 		if (m_owner && m_owner->GetParentID() != HEIN::INVALID_ACTOR_ID)
 		{
 			targetActor = m_actorManager->GetActor(m_owner->GetParentID());
-			if (targetActor)
-			{
-				m_socketOwnerActorID = targetActor->GetID();
-				m_socketOwnerTag = targetActor->GetTag();
-				m_owner->SetOwnerID(m_socketOwnerActorID);
-			}
-		}
-		if (targetActor == nullptr && m_owner && m_owner->GetActorType() != ActorType::Enemy)
-		{
-			targetActor = m_actorManager->GetFirstActorByType(ActorType::Player);
 			if (targetActor)
 			{
 				m_socketOwnerActorID = targetActor->GetID();
@@ -114,11 +129,6 @@ void HEIN::SocketAttachmentComponent::LateUpdate(float /*deltaTime*/)
 		if (!m_socketName.empty() && targetSocket->HasSocket(m_socketName))
 		{
 			socketWorld = targetSocket->GetSocketWorldMatrix(m_socketName);
-			foundSocket = true;
-		}
-		else if (targetSocket->HasSocket(L"WeaponSocket"))
-		{
-			socketWorld = targetSocket->GetSocketWorldMatrix(L"WeaponSocket");
 			foundSocket = true;
 		}
 	}

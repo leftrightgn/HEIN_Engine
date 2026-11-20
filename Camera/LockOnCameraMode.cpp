@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "LockOnCameraMode.h"
 #include "CameraCollisionHelper.h"
+#include "Components/FactionComponent.h"
 #include "Components/HealthComponent.h"
 #include "Components/SkinnedModelComponent.h"
 #include "Components/TargetTrackingComponent.h"
@@ -12,14 +13,82 @@
 
 namespace HEIN
 {
+static DirectX::SimpleMath::Vector3 ResolveAnchorOffset(
+	Actor* actor,
+	const DirectX::SimpleMath::Vector3& defaultOffset)
+{
+	if (actor != nullptr)
+	{
+		if (const auto* faction = actor->GetComponent<FactionComponent>())
+		{
+			return faction->GetLockOnOffset();
+		}
+	}
+	return defaultOffset;
+}
+
+static bool IsValidLockOnTarget(Actor* ownerActor, Actor* candidate)
+{
+	if (!candidate || !candidate->IsActive() || candidate == ownerActor)
+	{
+		return false;
+	}
+	if (const auto* health = candidate->GetComponent<HealthComponent>())
+	{
+		if (health->isDead())
+		{
+			return false;
+		}
+	}
+	const auto* candFaction = candidate->GetComponent<FactionComponent>();
+	if (candFaction != nullptr && !candFaction->IsTargetable())
+	{
+		return false;
+	}
+	if (ownerActor != nullptr)
+	{
+		if (const auto* ownerFaction = ownerActor->GetComponent<FactionComponent>())
+		{
+			return ownerFaction->IsHostileTo(candFaction);
+		}
+	}
+	return candidate->GetComponent<HealthComponent>() != nullptr;
+}
+
+template <typename Fn>
+static void ForEachLockOnCandidate(ActorManager* manager, Actor* ownerActor, Fn&& fn)
+{
+	if (!manager) return;
+	if (ownerActor != nullptr && ownerActor->GetComponent<FactionComponent>() != nullptr)
+	{
+		// Fast path: check only active actors carrying FactionComponent instead of every prop/wall
+		for (FactionComponent* candFaction : manager->GetActiveComponents<FactionComponent>())
+		{
+			if (candFaction && candFaction->GetOwner())
+			{
+				fn(candFaction->GetOwner());
+			}
+		}
+		return;
+	}
+
+	for (const auto& [id, actorPtr] : manager->GetAllActors())
+	{
+		if (actorPtr)
+		{
+			fn(actorPtr.get());
+		}
+	}
+}
+
 HEIN::LockOnCameraMode::LockOnCameraMode(
 	HEIN::ActorManager* manager,
-	HEIN::ActorID playerID,
+	HEIN::ActorID ownerID,
 	HEIN::ActorID targetID,
 	float freq
 )
 	: m_manager(manager)
-	, m_playerID(playerID)
+	, m_ownerID(ownerID)
 	, m_targetID(targetID)
 	, m_currentPosition(DirectX::SimpleMath::Vector3::Zero)
 	, m_positionVelocity(DirectX::SimpleMath::Vector3::Zero)
@@ -54,47 +123,39 @@ void HEIN::LockOnCameraMode::OnEnter(CameraData& data)
 
 	if (m_manager != nullptr)
 	{
-		HEIN::Actor* activePlayer = m_manager->GetActor(m_playerID);
-		if (!activePlayer) activePlayer = m_manager->GetFirstActorByType(HEIN::ActorType::Player);
-		if (activePlayer && activePlayer->GetActorType() == HEIN::ActorType::Ghost)
+		HEIN::Actor* activeOwner = m_manager->GetActor(m_ownerID);
+		if (activeOwner != nullptr)
 		{
-			return;
-		}
-		if (m_playerID == HEIN::INVALID_ACTOR_ID || m_manager->GetActor(m_playerID) == nullptr)
-		{
-			HEIN::Actor* player = m_manager->GetFirstActorByType(HEIN::ActorType::Player);
-			if (player) m_playerID = player->GetID();
+			if (const auto* ownerSkinned = activeOwner->GetComponent<SkinnedModelComponent>())
+			{
+				if (ownerSkinned->IsGhostMode())
+				{
+					return;
+				}
+			}
 		}
 
 		if (m_targetID == HEIN::INVALID_ACTOR_ID || m_manager->GetActor(m_targetID) == nullptr)
 		{
-			HEIN::Actor* enemy = m_manager->GetFirstActorByType(HEIN::ActorType::Enemy);
-			if (enemy)
-			{
-				m_targetID = enemy->GetID();
-			}
-			else
-			{
-				m_targetID = FindNextAutoTarget();
-			}
+			m_targetID = FindNextAutoTarget();
 		}
 
 		if (m_targetID != HEIN::INVALID_ACTOR_ID)
 		{
-			HEIN::Actor* player = m_manager->GetActor(m_playerID);
+			HEIN::Actor* ownerActor = m_manager->GetActor(m_ownerID);
 			HEIN::Actor* target = m_manager->GetActor(m_targetID);
-			if (player != nullptr)
+			if (ownerActor != nullptr)
 			{
-				auto* tracking = player->GetComponent<TargetTrackingComponent>();
+				auto* tracking = ownerActor->GetComponent<TargetTrackingComponent>();
 				if (tracking != nullptr)
 				{
 					tracking->SetLockedOn(true);
 					tracking->SetTargetID(m_targetID);
 				}
 			}
-			if (player != nullptr && target != nullptr)
+			if (ownerActor != nullptr && target != nullptr)
 			{
-				auto* pTrans = player->GetComponent<TransformComponent>();
+				auto* pTrans = ownerActor->GetComponent<TransformComponent>();
 				auto* tTrans = target->GetComponent<TransformComponent>();
 				if (pTrans != nullptr && tTrans != nullptr)
 				{
@@ -141,15 +202,10 @@ void HEIN::LockOnCameraMode::OnExit(CameraData& /*data*/)
 {
 	if (m_manager != nullptr)
 	{
-		HEIN::Actor* player = m_manager->GetActor(m_playerID);
-		if (!player)
+		HEIN::Actor* ownerActor = m_manager->GetActor(m_ownerID);
+		if (ownerActor != nullptr)
 		{
-			player = m_manager->GetFirstActorByType(HEIN::ActorType::Player);
-			if (!player) player = m_manager->GetFirstActorByType(HEIN::ActorType::Ghost);
-		}
-		if (player != nullptr)
-		{
-			if (auto* tracking = player->GetComponent<TargetTrackingComponent>())
+			if (auto* tracking = ownerActor->GetComponent<TargetTrackingComponent>())
 			{
 				tracking->SetLockedOn(false);
 				tracking->SetTargetID(HEIN::INVALID_ACTOR_ID);
@@ -180,10 +236,10 @@ void HEIN::LockOnCameraMode::ProcessInput(const CameraInputState& input)
 
 			if (m_manager != nullptr)
 			{
-				HEIN::Actor* player = m_manager->GetActor(m_playerID);
-				if (player != nullptr)
+				HEIN::Actor* ownerActor = m_manager->GetActor(m_ownerID);
+				if (ownerActor != nullptr)
 				{
-					auto* tracking = player->GetComponent<TargetTrackingComponent>();
+					auto* tracking = ownerActor->GetComponent<TargetTrackingComponent>();
 					if (tracking != nullptr)
 					{
 						tracking->SetTargetID(newTarget);
@@ -202,17 +258,13 @@ void HEIN::LockOnCameraMode::Update(CameraData& outData, float deltaTime, ICamer
 		if (m_switchCooldown < 0.0f) m_switchCooldown = 0.0f;
 	}
 
-	HEIN::Actor* playerActor = m_manager ? m_manager->GetActor(m_playerID) : nullptr;
-	if (playerActor == nullptr && m_manager != nullptr)
+	HEIN::Actor* ownerActor = m_manager ? m_manager->GetActor(m_ownerID) : nullptr;
+	const auto* ownerSkinned = ownerActor ? ownerActor->GetComponent<SkinnedModelComponent>() : nullptr;
+	if (ownerActor == nullptr || !ownerActor->IsActive() || (ownerSkinned && ownerSkinned->IsGhostMode()))
 	{
-		playerActor = m_manager->GetFirstActorByType(HEIN::ActorType::Player);
-		if (playerActor) m_playerID = playerActor->GetID();
-	}
-	if (playerActor == nullptr || playerActor->GetActorType() == HEIN::ActorType::Ghost)
-	{
-		if (playerActor != nullptr)
+		if (ownerActor != nullptr)
 		{
-			if (auto* tracking = playerActor->GetComponent<TargetTrackingComponent>())
+			if (auto* tracking = ownerActor->GetComponent<TargetTrackingComponent>())
 			{
 				tracking->SetLockedOn(false);
 			}
@@ -222,21 +274,13 @@ void HEIN::LockOnCameraMode::Update(CameraData& outData, float deltaTime, ICamer
 	}
 
 	HEIN::Actor* targetActor = m_manager ? m_manager->GetActor(m_targetID) : nullptr;
-	if (targetActor == nullptr && m_manager != nullptr)
+	if (targetActor == nullptr && m_manager != nullptr && m_autoRetargetOnDeath)
 	{
-		targetActor = m_manager->GetFirstActorByType(HEIN::ActorType::Enemy);
-		if (targetActor)
+		HEIN::ActorID nextTarget = FindNextAutoTarget();
+		if (nextTarget != HEIN::INVALID_ACTOR_ID)
 		{
-			m_targetID = targetActor->GetID();
-		}
-		else if (m_autoRetargetOnDeath)
-		{
-			HEIN::ActorID nextTarget = FindNextAutoTarget();
-			if (nextTarget != HEIN::INVALID_ACTOR_ID)
-			{
-				m_targetID = nextTarget;
-				targetActor = m_manager->GetActor(m_targetID);
-			}
+			m_targetID = nextTarget;
+			targetActor = m_manager->GetActor(m_targetID);
 		}
 	}
 
@@ -250,8 +294,8 @@ void HEIN::LockOnCameraMode::Update(CameraData& outData, float deltaTime, ICamer
 		return;
 	}
 
-	auto* targetHealth = targetActor->GetComponent<HealthComponent>();
-	if (targetHealth && targetHealth->isDead())
+	// Re-check validity every frame so death, locks, or faction swaps immediately drop or switch targets
+	if (!IsValidLockOnTarget(ownerActor, targetActor))
 	{
 		if (m_autoRetargetOnDeath)
 		{
@@ -261,9 +305,9 @@ void HEIN::LockOnCameraMode::Update(CameraData& outData, float deltaTime, ICamer
 				m_targetID = nextTarget;
 				targetActor = m_manager->GetActor(m_targetID);
 				m_switchCooldown = 0.35f;
-				if (playerActor != nullptr)
+				if (ownerActor != nullptr)
 				{
-					auto* tracking = playerActor->GetComponent<TargetTrackingComponent>();
+					auto* tracking = ownerActor->GetComponent<TargetTrackingComponent>();
 					if (tracking != nullptr)
 					{
 						tracking->SetTargetID(nextTarget);
@@ -285,13 +329,13 @@ void HEIN::LockOnCameraMode::Update(CameraData& outData, float deltaTime, ICamer
 
 	m_invalidFrames = 0;
 
-	if (auto* tracking = playerActor->GetComponent<TargetTrackingComponent>())
+	if (auto* tracking = ownerActor->GetComponent<TargetTrackingComponent>())
 	{
 		tracking->SetLockedOn(true);
 		tracking->SetTargetID(m_targetID);
 	}
 
-	HEIN::TransformComponent* playerTrans = playerActor->GetComponent<HEIN::TransformComponent>();
+	HEIN::TransformComponent* playerTrans = ownerActor->GetComponent<HEIN::TransformComponent>();
 	HEIN::TransformComponent* targetTrans = targetActor->GetComponent<HEIN::TransformComponent>();
 	if (!playerTrans || !targetTrans)
 	{
@@ -361,10 +405,12 @@ void HEIN::LockOnCameraMode::Update(CameraData& outData, float deltaTime, ICamer
 		+ (orbitRight * 2.5f);
 
 	// Occlusion resolution against level geometry
-	DirectX::SimpleMath::Vector3 focusOrigin = playerPos + DirectX::SimpleMath::Vector3(0.0f, 8.0f, 0.0f);
+	const DirectX::SimpleMath::Vector3 ownerAnchorOffset = ResolveAnchorOffset(ownerActor, DirectX::SimpleMath::Vector3(0.0f, 8.0f, 0.0f));
+	const DirectX::SimpleMath::Vector3 targetAnchorOffset = ResolveAnchorOffset(targetActor, DirectX::SimpleMath::Vector3(0.0f, 10.0f, 0.0f));
+	DirectX::SimpleMath::Vector3 focusOrigin = playerPos + ownerAnchorOffset;
 	desiredPosition = CameraCollisionHelper::ResolveOcclusion(
 		m_manager,
-		m_playerID,
+		m_ownerID,
 		focusOrigin,
 		desiredPosition,
 		0.5f,
@@ -381,7 +427,7 @@ void HEIN::LockOnCameraMode::Update(CameraData& outData, float deltaTime, ICamer
 
 	DirectX::SimpleMath::Vector3 safePosition = CameraCollisionHelper::ResolveOcclusion(
 		m_manager,
-		m_playerID,
+		m_ownerID,
 		focusOrigin,
 		m_currentPosition,
 		0.5f,
@@ -390,10 +436,10 @@ void HEIN::LockOnCameraMode::Update(CameraData& outData, float deltaTime, ICamer
 
 	outData.position = safePosition;
 
-	// Generic framing anchor: look toward mid-upper body between player and target
-	DirectX::SimpleMath::Vector3 playerAnchor = playerPos + DirectX::SimpleMath::Vector3(0.0f, 8.0f, 0.0f);
-	DirectX::SimpleMath::Vector3 targetAnchor = targetPos + DirectX::SimpleMath::Vector3(0.0f, 10.0f, 0.0f);
-	DirectX::SimpleMath::Vector3 targetLookPos = DirectX::SimpleMath::Vector3::Lerp(playerAnchor, targetAnchor, 0.65f);
+	// Generic framing anchor: look toward mid-upper body between owner and target
+	DirectX::SimpleMath::Vector3 ownerAnchor = playerPos + ownerAnchorOffset;
+	DirectX::SimpleMath::Vector3 targetAnchor = targetPos + targetAnchorOffset;
+	DirectX::SimpleMath::Vector3 targetLookPos = DirectX::SimpleMath::Vector3::Lerp(ownerAnchor, targetAnchor, 0.65f);
 
 	// Temporal low-pass filter on look-at target to eliminate animation jitter
 	if (!m_isLookTargetInitialized)
@@ -429,52 +475,42 @@ HEIN::ActorID HEIN::LockOnCameraMode::FindNextAutoTarget() const
 {
 	if (!m_manager) return HEIN::INVALID_ACTOR_ID;
 
-	HEIN::Actor* player = m_manager->GetActor(m_playerID);
-	if (!player)
-	{
-		player = m_manager->GetFirstActorByType(HEIN::ActorType::Player);
-		if (!player) player = m_manager->GetFirstActorByType(HEIN::ActorType::Ghost);
-	}
-	if (!player) return HEIN::INVALID_ACTOR_ID;
+	HEIN::Actor* ownerActor = m_manager->GetActor(m_ownerID);
+	if (!ownerActor) return HEIN::INVALID_ACTOR_ID;
 
-	auto* playerTrans = player->GetComponent<TransformComponent>();
-	if (!playerTrans) return HEIN::INVALID_ACTOR_ID;
+	auto* ownerTrans = ownerActor->GetComponent<TransformComponent>();
+	if (!ownerTrans) return HEIN::INVALID_ACTOR_ID;
 
-	DirectX::SimpleMath::Vector3 playerPos = playerTrans->GetPosition();
+	DirectX::SimpleMath::Vector3 ownerPos = ownerTrans->GetPosition();
 	HEIN::ActorID bestCandidateID = HEIN::INVALID_ACTOR_ID;
 	float minDistance = MAX_LOCK_RANGE;
 
-	bool currentTargetAlive = false;
+	bool currentTargetValid = false;
 	if (m_targetID != HEIN::INVALID_ACTOR_ID)
 	{
 		if (HEIN::Actor* curr = m_manager->GetActor(m_targetID))
 		{
-			auto* h = curr->GetComponent<HealthComponent>();
-			if (!h || !h->isDead()) currentTargetAlive = true;
+			currentTargetValid = IsValidLockOnTarget(ownerActor, curr);
 		}
 	}
 
-	const auto& allActors = m_manager->GetAllActors();
-	for (const auto& [id, actorPtr] : allActors)
+	ForEachLockOnCandidate(m_manager, ownerActor, [&](Actor* candidate)
 	{
-		if (!actorPtr || actorPtr.get() == player) continue;
-		if (currentTargetAlive && id == m_targetID) continue;
-		if (actorPtr->GetActorType() != HEIN::ActorType::Enemy) continue;
+		const ActorID id = candidate->GetID();
+		if (currentTargetValid && id == m_targetID) return;
+		if (!IsValidLockOnTarget(ownerActor, candidate)) return;
 
-		auto* health = actorPtr->GetComponent<HealthComponent>();
-		if (health && health->isDead()) continue;
-
-		auto* candidateTrans = actorPtr->GetComponent<TransformComponent>();
-		if (!candidateTrans) continue;
+		auto* candidateTrans = candidate->GetComponent<TransformComponent>();
+		if (!candidateTrans) return;
 
 		DirectX::SimpleMath::Vector3 candidatePos = candidateTrans->GetPosition();
-		float dist = (candidatePos - playerPos).Length();
+		float dist = (candidatePos - ownerPos).Length();
 		if (dist < minDistance)
 		{
 			minDistance = dist;
 			bestCandidateID = id;
 		}
-	}
+	});
 
 	return bestCandidateID;
 }
@@ -483,18 +519,18 @@ HEIN::ActorID HEIN::LockOnCameraMode::FindSwitchTarget(float flickDirection) con
 {
 	if (!m_manager) return HEIN::INVALID_ACTOR_ID;
 
-	HEIN::Actor* player = m_manager->GetActor(m_playerID);
+	HEIN::Actor* ownerActor = m_manager->GetActor(m_ownerID);
 	HEIN::Actor* currentTarget = m_manager->GetActor(m_targetID);
-	if (!player || !currentTarget) return HEIN::INVALID_ACTOR_ID;
+	if (!ownerActor || !currentTarget) return HEIN::INVALID_ACTOR_ID;
 
-	auto* playerTrans = player->GetComponent<TransformComponent>();
+	auto* ownerTrans = ownerActor->GetComponent<TransformComponent>();
 	auto* currTargetTrans = currentTarget->GetComponent<TransformComponent>();
-	if (!playerTrans || !currTargetTrans) return HEIN::INVALID_ACTOR_ID;
+	if (!ownerTrans || !currTargetTrans) return HEIN::INVALID_ACTOR_ID;
 
-	DirectX::SimpleMath::Vector3 playerPos = playerTrans->GetPosition();
+	DirectX::SimpleMath::Vector3 ownerPos = ownerTrans->GetPosition();
 	DirectX::SimpleMath::Vector3 currTargetPos = currTargetTrans->GetPosition();
 
-	DirectX::SimpleMath::Vector3 toCurrTarget = currTargetPos - playerPos;
+	DirectX::SimpleMath::Vector3 toCurrTarget = currTargetPos - ownerPos;
 	toCurrTarget.y = 0.0f;
 	if (toCurrTarget.LengthSquared() < 0.001f) return HEIN::INVALID_ACTOR_ID;
 	toCurrTarget.Normalize();
@@ -505,31 +541,28 @@ HEIN::ActorID HEIN::LockOnCameraMode::FindSwitchTarget(float flickDirection) con
 	HEIN::ActorID bestCandidateID = HEIN::INVALID_ACTOR_ID;
 	float bestScore = FLT_MAX;
 
-	const auto& allActors = m_manager->GetAllActors();
-	for (const auto& [id, actorPtr] : allActors)
+	ForEachLockOnCandidate(m_manager, ownerActor, [&](Actor* candidate)
 	{
-		if (!actorPtr || actorPtr.get() == player || id == m_targetID) continue;
-		if (actorPtr->GetActorType() != HEIN::ActorType::Enemy) continue;
+		const ActorID id = candidate->GetID();
+		if (id == m_targetID) return;
+		if (!IsValidLockOnTarget(ownerActor, candidate)) return;
 
-		auto* health = actorPtr->GetComponent<HealthComponent>();
-		if (health && health->isDead()) continue;
-
-		auto* candidateTrans = actorPtr->GetComponent<TransformComponent>();
-		if (!candidateTrans) continue;
+		auto* candidateTrans = candidate->GetComponent<TransformComponent>();
+		if (!candidateTrans) return;
 
 		DirectX::SimpleMath::Vector3 candidatePos = candidateTrans->GetPosition();
-		DirectX::SimpleMath::Vector3 toCandidate = candidatePos - playerPos;
+		DirectX::SimpleMath::Vector3 toCandidate = candidatePos - ownerPos;
 		float dist = toCandidate.Length();
-		if (dist > MAX_LOCK_RANGE) continue;
+		if (dist > MAX_LOCK_RANGE) return;
 
 		toCandidate.y = 0.0f;
-		if (toCandidate.LengthSquared() < 0.001f) continue;
+		if (toCandidate.LengthSquared() < 0.001f) return;
 		toCandidate.Normalize();
 
 		float lateralDot = toCandidate.Dot(camRight);
 
-		if (flickDirection > 0.0f && lateralDot <= 0.05f) continue;
-		if (flickDirection < 0.0f && lateralDot >= -0.05f) continue;
+		if (flickDirection > 0.0f && lateralDot <= 0.05f) return;
+		if (flickDirection < 0.0f && lateralDot >= -0.05f) return;
 
 		float score = dist - std::abs(lateralDot) * 15.0f;
 		if (score < bestScore)
@@ -537,7 +570,7 @@ HEIN::ActorID HEIN::LockOnCameraMode::FindSwitchTarget(float flickDirection) con
 			bestScore = score;
 			bestCandidateID = id;
 		}
-	}
+	});
 
 	return bestCandidateID;
 }
@@ -567,19 +600,19 @@ void HEIN::LockOnCameraMode::SetTargetID(HEIN::ActorID target)
 	m_targetID = target;
 	if (m_manager != nullptr && m_targetID != HEIN::INVALID_ACTOR_ID)
 	{
-		HEIN::Actor* player = m_manager->GetActor(m_playerID);
+		HEIN::Actor* ownerActor = m_manager->GetActor(m_ownerID);
 		HEIN::Actor* targetActor = m_manager->GetActor(m_targetID);
-		if (player != nullptr)
+		if (ownerActor != nullptr)
 		{
-			if (auto* tracking = player->GetComponent<TargetTrackingComponent>())
+			if (auto* tracking = ownerActor->GetComponent<TargetTrackingComponent>())
 			{
 				tracking->SetLockedOn(true);
 				tracking->SetTargetID(m_targetID);
 			}
 		}
-		if (!m_isInitialized && player != nullptr && targetActor != nullptr)
+		if (!m_isInitialized && ownerActor != nullptr && targetActor != nullptr)
 		{
-			auto* pTrans = player->GetComponent<TransformComponent>();
+			auto* pTrans = ownerActor->GetComponent<TransformComponent>();
 			auto* tTrans = targetActor->GetComponent<TransformComponent>();
 			if (pTrans != nullptr && tTrans != nullptr)
 			{
@@ -597,7 +630,7 @@ void HEIN::LockOnCameraMode::SetTargetID(HEIN::ActorID target)
 
 HEIN::ActorID HEIN::LockOnCameraMode::FindBestLockOnTarget(
 	HEIN::ActorManager* manager,
-	HEIN::ActorID playerID,
+	HEIN::ActorID ownerID,
 	const DirectX::SimpleMath::Vector3& camPos,
 	const DirectX::SimpleMath::Vector3& camForward,
 	float maxRange
@@ -605,18 +638,14 @@ HEIN::ActorID HEIN::LockOnCameraMode::FindBestLockOnTarget(
 {
 	if (!manager) return HEIN::INVALID_ACTOR_ID;
 
-	HEIN::Actor* player = manager->GetActor(playerID);
-	if (!player)
-	{
-		player = manager->GetFirstActorByType(HEIN::ActorType::Player);
-	}
+	HEIN::Actor* ownerActor = manager->GetActor(ownerID);
 
-	DirectX::SimpleMath::Vector3 playerPos = camPos;
-	if (player != nullptr)
+	DirectX::SimpleMath::Vector3 ownerPos = camPos;
+	if (ownerActor != nullptr)
 	{
-		if (auto* pTrans = player->GetComponent<TransformComponent>())
+		if (auto* pTrans = ownerActor->GetComponent<TransformComponent>())
 		{
-			playerPos = pTrans->GetPosition();
+			ownerPos = pTrans->GetPosition();
 		}
 	}
 
@@ -633,37 +662,32 @@ HEIN::ActorID HEIN::LockOnCameraMode::FindBestLockOnTarget(
 	HEIN::ActorID bestTargetID = HEIN::INVALID_ACTOR_ID;
 	float bestScore = FLT_MAX;
 
-	const auto& allActors = manager->GetAllActors();
-	for (const auto& [id, actorPtr] : allActors)
+	ForEachLockOnCandidate(manager, ownerActor, [&](Actor* candidate)
 	{
-		if (!actorPtr || !actorPtr->IsActive() || actorPtr.get() == player) continue;
-		if (actorPtr->GetActorType() != HEIN::ActorType::Enemy) continue;
+		if (!IsValidLockOnTarget(ownerActor, candidate)) return;
 
-		auto* health = actorPtr->GetComponent<HealthComponent>();
-		if (health && health->isDead()) continue;
-
-		auto* candidateTrans = actorPtr->GetComponent<TransformComponent>();
-		if (!candidateTrans) continue;
+		auto* candidateTrans = candidate->GetComponent<TransformComponent>();
+		if (!candidateTrans) return;
 
 		DirectX::SimpleMath::Vector3 candidatePos = candidateTrans->GetPosition();
-		float dist = (candidatePos - playerPos).Length();
-		if (dist > maxRange) continue;
+		float dist = (candidatePos - ownerPos).Length();
+		if (dist > maxRange) return;
 
-		DirectX::SimpleMath::Vector3 targetCenter = candidatePos + DirectX::SimpleMath::Vector3(0.0f, 10.0f, 0.0f);
+		DirectX::SimpleMath::Vector3 targetCenter = candidatePos + ResolveAnchorOffset(candidate, DirectX::SimpleMath::Vector3(0.0f, 10.0f, 0.0f));
 		DirectX::SimpleMath::Vector3 toTargetFromCam = targetCenter - camPos;
-		if (toTargetFromCam.LengthSquared() < 0.001f) continue;
+		if (toTargetFromCam.LengthSquared() < 0.001f) return;
 		toTargetFromCam.Normalize();
 
 		float dot = toTargetFromCam.Dot(camForwardNorm);
-		if (dot < 0.15f) continue;
+		if (dot < 0.15f) return;
 
 		float score = (1.0f - dot) * 2.0f + (dist / std::max(maxRange, 1.0f)) * 0.35f;
 		if (score < bestScore)
 		{
 			bestScore = score;
-			bestTargetID = id;
+			bestTargetID = candidate->GetID();
 		}
-	}
+	});
 
 	return bestTargetID;
 }

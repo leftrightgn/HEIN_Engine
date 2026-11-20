@@ -81,6 +81,8 @@ namespace HEIN
         bool m_wasMouseDown = false;
         bool m_isClicked = false;
         bool m_isVisible = true;
+        bool m_wasRenderedLastFrame = true;
+        HudVisibilityMode m_hudVisibilityMode = HudVisibilityMode::Always;
 
         // Keyboard keys (ImGuiKey values) that also activate this button. Empty = mouse only.
         std::vector<int> m_submitKeys;
@@ -123,6 +125,7 @@ namespace HEIN
             const DirectX::SimpleMath::Matrix& proj) override;
 
         bool Is2D() const override { return true; }
+        bool Is2DGizmo() const override { return true; }
         void Draw2D(GameContext& gameContext) override;
 
         std::string GetComponentName() const override { return "UIButtonComponent"; }
@@ -194,6 +197,9 @@ namespace HEIN
 
         bool IsVisible() const { return m_isVisible; }
         void SetVisible(bool visible) { m_isVisible = visible; }
+
+        HudVisibilityMode GetHudVisibilityMode() const { return m_hudVisibilityMode; }
+        void SetHudVisibilityMode(HudVisibilityMode mode) { m_hudVisibilityMode = mode; }
 
         const std::vector<int>& GetSubmitKeys() const { return m_submitKeys; }
         void SetSubmitKeys(const std::vector<int>& keys) { m_submitKeys = keys; }

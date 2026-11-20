@@ -27,6 +27,7 @@ namespace HEIN
 		std::string GetComponentName() const override { return "SocketAttachmentComponent"; }
 		nlohmann::json Serialize() override;
 		void Deserialize(const nlohmann::json& data) override;
+		void RemapActorReferences(const ActorRemapTable& remap) override;
 		void OnInspectorGUI(GameContext& gameContext) override;
 
 
