@@ -238,8 +238,9 @@ bool AnimationSDKMESH::Bind(const Model& model, TranslationRetargetMode retarget
         }
     }
 
-    // Cache each target bone's bind translation and scale so non-root bones keep the target skeleton's exact proportions
+    // Cache each target bone's bind TRS so non-root bones keep the target skeleton's exact proportions
     m_bindScales.resize(model.bones.size(), DirectX::XMFLOAT3(1.0f, 1.0f, 1.0f));
+    m_bindRotations.resize(model.bones.size(), DirectX::XMFLOAT4(0.0f, 0.0f, 0.0f, 1.0f));
     m_bindTranslations.resize(model.bones.size(), DirectX::XMFLOAT3(0.0f, 0.0f, 0.0f));
     for (size_t i = 0; i < model.bones.size(); ++i)
     {
@@ -247,6 +248,7 @@ bool AnimationSDKMESH::Bind(const Model& model, TranslationRetargetMode retarget
         if (XMMatrixDecompose(&bindScale, &bindRot, &bindTrans, model.boneMatrices[i]))
         {
             XMStoreFloat3(&m_bindScales[i], bindScale);
+            XMStoreFloat4(&m_bindRotations[i], XMQuaternionNormalize(bindRot));
             XMStoreFloat3(&m_bindTranslations[i], bindTrans);
         }
     }
@@ -432,6 +434,111 @@ void AnimationSDKMESH::Apply(const DirectX::Model& model, size_t nbones, XMMATRI
     //}
 }
 
+_Use_decl_annotations_
+void AnimationSDKMESH::SampleLocalTRSAtTime(
+    const DirectX::Model& model,
+    double time,
+    bool looping,
+    size_t nbones,
+    HEIN::BoneTRS* outBones
+) const
+{
+    if (!m_animData || m_animSize == 0 || !outBones || nbones == 0 || model.bones.empty())
+    {
+        return;
+    }
+
+    const SDKANIMATION_FILE_HEADER* header = reinterpret_cast<const SDKANIMATION_FILE_HEADER*>(m_animData.get());
+    const SDKANIMATION_FRAME_DATA* frameData = reinterpret_cast<const SDKANIMATION_FRAME_DATA*>(m_animData.get() + header->AnimationDataOffset);
+
+    float timeInTicks = static_cast<float>(header->AnimationFPS) * static_cast<float>(time);
+    if (timeInTicks < 0.0f) timeInTicks = 0.0f;
+
+    uint32_t tick1 = 0;
+    uint32_t tick2 = 0;
+    float lerpFactor = 0.0f;
+
+    if (!looping && header->NumAnimationKeys > 0 && timeInTicks >= static_cast<float>(header->NumAnimationKeys - 1))
+    {
+        tick1 = header->NumAnimationKeys - 1;
+        tick2 = tick1;
+        lerpFactor = 0.0f;
+    }
+    else
+    {
+        tick1 = static_cast<uint32_t>(timeInTicks) % header->NumAnimationKeys;
+        tick2 = (tick1 + 1 < header->NumAnimationKeys) ? (tick1 + 1) : (looping ? 0 : tick1);
+        lerpFactor = timeInTicks - std::floor(timeInTicks);
+    }
+
+    const size_t safeCount = (std::min)({ nbones, model.bones.size(), m_boneToTrack.size() });
+    for (size_t j = 0; j < safeCount; ++j)
+    {
+        if (m_boneToTrack[j] == ModelBone::c_Invalid)
+        {
+            if (j < m_bindTranslations.size() && j < m_bindRotations.size() && j < m_bindScales.size())
+            {
+                outBones[j].translation = DirectX::SimpleMath::Vector3(m_bindTranslations[j]);
+                outBones[j].rotation = DirectX::SimpleMath::Quaternion(m_bindRotations[j]);
+                outBones[j].scale = DirectX::SimpleMath::Vector3(m_bindScales[j]);
+            }
+            else
+            {
+                outBones[j] = HEIN::BoneTRS::FromMatrix(model.boneMatrices[j]);
+            }
+            continue;
+        }
+
+        const SDKANIMATION_FRAME_DATA* frame = &frameData[m_boneToTrack[j]];
+        const SDKANIMATION_DATA* data1 = &frame->pAnimationData[tick1];
+        const SDKANIMATION_DATA* data2 = &frame->pAnimationData[tick2];
+
+        XMVECTOR position1 = XMLoadFloat3(&data1->Translation);
+        XMVECTOR position2 = XMLoadFloat3(&data2->Translation);
+        XMVECTOR interpolatedPosition = XMVectorLerp(position1, position2, lerpFactor);
+
+        // Enforce shortest-arc hemisphere check before SLERP so bones never flip 360 degrees.
+        XMVECTOR q1 = XMQuaternionNormalize(XMLoadFloat4(&data1->Orientation));
+        XMVECTOR q2 = XMQuaternionNormalize(XMLoadFloat4(&data2->Orientation));
+        if (XMVectorGetX(XMVector4Dot(q1, q2)) < 0.0f)
+        {
+            q2 = XMVectorNegate(q2);
+        }
+        XMVECTOR interpolatedRotation = XMQuaternionNormalize(XMQuaternionSlerp(q1, q2, lerpFactor));
+
+        XMVECTOR scale1 = XMLoadFloat3(&data1->Scaling);
+        XMVECTOR scale2 = XMLoadFloat3(&data2->Scaling);
+        XMVECTOR interpolatedScale = XMVectorLerp(scale1, scale2, lerpFactor);
+
+        if (m_retargetMode == TranslationRetargetMode::SkeletonScaledRoot)
+        {
+            if (static_cast<int>(j) == m_rootBoneIndex)
+            {
+                interpolatedPosition = XMVectorScale(interpolatedPosition, m_rootTranslationScale);
+            }
+            else if (j < m_bindTranslations.size() && j < m_bindScales.size())
+            {
+                interpolatedPosition = XMLoadFloat3(&m_bindTranslations[j]);
+                interpolatedScale = XMLoadFloat3(&m_bindScales[j]);
+            }
+        }
+
+        XMStoreFloat3(&outBones[j].translation, interpolatedPosition);
+        XMStoreFloat4(&outBones[j].rotation, interpolatedRotation);
+        XMStoreFloat3(&outBones[j].scale, interpolatedScale);
+    }
+}
+
+_Use_decl_annotations_
+void AnimationSDKMESH::SampleLocalTRS(
+    const DirectX::Model& model,
+    size_t nbones,
+    HEIN::BoneTRS* outBones
+) const
+{
+    SampleLocalTRSAtTime(model, m_animTime, m_isLooping, nbones, outBones);
+}
+
 // Apply skin matrix (apply inverse bind pose matrix to prevent deformation)
 void AnimationSDKMESH::ApplySkinMatrix(const DirectX::Model& model, size_t nbones, DirectX::XMMATRIX* outSkinningBones)
 {
@@ -450,6 +557,7 @@ void AnimationSDKMESH::Release()
     m_boneToTrack.clear();
     m_animBones.reset();
     m_bindTranslations.clear();
+    m_bindRotations.clear();
     m_bindScales.clear();
     m_rootTranslationScale = 1.0f;
     m_rootBoneIndex = -1;

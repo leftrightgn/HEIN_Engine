@@ -678,6 +678,9 @@
   <ItemGroup />
   <ItemGroup />
   <ItemGroup>
+    <ClInclude Include="Animation\AnimationTypes.h" />
+    <ClInclude Include="Animation\Inertializer.h" />
+    <ClInclude Include="Animation\PoseBlender.h" />
     <ClInclude Include="BehaviourTree\BTNode.h" />
     <ClInclude Include="BehaviourTree\BTSelector.h" />
     <ClInclude Include="BehaviourTree\BTSequence.h" />
@@ -749,6 +752,9 @@
     <ClInclude Include="Scene\SceneManager.h" />
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="Animation\AnimationTypes.cpp" />
+    <ClCompile Include="Animation\Inertializer.cpp" />
+    <ClCompile Include="Animation\PoseBlender.cpp" />
     <ClCompile Include="BehaviourTree\BTSelector.cpp" />
     <ClCompile Include="BehaviourTree\BTSequence.cpp" />
     <ClCompile Include="Camera\CameraController.cpp" />

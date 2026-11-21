@@ -1,4 +1,7 @@
 #pragma once
+#include "../Animation/AnimationTypes.h"
+#include "../Animation/Inertializer.h"
+#include "../Animation/PoseBlender.h"
 #include "../Common/SkeletonProfile.h"
 #include "../Common/StringUtils.h"
 #include "IComponent.h"
@@ -20,13 +23,23 @@ namespace HEIN
 		// Model And Animation Data 
 		DirectX::ModelBone::TransformArray m_drawBones;
 		DirectX::ModelBone::TransformArray m_skinBones;
-		DirectX::ModelBone::TransformArray m_targetBones;
-		DirectX::ModelBone::TransformArray m_shapShotBones;
-
-		DirectX::ModelBone::TransformArray m_blendedLocalBones;
-		DirectX::ModelBone::TransformArray m_snapshotLocalBones;
 		DirectX::ModelBone::TransformArray m_composedLocalBones;
-		DirectX::ModelBone::TransformArray m_overlaySnapshotLocalBones;
+
+		// Pre-allocated TRS pose buffers and inertialization state (zero per-frame heap allocs)
+		AnimationPose m_basePose;
+		AnimationPose m_targetPose;
+		AnimationPose m_snapshotPose;
+		AnimationPose m_overlayPose;
+		AnimationPose m_overlaySnapshotPose;
+		AnimationPose m_overlayBlendPose;
+		AnimationPose m_additivePose;
+		AnimationPose m_additiveRefPose;
+		AnimationPose m_additiveDeltaPose;
+		AnimationPose m_finalPose;
+		Inertializer m_inertializer;
+		bool m_useInertialization = true;
+		bool m_hasEvaluatedPose = false;
+		std::vector<int> m_cachedParentIndices;
 		//DX::AnimationSDKMESH m_animation;
 		static std::shared_ptr<DirectX::EffectFactory> s_fxFactory;
 
@@ -40,6 +53,12 @@ namespace HEIN
 		std::unordered_map<std::string, std::unique_ptr<DX::AnimationSDKMESH>> m_animations;
 		std::unordered_map<std::string, std::wstring> m_animationPaths;
 		std::unordered_map<std::string, std::wstring> m_baseAnimationPaths;
+		std::vector<DX::AnimationSDKMESH*> m_clipSlots;
+		std::unordered_map<std::string, uint16_t> m_clipNameToSlot;
+		uint32_t m_animSetVersion = 1;
+		std::vector<BoneMaskAsset> m_boneMasks;
+		std::unordered_map<std::string, uint16_t> m_maskNameToSlot;
+		uint32_t m_maskVersion = 1;
 		std::string m_baseAnimSetPath;
 		DX::TranslationRetargetMode m_translationRetargetMode = DX::TranslationRetargetMode::Animation;
 		std::string m_lastError;
@@ -50,7 +69,7 @@ namespace HEIN
 		DX::AnimationSDKMESH* m_overlayAnimation = nullptr;
 		std::string m_overlayAnimationName;
 		HumanoidBone m_overlaySplitBone = HumanoidBone::Spine;
-		std::vector<uint8_t> m_overlayBoneMask;
+		BoneMaskAsset m_overlayMaskAsset;
 		bool m_overlayMaskDirty = true;
 		bool m_overlayActive = false;
 		bool m_overlayHasBlend = false;
@@ -58,6 +77,12 @@ namespace HEIN
 		float m_overlayWeight = 0.0f;
 		float m_overlayBlendTimer = 0.0f;
 		float m_overlayBlendDuration = 0.15f;
+
+		DX::AnimationSDKMESH* m_additiveAnimation = nullptr;
+		std::string m_additiveAnimationName;
+		MaskHandle m_additiveMaskHandle;
+		float m_additiveWeight = 0.0f;
+		bool m_additiveRotationOnlyChildren = true;
 
 		bool m_isVisible = true;
 		bool m_isBlending = false;
@@ -103,8 +128,8 @@ namespace HEIN
 			bool& inOutHasPrev
 		);
 
-		void LockRootBone(
-			DirectX::XMMATRIX* localBones,
+		void LockRootBoneTRS(
+			AnimationPose& pose,
 			int rootIdx,
 			const DirectX::SimpleMath::Vector3& initialPos
 		);
@@ -138,6 +163,10 @@ namespace HEIN
 		void BindPreSkinnedOutputBuffer(ID3D11DeviceContext* context, const SkinnedPartComputeResources& res, const DirectX::ModelMeshPart& part) const;
 		void LoadAnimationInternal(const std::string& name, const wchar_t* animPath, bool isBaseSetClip);
 		void ReloadAllAnimations();
+		void RebuildClipSlots();
+		void ResizePoseBuffers(size_t boneCount);
+		void CaptureFinalPoseSnapshot(AnimationPose& outPose) const;
+		void CrossfadeAnimationInternal(DX::AnimationSDKMESH* requestedAnim, float duration, bool forceRestart);
 
 	public:
 		static void PruneModelCache();
@@ -224,6 +253,16 @@ namespace HEIN
 		void LoadBaseAnimSet(const std::string& animSetPath);
 		void ChangeAnimation(const std::string& name);
 		void CrossfadeAnimation(const std::string& name, float duration, bool forceRestart = false);
+		void CrossfadeAnimation(ClipHandle handle, float duration, bool forceRestart = false);
+		ClipHandle GetClipHandle(const std::string& name) const;
+		uint32_t GetAnimSetVersion() const noexcept { return m_animSetVersion; }
+		MaskHandle RegisterBoneMask(const std::string& name, const BoneMaskAsset& mask);
+		MaskHandle RegisterSubtreeBoneMask(const std::string& name, int rootBoneIndex, float weight = 1.0f);
+		MaskHandle GetMaskHandle(const std::string& name) const;
+		const BoneMaskAsset* ResolveBoneMask(MaskHandle handle) const;
+		bool IsInertializationEnabled() const noexcept { return m_useInertialization; }
+		void SetUseInertialization(bool enable);
+		void ResetInertializer() { m_inertializer.Reset(); }
 		void SetOverlayAnimation(
 			const std::string& name,
 			float blendDuration,
@@ -232,6 +271,14 @@ namespace HEIN
 			bool forceRestart = false
 		);
 		void ClearOverlayAnimation(float blendDuration = 0.15f);
+		void SetAdditiveAnimation(
+			const std::string& name,
+			float weight,
+			bool looping = true,
+			const std::string& maskName = "",
+			bool rotationOnlyChildren = true
+		);
+		void ClearAdditiveAnimation();
 		void RebuildOverlayMask(HumanoidBone splitBone = HumanoidBone::Spine);
 		bool IsOverlayActive() const { return m_overlayActive || m_overlayWeight > 0.001f; }
 		const std::string& GetOverlayAnimationName() const { return m_overlayAnimationName; }
@@ -252,7 +299,15 @@ namespace HEIN
 			return m_currentAnimation ? static_cast<float>(m_currentAnimation->GetEndTime()) : 0.0f;
 		}
 
-		void SetVisible(bool visible) { m_isVisible = visible; }
+		void SetVisible(bool visible)
+		{
+			if (!m_isVisible && visible)
+			{
+				m_inertializer.Reset();
+				m_skinningDirty = true;
+			}
+			m_isVisible = visible;
+		}
 		bool IsVisible() const { return m_isVisible; }
 
 		// Ghost Effect API
@@ -309,10 +364,6 @@ namespace HEIN
 			if (m_hasComposedLocalBones)
 			{
 				return reinterpret_cast<const DirectX::SimpleMath::Matrix*>(m_composedLocalBones.get());
-			}
-			if (m_isBlending)
-			{
-				return reinterpret_cast<const DirectX::SimpleMath::Matrix*>(m_blendedLocalBones.get());
 			}
 			if (m_currentAnimation)
 			{

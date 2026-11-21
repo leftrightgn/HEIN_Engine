@@ -296,6 +296,9 @@
     </Filter>
   </ItemGroup>
   <ItemGroup>
+    <Filter Include="Animation">
+      <UniqueIdentifier>{2a6b7318-8c4f-4d8e-9b41-4c2f9e8a1b30}</UniqueIdentifier>
+    </Filter>
     <Filter Include="DirectXTK_Utilities">
       <UniqueIdentifier>{c86a2feb-a710-4e0f-8e6f-fabd949787bc}</UniqueIdentifier>
     </Filter>
@@ -370,6 +373,15 @@
     <None Include="packages.config" />
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="Animation\AnimationTypes.h">
+      <Filter>Animation</Filter>
+    </ClInclude>
+    <ClInclude Include="Animation\Inertializer.h">
+      <Filter>Animation</Filter>
+    </ClInclude>
+    <ClInclude Include="Animation\PoseBlender.h">
+      <Filter>Animation</Filter>
+    </ClInclude>
     <ClInclude Include="BehaviourTree\BTNode.h">
       <Filter>BehaviourTree</Filter>
     </ClInclude>
@@ -567,6 +579,15 @@
     </ClInclude>
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="Animation\AnimationTypes.cpp">
+      <Filter>Animation</Filter>
+    </ClCompile>
+    <ClCompile Include="Animation\Inertializer.cpp">
+      <Filter>Animation</Filter>
+    </ClCompile>
+    <ClCompile Include="Animation\PoseBlender.cpp">
+      <Filter>Animation</Filter>
+    </ClCompile>
     <ClCompile Include="BehaviourTree\BTSelector.cpp">
       <Filter>BehaviourTree</Filter>
     </ClCompile>

@@ -11,6 +11,7 @@
 
 #include "Model.h"
 #include "SimpleMath.h"
+#include "../Animation/AnimationTypes.h"
 #include <DirectXMath.h>
 #include <memory>
 #include <utility>
@@ -88,6 +89,19 @@ namespace DX
         void Update(float delta);
         // Apply bone transformations
         void Apply(const DirectX::Model& model, size_t nbones, _Out_writes_(nbones) DirectX::XMMATRIX* boneTransforms) const;
+        // Sample native local TRS pose without matrix conversions
+        void SampleLocalTRSAtTime(
+            const DirectX::Model& model,
+            double time,
+            bool looping,
+            size_t nbones,
+            _Out_writes_(nbones) HEIN::BoneTRS* outBones
+        ) const;
+        void SampleLocalTRS(
+            const DirectX::Model& model,
+            size_t nbones,
+            _Out_writes_(nbones) HEIN::BoneTRS* outBones
+        ) const;
         // Apply skin matrix
         void ApplySkinMatrix(const DirectX::Model& model, size_t nbones, DirectX::XMMATRIX* outSkinningBones);
 
@@ -118,6 +132,7 @@ namespace DX
         int m_rootBoneIndex = -1;
         float m_rootTranslationScale = 1.0f;
         std::vector<DirectX::XMFLOAT3> m_bindTranslations;
+        std::vector<DirectX::XMFLOAT4> m_bindRotations;
         std::vector<DirectX::XMFLOAT3> m_bindScales;
     };
 
