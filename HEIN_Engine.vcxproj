@@ -679,7 +679,9 @@
   <ItemGroup />
   <ItemGroup>
     <ClInclude Include="Animation\AnimationTypes.h" />
+    <ClInclude Include="Animation\DirectionalLocomotionPoseSource.h" />
     <ClInclude Include="Animation\Inertializer.h" />
+    <ClInclude Include="Animation\IPoseSource.h" />
     <ClInclude Include="Animation\PoseBlender.h" />
     <ClInclude Include="BehaviourTree\BTNode.h" />
     <ClInclude Include="BehaviourTree\BTSelector.h" />
@@ -701,6 +703,7 @@
     <ClInclude Include="System\PhysicsSystem.h" />
     <ClInclude Include="Common\SkeletonProfile.h" />
     <ClInclude Include="Common\StepTimer.h" />
+    <ClInclude Include="Components\AnimatorComponent.h" />
     <ClInclude Include="Components\BoneLinkComponent.h" />
     <ClInclude Include="Components\IComponent.h" />
     <ClInclude Include="Components\RigidBodyComponent.h" />
@@ -753,6 +756,7 @@
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="Animation\AnimationTypes.cpp" />
+    <ClCompile Include="Animation\DirectionalLocomotionPoseSource.cpp" />
     <ClCompile Include="Animation\Inertializer.cpp" />
     <ClCompile Include="Animation\PoseBlender.cpp" />
     <ClCompile Include="BehaviourTree\BTSelector.cpp" />
@@ -770,6 +774,7 @@
     <ClCompile Include="Common\EventManager.cpp" />
     <ClCompile Include="Common\InputManager.cpp" />
     <ClCompile Include="System\PhysicsSystem.cpp" />
+    <ClCompile Include="Components\AnimatorComponent.cpp" />
     <ClCompile Include="Components\BoneLinkComponent.cpp" />
     <ClCompile Include="Components\RigidBodyComponent.cpp" />
     <ClCompile Include="Components\SkinnedModelComponent.cpp" />

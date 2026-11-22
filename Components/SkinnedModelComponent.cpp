@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "SkinnedModelComponent.h"
+#include "AnimatorComponent.h"
 #include "FogComponent.h"
 #include "LightComponent.h"
 #include "TransformComponent.h"
@@ -1454,6 +1455,15 @@ namespace HEIN
 		const size_t boneCount = m_model->bones.size();
 		if (boneCount == 0) return;
 
+		// Let AnimatorComponent evaluate its active IPoseSource right before clip sampling so zero 1-frame lag occurs.
+		if (m_owner != nullptr && m_isVisible)
+		{
+			if (auto* animator = m_owner->GetComponent<AnimatorComponent>())
+			{
+				animator->DriveModel(this, deltaTime);
+			}
+		}
+
 		m_hasComposedLocalBones = false;
 
 		int rootIdx = m_enableRootMotion ? GetRootBoneIndex() : -1;
@@ -2623,6 +2633,44 @@ namespace HEIN
 		if (!handle.IsValid() || handle.version != m_animSetVersion) return;
 		if (handle.index >= m_clipSlots.size()) return;
 		CrossfadeAnimationInternal(m_clipSlots[handle.index], duration, forceRestart);
+	}
+
+	void SkinnedModelComponent::ApplyPoseSourceCommand(const PoseSourceCommand& command)
+	{
+		if (!command.hasCommand || !command.clip.IsValid()) return;
+		if (command.clip.version != m_animSetVersion) return;
+		if (command.clip.index >= m_clipSlots.size()) return;
+
+		DX::AnimationSDKMESH* requestedAnim = m_clipSlots[command.clip.index];
+		if (!requestedAnim) return;
+
+		if (command.seekTime >= 0.0f)
+		{
+			const bool clipChanged = (m_currentAnimation != requestedAnim);
+			m_currentAnimation = requestedAnim;
+			m_currentAnimation->SetLooping(!command.forceRestart);
+			m_currentAnimation->SetAnimTime(static_cast<double>(command.seekTime));
+			m_targetAnimation = nullptr;
+			m_isBlending = false;
+			m_blendFromSnapshot = false;
+			ResetRootMotionTracking();
+			if (m_enableRootMotion && m_currentAnimation)
+			{
+				const int rootIdx = GetRootBoneIndex();
+				if (rootIdx >= 0)
+				{
+					m_initialRootTranslation = m_currentAnimation->GetRootTranslationAtKey(rootIdx, 0);
+				}
+			}
+			if (m_useInertialization && (clipChanged || command.blendDuration > 0.0001f))
+			{
+				m_inertializer.RequestTransition(command.blendDuration > 0.0f ? command.blendDuration : 0.14f);
+			}
+			m_skinningDirty = true;
+			return;
+		}
+
+		CrossfadeAnimationInternal(requestedAnim, command.blendDuration, command.forceRestart);
 	}
 
 	ClipHandle SkinnedModelComponent::GetClipHandle(const std::string& name) const

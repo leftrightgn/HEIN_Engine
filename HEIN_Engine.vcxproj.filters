@@ -376,7 +376,13 @@
     <ClInclude Include="Animation\AnimationTypes.h">
       <Filter>Animation</Filter>
     </ClInclude>
+    <ClInclude Include="Animation\DirectionalLocomotionPoseSource.h">
+      <Filter>Animation</Filter>
+    </ClInclude>
     <ClInclude Include="Animation\Inertializer.h">
+      <Filter>Animation</Filter>
+    </ClInclude>
+    <ClInclude Include="Animation\IPoseSource.h">
       <Filter>Animation</Filter>
     </ClInclude>
     <ClInclude Include="Animation\PoseBlender.h">
@@ -432,6 +438,9 @@
     </ClInclude>
     <ClInclude Include="Common\StepTimer.h">
       <Filter>Common</Filter>
+    </ClInclude>
+    <ClInclude Include="Components\AnimatorComponent.h">
+      <Filter>Components</Filter>
     </ClInclude>
     <ClInclude Include="Components\BoneLinkComponent.h">
       <Filter>Components</Filter>
@@ -582,6 +591,9 @@
     <ClCompile Include="Animation\AnimationTypes.cpp">
       <Filter>Animation</Filter>
     </ClCompile>
+    <ClCompile Include="Animation\DirectionalLocomotionPoseSource.cpp">
+      <Filter>Animation</Filter>
+    </ClCompile>
     <ClCompile Include="Animation\Inertializer.cpp">
       <Filter>Animation</Filter>
     </ClCompile>
@@ -623,6 +635,9 @@
     </ClCompile>
     <ClCompile Include="Common\InputManager.cpp">
       <Filter>Common</Filter>
+    </ClCompile>
+    <ClCompile Include="Components\AnimatorComponent.cpp">
+      <Filter>Components</Filter>
     </ClCompile>
     <ClCompile Include="Components\BoneLinkComponent.cpp">
       <Filter>Components</Filter>

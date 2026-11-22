@@ -2,6 +2,7 @@
 #include "Entities/Actor.h"
 #include "Entities/ActorManager.h"
 #include "Camera/CameraController.h"
+#include "Components/AnimatorComponent.h"
 #include "Components/BoneLinkComponent.h"
 #include "Components/ColliderComponent/AABBColliderComponent.h"
 #include "Components/ColliderComponent/CapsuleColliderComponent.h"
@@ -112,6 +113,7 @@ namespace HEIN
 			RegisterComponent<HealthComponent>("HealthComponent");
 			RegisterComponent<RigidBodyComponent>("RigidBodyComponent");
 			RegisterComponent<SkinnedModelComponent>("SkinnedModelComponent");
+			RegisterComponent<AnimatorComponent>("AnimatorComponent");
 			RegisterComponent<TargetTrackingComponent>("TargetTrackingComponent");
 			RegisterComponent<StaticModelComponent>("StaticModelComponent");
 			RegisterComponent<BoneLinkComponent>("BoneLinkComponent");

@@ -1,6 +1,7 @@
 #pragma once
 #include "../Animation/AnimationTypes.h"
 #include "../Animation/Inertializer.h"
+#include "../Animation/IPoseSource.h"
 #include "../Animation/PoseBlender.h"
 #include "../Common/SkeletonProfile.h"
 #include "../Common/StringUtils.h"
@@ -254,6 +255,7 @@ namespace HEIN
 		void ChangeAnimation(const std::string& name);
 		void CrossfadeAnimation(const std::string& name, float duration, bool forceRestart = false);
 		void CrossfadeAnimation(ClipHandle handle, float duration, bool forceRestart = false);
+		void ApplyPoseSourceCommand(const PoseSourceCommand& command);
 		ClipHandle GetClipHandle(const std::string& name) const;
 		uint32_t GetAnimSetVersion() const noexcept { return m_animSetVersion; }
 		MaskHandle RegisterBoneMask(const std::string& name, const BoneMaskAsset& mask);
