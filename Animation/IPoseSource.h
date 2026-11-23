@@ -15,6 +15,19 @@ namespace HEIN
 		bool hasCommand = false;
 	};
 
+	// Read-only runtime pose snapshot passed to pose sources for continuity-aware matching.
+	struct PoseQueryContext
+	{
+		const AnimationPose* currentPose = nullptr;
+		const int* parentBoneIndices = nullptr;
+		size_t boneCount = 0;
+		ClipHandle currentClip;
+		float currentAnimTime = 0.0f;
+		float currentClipDuration = 0.0f;
+		bool currentClipLooping = true;
+		DirectX::SimpleMath::Vector3 actorScale = DirectX::SimpleMath::Vector3::One;
+	};
+
 	// Pluggable locomotion strategy interface allowing any genre or solver without engine coupling.
 	class IPoseSource
 	{
@@ -27,6 +40,7 @@ namespace HEIN
 			const LocomotionIntent& intent,
 			const DirectX::SimpleMath::Vector3& actorForward,
 			const DirectX::SimpleMath::Vector3& actorRight,
+			const PoseQueryContext& context,
 			PoseSourceCommand& outCommand
 		) = 0;
 		virtual const char* GetTypeName() const noexcept = 0;

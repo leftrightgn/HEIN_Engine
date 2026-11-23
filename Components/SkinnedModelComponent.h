@@ -55,6 +55,7 @@ namespace HEIN
 		std::unordered_map<std::string, std::wstring> m_animationPaths;
 		std::unordered_map<std::string, std::wstring> m_baseAnimationPaths;
 		std::vector<DX::AnimationSDKMESH*> m_clipSlots;
+		std::vector<std::string> m_clipSlotNames;
 		std::unordered_map<std::string, uint16_t> m_clipNameToSlot;
 		uint32_t m_animSetVersion = 1;
 		std::vector<BoneMaskAsset> m_boneMasks;
@@ -116,11 +117,16 @@ namespace HEIN
 		float m_rootBoneLocalDeltaY = 0.0f;
 		bool m_hasPrevRootTranslation = false;
 		double m_prevAnimTime = 0.0;
+		float m_rootMotionMinSpeed = 0.5f;
+		bool m_allowRootXZInertialize = false;
+		bool m_isLockingRootXZ = false;
 
 		// Target animation root motion tracking during crossfades
 		DirectX::SimpleMath::Vector3 m_targetInitialRootTranslation = DirectX::SimpleMath::Vector3::Zero;
 		bool m_targetHasPrevRootTranslation = false;
 		double m_targetPrevAnimTime = 0.0;
+
+		bool ShouldLockAndExtractRootMotion(const DX::AnimationSDKMESH* anim) const;
 
 		DirectX::SimpleMath::Vector3 ExtractClipRootMotionDelta(
 			DX::AnimationSDKMESH* anim,
@@ -244,6 +250,7 @@ namespace HEIN
 		void OnInspectorGUI(GameContext& gameContext) override;
 
 		int GetBoneIndex(const std::wstring boneName);
+		int GetBoneIndexConst(const std::wstring& boneName) const;
 
 		void LoadAnimation(const std::string& name, const wchar_t* animPath);
 		void RemoveAnimation(const std::string& name);
@@ -257,6 +264,14 @@ namespace HEIN
 		void CrossfadeAnimation(ClipHandle handle, float duration, bool forceRestart = false);
 		void ApplyPoseSourceCommand(const PoseSourceCommand& command);
 		ClipHandle GetClipHandle(const std::string& name) const;
+		std::string GetClipName(ClipHandle handle) const;
+		ClipHandle GetCurrentClipHandle() const;
+		float GetClipDuration(ClipHandle handle) const;
+		bool SampleClipLocalTRS(ClipHandle handle, double time, bool looping, AnimationPose& outPose) const;
+		bool GetClipRootTranslationAtTime(ClipHandle handle, double time, DirectX::SimpleMath::Vector3& outPos) const;
+		const AnimationPose& GetCurrentFinalPose() const noexcept { return m_finalPose; }
+		const std::vector<int>& GetParentBoneIndices() const noexcept { return m_cachedParentIndices; }
+		bool HasEvaluatedPose() const noexcept { return m_hasEvaluatedPose; }
 		uint32_t GetAnimSetVersion() const noexcept { return m_animSetVersion; }
 		MaskHandle RegisterBoneMask(const std::string& name, const BoneMaskAsset& mask);
 		MaskHandle RegisterSubtreeBoneMask(const std::string& name, int rootBoneIndex, float weight = 1.0f);
@@ -300,6 +315,10 @@ namespace HEIN
 		{
 			return m_currentAnimation ? static_cast<float>(m_currentAnimation->GetEndTime()) : 0.0f;
 		}
+		bool IsCurrentAnimationLooping() const
+		{
+			return m_currentAnimation ? m_currentAnimation->IsLooping() : false;
+		}
 
 		void SetVisible(bool visible)
 		{
@@ -341,6 +360,9 @@ namespace HEIN
 		bool IsRootMotionExtractY() const { return m_rootMotionExtractY; }
 		void SetRootMotionExtractY(bool extractY) { m_rootMotionExtractY = extractY; }
 
+		float GetRootMotionMinSpeed() const noexcept { return m_rootMotionMinSpeed; }
+		void SetRootMotionMinSpeed(float minSpeed) noexcept { m_rootMotionMinSpeed = (minSpeed > 0.0f) ? minSpeed : 0.0f; }
+
 		const std::wstring& GetRootBoneName() const { return m_rootBoneName; }
 		void SetRootBoneName(const std::wstring& name) { m_rootBoneName = name; }
 
@@ -360,6 +382,8 @@ namespace HEIN
 			m_rootMotionDelta = DirectX::SimpleMath::Vector3::Zero;
 			m_rootMotionVelocity = DirectX::SimpleMath::Vector3::Zero;
 			m_rootBoneLocalDeltaY = 0.0f;
+			m_allowRootXZInertialize = false;
+			m_isLockingRootXZ = false;
 		}
 		const DirectX::SimpleMath::Matrix* GetCurrentLocalBones() const
 		{

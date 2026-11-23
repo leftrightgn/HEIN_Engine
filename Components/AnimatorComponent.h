@@ -8,13 +8,21 @@
 namespace HEIN
 {
 	class DirectionalLocomotionPoseSource;
+	class MotionMatchingPoseSource;
 	class SkinnedModelComponent;
+
+	enum class PoseSourceType
+	{
+		Directional = 0,
+		MotionMatching = 1
+	};
 
 	// Genre-agnostic animation driver bridging LocomotionIntent and any IPoseSource to SkinnedModelComponent.
 	class AnimatorComponent : public IComponent
 	{
 	private:
 		LocomotionIntent m_intent;
+		PoseSourceType m_poseSourceType = PoseSourceType::Directional;
 		std::unique_ptr<IPoseSource> m_poseSource;
 		const SkinnedModelComponent* m_boundModel = nullptr;
 		uint32_t m_boundAnimSetVersion = 0;
@@ -43,9 +51,13 @@ namespace HEIN
 		void SetAutoPredictTrajectory(bool enabled) noexcept { m_autoPredictTrajectory = enabled; }
 		bool IsAutoPredictTrajectoryEnabled() const noexcept { return m_autoPredictTrajectory; }
 
+		PoseSourceType GetPoseSourceType() const noexcept { return m_poseSourceType; }
+		void SetPoseSourceType(PoseSourceType type);
 		void SetPoseSource(std::unique_ptr<IPoseSource> source);
 		IPoseSource* GetPoseSource() const noexcept { return m_poseSource.get(); }
 		DirectionalLocomotionPoseSource* GetDirectionalPoseSource() const noexcept;
+		MotionMatchingPoseSource* GetMotionMatchingPoseSource() const noexcept;
+		bool HasRootMotionLocomotion() const noexcept;
 
 		void DriveModel(SkinnedModelComponent* model, float deltaTime);
 

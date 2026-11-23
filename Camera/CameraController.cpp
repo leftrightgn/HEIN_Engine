@@ -114,6 +114,10 @@ void CameraController::SetFirstCamera(CameraType key)
 				cin->DeserializeTracks(m_cinematicTracksJson);
 			}
 		}
+		else if (auto* spring = dynamic_cast<SpringCameraMode*>(firstCam.get()))
+		{
+			spring->SetConfig(m_springConfig);
+		}
 
 		m_cameraStack.clear();
 		m_cameraStack.push_back(std::move(firstCam));
@@ -179,6 +183,16 @@ void CameraController::ProcessInput(const CameraInputState& input)
 	}
 }
 
+void CameraController::SetSpringCameraConfig(const SpringCameraConfig& config)
+{
+	m_springConfig = config;
+	if (auto* spring = dynamic_cast<SpringCameraMode*>(GetCurrentCameraMode()))
+	{
+		spring->SetConfig(m_springConfig);
+		m_springConfig = spring->GetConfig();
+	}
+}
+
 bool CameraController::LocksPlayerRotation() const
 {
 	if (m_cameraStack.empty()) return false;
@@ -219,10 +233,14 @@ void CameraController::ApplyRequest()
 		return;
 	}
 
-	// Cache cinematic tracks prior to leaving or replacing camera modes
+	// Cache cinematic tracks and spring camera tuning prior to leaving or replacing camera modes
 	if (auto* currentCin = dynamic_cast<CinematicMode*>(GetCurrentCameraMode()))
 	{
 		m_cinematicTracksJson = currentCin->SerializeTracks();
+	}
+	else if (auto* currentSpring = dynamic_cast<SpringCameraMode*>(GetCurrentCameraMode()))
+	{
+		m_springConfig = currentSpring->GetConfig();
 	}
 
 	std::optional<CameraType> prevType = GetCurrentCameraType();
@@ -251,6 +269,10 @@ void CameraController::ApplyRequest()
 					cin->DeserializeTracks(m_cinematicTracksJson);
 				}
 			}
+			else if (auto* spring = dynamic_cast<SpringCameraMode*>(newCam.get()))
+			{
+				spring->SetConfig(m_springConfig);
+			}
 
 			if (m_cameraStack.empty())
 			{
@@ -278,6 +300,10 @@ void CameraController::ApplyRequest()
 				{
 					cin->DeserializeTracks(m_cinematicTracksJson);
 				}
+			}
+			else if (auto* spring = dynamic_cast<SpringCameraMode*>(newCam.get()))
+			{
+				spring->SetConfig(m_springConfig);
 			}
 
 			m_cameraStack.push_back(std::move(newCam));
@@ -440,6 +466,19 @@ nlohmann::json CameraController::Serialize()
 	{
 		m_cinematicTracksJson = cinematic->SerializeTracks();
 	}
+	else if (auto* spring = dynamic_cast<SpringCameraMode*>(GetCurrentCameraMode()))
+	{
+		m_springConfig = spring->GetConfig();
+	}
+
+	nlohmann::json springJson;
+	springJson["FollowFrequencyXZ"] = m_springConfig.followFrequencyXZ;
+	springJson["RecenterFrequencyXZ"] = m_springConfig.recenterFrequencyXZ;
+	springJson["VerticalFollowSpeed"] = m_springConfig.verticalFollowSpeed;
+	springJson["DeadzoneRadius"] = m_springConfig.deadzoneRadius;
+	springJson["MaxLagDistance"] = m_springConfig.maxLagDistance;
+	springJson["AutoFollowYawRate"] = m_springConfig.autoFollowYawRate;
+	data["SpringCameraConfig"] = springJson;
 
 	if (HasSavedCinematicTracks())
 	{
@@ -477,6 +516,39 @@ void CameraController::Deserialize(const nlohmann::json& data)
 	if (data.contains("ActiveCameraType") && data["ActiveCameraType"].is_number())
 	{
 		m_savedCameraType = static_cast<CameraType>(data["ActiveCameraType"].get<int>());
+	}
+
+	if (data.contains("SpringCameraConfig") && data["SpringCameraConfig"].is_object())
+	{
+		const nlohmann::json& sc = data["SpringCameraConfig"];
+		if (sc.contains("FollowFrequencyXZ") && sc["FollowFrequencyXZ"].is_number())
+		{
+			m_springConfig.followFrequencyXZ = sc["FollowFrequencyXZ"].get<float>();
+		}
+		if (sc.contains("RecenterFrequencyXZ") && sc["RecenterFrequencyXZ"].is_number())
+		{
+			m_springConfig.recenterFrequencyXZ = sc["RecenterFrequencyXZ"].get<float>();
+		}
+		if (sc.contains("VerticalFollowSpeed") && sc["VerticalFollowSpeed"].is_number())
+		{
+			m_springConfig.verticalFollowSpeed = sc["VerticalFollowSpeed"].get<float>();
+		}
+		if (sc.contains("DeadzoneRadius") && sc["DeadzoneRadius"].is_number())
+		{
+			m_springConfig.deadzoneRadius = sc["DeadzoneRadius"].get<float>();
+		}
+		if (sc.contains("MaxLagDistance") && sc["MaxLagDistance"].is_number())
+		{
+			m_springConfig.maxLagDistance = sc["MaxLagDistance"].get<float>();
+		}
+		if (sc.contains("AutoFollowYawRate") && sc["AutoFollowYawRate"].is_number())
+		{
+			m_springConfig.autoFollowYawRate = sc["AutoFollowYawRate"].get<float>();
+		}
+		if (auto* spring = dynamic_cast<SpringCameraMode*>(GetCurrentCameraMode()))
+		{
+			spring->SetConfig(m_springConfig);
+		}
 	}
 
 	if (data.contains("CinematicTracks"))
@@ -591,6 +663,25 @@ void CameraController::OnInspectorGUI(GameContext& gameContext)
 			ImGui::SameLine();
 
 			if (ImGui::Button("Cinematic")) RequestSwitch(CameraType::Cinematic);
+		}
+
+		if (auto* spring = dynamic_cast<SpringCameraMode*>(GetCurrentCameraMode()))
+		{
+			ImGui::Separator();
+			ImGui::TextColored(ImVec4(0.4f, 0.85f, 0.6f, 1.0f), "Spring Camera (Centered Follow Lag)");
+			m_springConfig = spring->GetConfig();
+			bool changed = false;
+			changed |= ImGui::DragFloat("Follow Frequency XZ", &m_springConfig.followFrequencyXZ, 0.1f, 0.5f, 30.0f);
+			changed |= ImGui::DragFloat("Recenter Frequency XZ", &m_springConfig.recenterFrequencyXZ, 0.1f, 0.5f, 30.0f);
+			changed |= ImGui::DragFloat("Vertical Follow Speed", &m_springConfig.verticalFollowSpeed, 0.2f, 0.5f, 30.0f);
+			changed |= ImGui::DragFloat("Deadzone Radius", &m_springConfig.deadzoneRadius, 0.05f, 0.0f, 10.0f);
+			changed |= ImGui::DragFloat("Max Lag Distance", &m_springConfig.maxLagDistance, 0.2f, 0.5f, 40.0f);
+			changed |= ImGui::DragFloat("Auto-Follow Yaw Rate", &m_springConfig.autoFollowYawRate, 0.02f, 0.0f, 2.0f);
+			if (changed)
+			{
+				spring->SetConfig(m_springConfig);
+				m_springConfig = spring->GetConfig();
+			}
 		}
 
 		if (auto* cinematic = dynamic_cast<CinematicMode*>(GetCurrentCameraMode()))

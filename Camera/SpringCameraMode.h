@@ -9,6 +9,16 @@ namespace HEIN
 
 	class TransformComponent;
 
+	struct SpringCameraConfig
+	{
+		float followFrequencyXZ = 5.0f;
+		float recenterFrequencyXZ = 4.2f;
+		float verticalFollowSpeed = 10.0f;
+		float deadzoneRadius = 1.5f;
+		float maxLagDistance = 12.0f;
+		float autoFollowYawRate = 0.0f;
+	};
+
 	class SpringCameraMode : public ICameraMode
 	{
 	private:
@@ -18,7 +28,6 @@ namespace HEIN
 		static constexpr float DEFAULT_SHOULDER_OFFSET = 0.0f;
 		static constexpr float MIN_DISTANCE = 8.0f;
 		static constexpr float CAMERA_RADIUS = 1.0f;
-		static constexpr float PIVOT_SMOOTH_SPEED = 18.0f;
 		static constexpr float ROTATION_SMOOTH_SPEED = 25.0f;
 		static constexpr float ZOOM_IN_SPEED = 30.0f;
 		static constexpr float ZOOM_OUT_SPEED = 6.0f;
@@ -32,6 +41,8 @@ namespace HEIN
 
 		const DirectX::SimpleMath::Vector3* m_desiredTarget;
 		DirectX::SimpleMath::Vector3 m_currentPivot;
+		DirectX::SimpleMath::Vector2 m_pivotVelocityXZ = DirectX::SimpleMath::Vector2::Zero;
+		SpringCameraConfig m_config;
 		float m_currentDistance;
 		float m_targetYaw;
 		float m_currentYaw;
@@ -55,7 +66,7 @@ namespace HEIN
 			const DirectX::SimpleMath::Vector3* desiredTarget,
 			float followDistance = DEFAULT_FOLLOW_DISTANCE,
 			float heightOffset = DEFAULT_HEIGHT_OFFSET,
-			float freq = 8.0f
+			float freq = 5.0f
 		);
 
 		void OnEnter(CameraData& data) override;
@@ -69,6 +80,8 @@ namespace HEIN
 		) override;
 		
 		void SetFrequency(float freq);
+		const SpringCameraConfig& GetConfig() const noexcept { return m_config; }
+		void SetConfig(const SpringCameraConfig& config) noexcept;
 		void RecenterBehindActor();
 	
 		bool RequiresRelativeMouse() const override { return true; }

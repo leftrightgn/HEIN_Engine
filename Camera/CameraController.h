@@ -1,5 +1,6 @@
 #pragma once
 #include "ICameraMode.h"
+#include "SpringCameraMode.h"
 #include "Components/IComponent.h"
 #include "DebugingTools/IGizmoEditable.h"
 #include "Entities/Actor.h"
@@ -30,6 +31,7 @@ namespace HEIN
 		float m_blendDuration = 1.0f;
 		float m_blendTimer = 0.0f;
 		bool m_autoLockOn = true;
+		SpringCameraConfig m_springConfig;
 		nlohmann::json m_cinematicTracksJson;
 		std::optional<CameraType> m_savedCameraType = std::nullopt;
 
@@ -73,6 +75,8 @@ namespace HEIN
 		const CameraData& GetCameraData() const { return m_data; }
 		bool IsAutoLockOnEnabled() const { return m_autoLockOn; }
 		void SetAutoLockOnEnabled(bool enabled) { m_autoLockOn = enabled; }
+		const SpringCameraConfig& GetSpringCameraConfig() const noexcept { return m_springConfig; }
+		void SetSpringCameraConfig(const SpringCameraConfig& config);
 		CameraData& GetCameraDataRef() { return m_data; }
 
 		bool LocksPlayerRotation() const;

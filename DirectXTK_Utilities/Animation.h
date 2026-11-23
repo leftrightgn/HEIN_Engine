@@ -59,6 +59,16 @@ namespace DX
         DirectX::SimpleMath::Vector3 GetRootTranslationAtTime(int boneIndex, double time) const;
         uint32_t GetNumAnimationKeys() const;
         uint32_t GetAnimationFPS() const;
+        float GetScaledRootNetHorizDisplacement() const noexcept
+        {
+            const float scale = (m_retargetMode == TranslationRetargetMode::SkeletonScaledRoot) ? m_rootTranslationScale : 1.0f;
+            return m_rootNetHorizDisplacement * scale;
+        }
+        float GetScaledRootHorizSpan() const noexcept
+        {
+            const float scale = (m_retargetMode == TranslationRetargetMode::SkeletonScaledRoot) ? m_rootTranslationScale : 1.0f;
+            return m_rootHorizSpan * scale;
+        }
 
     public:
         // Constructor
@@ -131,6 +141,8 @@ namespace DX
         TranslationRetargetMode m_retargetMode = TranslationRetargetMode::Animation;
         int m_rootBoneIndex = -1;
         float m_rootTranslationScale = 1.0f;
+        float m_rootNetHorizDisplacement = 0.0f;
+        float m_rootHorizSpan = 0.0f;
         std::vector<DirectX::XMFLOAT3> m_bindTranslations;
         std::vector<DirectX::XMFLOAT4> m_bindRotations;
         std::vector<DirectX::XMFLOAT3> m_bindScales;

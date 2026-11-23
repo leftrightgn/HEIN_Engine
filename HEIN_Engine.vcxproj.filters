@@ -385,6 +385,12 @@
     <ClInclude Include="Animation\IPoseSource.h">
       <Filter>Animation</Filter>
     </ClInclude>
+    <ClInclude Include="Animation\MotionDatabase.h">
+      <Filter>Animation</Filter>
+    </ClInclude>
+    <ClInclude Include="Animation\MotionMatchingPoseSource.h">
+      <Filter>Animation</Filter>
+    </ClInclude>
     <ClInclude Include="Animation\PoseBlender.h">
       <Filter>Animation</Filter>
     </ClInclude>
@@ -595,6 +601,12 @@
       <Filter>Animation</Filter>
     </ClCompile>
     <ClCompile Include="Animation\Inertializer.cpp">
+      <Filter>Animation</Filter>
+    </ClCompile>
+    <ClCompile Include="Animation\MotionDatabase.cpp">
+      <Filter>Animation</Filter>
+    </ClCompile>
+    <ClCompile Include="Animation\MotionMatchingPoseSource.cpp">
       <Filter>Animation</Filter>
     </ClCompile>
     <ClCompile Include="Animation\PoseBlender.cpp">

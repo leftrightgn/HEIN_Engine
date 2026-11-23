@@ -1,0 +1,213 @@
+#include "pch.h"
+#include "MotionMatchingPoseSource.h"
+#include "../Components/SkinnedModelComponent.h"
+#include "../Components/TransformComponent.h"
+#include "../Entities/Actor.h"
+#include <algorithm>
+#include <cmath>
+
+namespace HEIN
+{
+	void MotionMatchingPoseSource::SetConfig(const MotionMatchingConfig& config)
+	{
+		m_config = config;
+		m_configDirty = true;
+	}
+
+	void MotionMatchingPoseSource::OnAnimSetChanged(const SkinnedModelComponent& model)
+	{
+		m_builtActorScale = DirectX::SimpleMath::Vector3::One;
+		if (Actor* owner = model.GetOwner())
+		{
+			if (auto* tr = owner->GetComponent<TransformComponent>())
+			{
+				m_builtActorScale = tr->GetScale();
+			}
+		}
+
+		m_database.Build(model, m_config, m_builtActorScale);
+		m_searchTimer = m_config.searchInterval;
+		m_prevBonePosA = DirectX::SimpleMath::Vector3::Zero;
+		m_prevBonePosB = DirectX::SimpleMath::Vector3::Zero;
+		m_currBoneVelA = DirectX::SimpleMath::Vector3::Zero;
+		m_currBoneVelB = DirectX::SimpleMath::Vector3::Zero;
+		m_hasPrevBoneSample = false;
+		m_lastQueryDesiredVel = DirectX::SimpleMath::Vector3::Zero;
+		m_lastQueryRequiredTags.Clear();
+		m_lastQueryForbiddenTags.Clear();
+		m_lastResult = MotionQueryResult{};
+		m_configDirty = false;
+	}
+
+	void MotionMatchingPoseSource::Evaluate(
+		float deltaTime,
+		const LocomotionIntent& intent,
+		const DirectX::SimpleMath::Vector3& actorForward,
+		const DirectX::SimpleMath::Vector3& actorRight,
+		const PoseQueryContext& context,
+		PoseSourceCommand& outCommand
+	)
+	{
+		outCommand = PoseSourceCommand{};
+		if (m_database.IsEmpty()) return;
+
+		DirectX::SimpleMath::Vector3 bonePosA = DirectX::SimpleMath::Vector3::Zero;
+		DirectX::SimpleMath::Vector3 bonePosB = DirectX::SimpleMath::Vector3::Zero;
+		const int boneIdxA = m_database.GetFeatureBoneAIndex();
+		const int boneIdxB = m_database.GetFeatureBoneBIndex();
+		const int rootIdx = m_database.GetRootBoneIndex();
+
+		if (context.currentPose && !context.currentPose->IsEmpty() && context.boneCount > 0)
+		{
+			if (boneIdxA >= 0)
+			{
+				bonePosA = MotionDatabase::ComputeRootRelativeBonePosition(
+					*context.currentPose,
+					context.parentBoneIndices,
+					context.boneCount,
+					boneIdxA,
+					rootIdx,
+					context.actorScale
+				);
+			}
+			if (boneIdxB >= 0)
+			{
+				bonePosB = MotionDatabase::ComputeRootRelativeBonePosition(
+					*context.currentPose,
+					context.parentBoneIndices,
+					context.boneCount,
+					boneIdxB,
+					rootIdx,
+					context.actorScale
+				);
+			}
+
+			// Freeze bone velocity estimation during hitstop or zero-dt frames to prevent division by zero.
+			if (deltaTime > 1e-5f)
+			{
+				if (m_hasPrevBoneSample)
+				{
+					const float invDt = 1.0f / std::max(deltaTime, 1.0f / 240.0f);
+					const DirectX::SimpleMath::Vector3 instVelA = (bonePosA - m_prevBonePosA) * invDt;
+					const DirectX::SimpleMath::Vector3 instVelB = (bonePosB - m_prevBonePosB) * invDt;
+					// Low-pass filter live foot velocities so inertializer snaps never spike pose-search costs.
+					const float smoothAlpha = 1.0f - std::exp(-18.0f * deltaTime);
+					m_currBoneVelA = DirectX::SimpleMath::Vector3::Lerp(m_currBoneVelA, instVelA, smoothAlpha);
+					m_currBoneVelB = DirectX::SimpleMath::Vector3::Lerp(m_currBoneVelB, instVelB, smoothAlpha);
+				}
+				m_prevBonePosA = bonePosA;
+				m_prevBonePosB = bonePosB;
+				m_hasPrevBoneSample = true;
+			}
+		}
+
+		m_searchTimer += std::max(0.0f, deltaTime);
+		const float desiredVelDeltaSq = (intent.desiredVelocity - m_lastQueryDesiredVel).LengthSquared();
+		const float triggerSq = m_config.velocityChangeTrigger * m_config.velocityChangeTrigger;
+		// Only force an early transition near the tail of non-looping clips; looping clips wrap cleanly on their own.
+		const bool nearClipEnd = (!context.currentClipLooping &&
+			context.currentClipDuration > 1.0f &&
+			context.currentAnimTime >= context.currentClipDuration - 0.70f);
+
+		const bool needsSearch =
+			!m_lastResult.found ||
+			!context.currentClip.IsValid() ||
+			nearClipEnd ||
+			m_searchTimer >= m_config.searchInterval ||
+			intent.requiredTags != m_lastQueryRequiredTags ||
+			intent.forbiddenTags != m_lastQueryForbiddenTags ||
+			desiredVelDeltaSq >= triggerSq;
+
+		if (!needsSearch) return;
+
+		m_searchTimer = 0.0f;
+		m_lastQueryDesiredVel = intent.desiredVelocity;
+		m_lastQueryRequiredTags = intent.requiredTags;
+		m_lastQueryForbiddenTags = intent.forbiddenTags;
+
+		float rawQuery[MOTION_FEATURE_DIM] = {};
+
+		// Copy predicted actor-local future trajectory samples (0..15).
+		for (uint8_t k = 0; k < LocomotionIntent::MAX_TRAJECTORY_SAMPLES; ++k)
+		{
+			if (k < intent.trajectoryCount)
+			{
+				const TrajectorySample& sample = intent.futureTrajectory[k];
+				rawQuery[k * 2 + 0] = sample.position.x;
+				rawQuery[k * 2 + 1] = sample.position.z;
+				rawQuery[8 + k * 2 + 0] = sample.facing.x;
+				rawQuery[8 + k * 2 + 1] = sample.facing.z;
+			}
+			else
+			{
+				rawQuery[8 + k * 2 + 0] = 0.0f;
+				rawQuery[8 + k * 2 + 1] = 1.0f;
+			}
+		}
+
+		// Project current world velocity into actor-local coordinates (16..18).
+		DirectX::SimpleMath::Vector3 fwd(actorForward.x, 0.0f, actorForward.z);
+		if (fwd.LengthSquared() > 0.0001f) fwd.Normalize();
+		else fwd = DirectX::SimpleMath::Vector3::Forward;
+
+		DirectX::SimpleMath::Vector3 right(actorRight.x, 0.0f, actorRight.z);
+		if (right.LengthSquared() > 0.0001f) right.Normalize();
+		else right = DirectX::SimpleMath::Vector3::Right;
+
+		const DirectX::SimpleMath::Vector3 velSrc =
+			(intent.currentVelocity.LengthSquared() > 0.0001f)
+			? intent.currentVelocity
+			: intent.desiredVelocity;
+		rawQuery[16] = velSrc.Dot(right);
+		rawQuery[17] = velSrc.y;
+		rawQuery[18] = velSrc.Dot(fwd);
+
+		// Write live root-relative bone positions and velocities (19..30).
+		rawQuery[19] = bonePosA.x;
+		rawQuery[20] = bonePosA.y;
+		rawQuery[21] = bonePosA.z;
+		rawQuery[22] = bonePosB.x;
+		rawQuery[23] = bonePosB.y;
+		rawQuery[24] = bonePosB.z;
+		rawQuery[25] = m_currBoneVelA.x;
+		rawQuery[26] = m_currBoneVelA.y;
+		rawQuery[27] = m_currBoneVelA.z;
+		rawQuery[28] = m_currBoneVelB.x;
+		rawQuery[29] = m_currBoneVelB.y;
+		rawQuery[30] = m_currBoneVelB.z;
+
+		// Force fresh transition when approaching end of a long non-looping mocap clip so playback never freezes.
+		m_database.QueryBestMatch(
+			rawQuery,
+			intent.requiredTags,
+			intent.forbiddenTags,
+			context.currentClip,
+			context.currentAnimTime,
+			nearClipEnd ? 0.0f : m_config.continuingPoseCostBias,
+			nearClipEnd ? 0.0f : m_config.minSameClipJumpDelta,
+			m_lastResult
+		);
+
+		if (!m_lastResult.found) return;
+
+		// Never re-seek inside an already-playing looping clip (prevents stuck mid-stride loops); non-looping clips still guard small jumps.
+		if (!nearClipEnd && m_lastResult.clip == context.currentClip)
+		{
+			if (context.currentClipLooping)
+			{
+				return;
+			}
+			const float timeDelta = std::abs(m_lastResult.time - context.currentAnimTime);
+			if (timeDelta <= m_config.minSameClipJumpDelta)
+			{
+				return;
+			}
+		}
+
+		outCommand.clip = m_lastResult.clip;
+		outCommand.blendDuration = m_config.blendDuration;
+		outCommand.seekTime = m_lastResult.time;
+		outCommand.forceRestart = false;
+		outCommand.hasCommand = true;
+	}
+}

@@ -19,6 +19,7 @@
 #endif
 #include <DirectXPackedVector.h>
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <d3dcompiler.h>
 #include <filesystem>
@@ -1219,6 +1220,41 @@ namespace HEIN
 		return 0;
 	}
 
+	bool SkinnedModelComponent::ShouldLockAndExtractRootMotion(const DX::AnimationSDKMESH* anim) const
+	{
+		if (!m_enableRootMotion || !anim)
+		{
+			return false;
+		}
+		const double duration = anim->GetEndTime();
+		if (duration <= 0.0001)
+		{
+			return false;
+		}
+
+		float scaleXZ = 1.0f;
+		if (m_owner != nullptr)
+		{
+			if (auto* transform = m_owner->GetComponent<TransformComponent>())
+			{
+				const DirectX::SimpleMath::Vector3 scale = transform->GetScale();
+				const float maxAxis = std::max(std::abs(scale.x), std::abs(scale.z));
+				if (maxAxis > 0.0001f)
+				{
+					scaleXZ = maxAxis;
+				}
+			}
+		}
+
+		// Looping clips use net start-to-end travel so idle hip sway never locks hips;
+		// one-shot clips use peak excursion so lunge-and-return moves still drive the capsule.
+		const float modelDisp = anim->IsLooping()
+			? anim->GetScaledRootNetHorizDisplacement()
+			: anim->GetScaledRootHorizSpan();
+		const float worldSpeed = (modelDisp * scaleXZ) / static_cast<float>(duration);
+		return worldSpeed >= m_rootMotionMinSpeed;
+	}
+
 	DirectX::SimpleMath::Vector3 SkinnedModelComponent::ExtractClipRootMotionDelta(
 		DX::AnimationSDKMESH* anim,
 		int rootIdx,
@@ -1250,7 +1286,10 @@ namespace HEIN
 		inOutPrevTime = currentAnimTime;
 
 		DirectX::SimpleMath::Vector3 startPos = anim->GetRootTranslationAtKey(rootIdx, 0);
-		DirectX::SimpleMath::Vector3 endPos = anim->GetRootTranslationAtKey(rootIdx, numKeys - 1);
+		// Use the extrapolated cycle end for looping clips so wrap deltas match the continuous stride.
+		DirectX::SimpleMath::Vector3 endPos = anim->IsLooping()
+			? anim->GetRootTranslationAtTime(rootIdx, clipDuration)
+			: anim->GetRootTranslationAtKey(rootIdx, numKeys - 1);
 		DirectX::SimpleMath::Vector3 cycleDisplacement = endPos - startPos;
 
 		DirectX::SimpleMath::Vector3 rawDelta = DirectX::SimpleMath::Vector3::Zero;
@@ -1467,6 +1506,7 @@ namespace HEIN
 		m_hasComposedLocalBones = false;
 
 		int rootIdx = m_enableRootMotion ? GetRootBoneIndex() : -1;
+		m_isLockingRootXZ = false;
 		if (!m_enableRootMotion || rootIdx < 0 || m_currentAnimation == nullptr)
 		{
 			m_hasActiveRootMotion = false;
@@ -1518,7 +1558,8 @@ namespace HEIN
 				m_currentAnimation->Update(deltaTime);
 				m_currentAnimation->SampleLocalTRS(*m_model, boneCount, m_basePose.localBones.data());
 
-				if (m_enableRootMotion && rootIdx >= 0)
+				const bool extractCurrent = (rootIdx >= 0) && ShouldLockAndExtractRootMotion(m_currentAnimation);
+				if (extractCurrent)
 				{
 					DirectX::SimpleMath::Vector3 localDelta = ExtractClipRootMotionDelta(
 						m_currentAnimation, rootIdx,
@@ -1526,6 +1567,14 @@ namespace HEIN
 					);
 					LockRootBoneTRS(m_basePose, rootIdx, m_initialRootTranslation);
 					ApplyRootMotionDeltaToWorld(localDelta, deltaTime);
+					m_isLockingRootXZ = true;
+				}
+				else if (m_enableRootMotion && rootIdx >= 0)
+				{
+					// Keep Hips XZ unlocked on stationary clips so natural hip sway prevents foot skating.
+					m_hasPrevRootTranslation = false;
+					m_rootBoneLocalDeltaY = 0.0f;
+					ApplyRootMotionDeltaToWorld(DirectX::SimpleMath::Vector3::Zero, deltaTime);
 				}
 				m_finalPose.localBones = m_basePose.localBones;
 			}
@@ -1536,7 +1585,8 @@ namespace HEIN
 					m_targetAnimation->Update(deltaTime);
 					m_targetAnimation->SampleLocalTRS(*m_model, boneCount, m_targetPose.localBones.data());
 
-					if (m_enableRootMotion && rootIdx >= 0)
+					const bool extractTarget = (rootIdx >= 0) && ShouldLockAndExtractRootMotion(m_targetAnimation);
+					if (extractTarget)
 					{
 						DirectX::SimpleMath::Vector3 deltaB = ExtractClipRootMotionDelta(
 							m_targetAnimation, rootIdx,
@@ -1544,6 +1594,13 @@ namespace HEIN
 						);
 						LockRootBoneTRS(m_targetPose, rootIdx, m_targetInitialRootTranslation);
 						ApplyRootMotionDeltaToWorld(deltaB, deltaTime);
+						m_isLockingRootXZ = true;
+					}
+					else if (m_enableRootMotion && rootIdx >= 0)
+					{
+						m_targetHasPrevRootTranslation = false;
+						m_rootBoneLocalDeltaY = 0.0f;
+						ApplyRootMotionDeltaToWorld(DirectX::SimpleMath::Vector3::Zero, deltaTime);
 					}
 					PoseBlender::BlendPose(m_snapshotPose, m_targetPose, blendFactor, m_finalPose);
 				}
@@ -1554,21 +1611,48 @@ namespace HEIN
 					m_currentAnimation->SampleLocalTRS(*m_model, boneCount, m_basePose.localBones.data());
 					m_targetAnimation->SampleLocalTRS(*m_model, boneCount, m_targetPose.localBones.data());
 
-					if (m_enableRootMotion && rootIdx >= 0)
+					const bool extractA = (rootIdx >= 0) && ShouldLockAndExtractRootMotion(m_currentAnimation);
+					const bool extractB = (rootIdx >= 0) && ShouldLockAndExtractRootMotion(m_targetAnimation);
+					if (extractA || extractB)
 					{
-						DirectX::SimpleMath::Vector3 deltaA = ExtractClipRootMotionDelta(
-							m_currentAnimation, rootIdx,
-							m_prevAnimTime, m_hasPrevRootTranslation
-						);
-						DirectX::SimpleMath::Vector3 deltaB = ExtractClipRootMotionDelta(
-							m_targetAnimation, rootIdx,
-							m_targetPrevAnimTime, m_targetHasPrevRootTranslation
-						);
-						DirectX::SimpleMath::Vector3 blendedDelta = DirectX::SimpleMath::Vector3::Lerp(deltaA, deltaB, blendFactor);
+						DirectX::SimpleMath::Vector3 deltaA = DirectX::SimpleMath::Vector3::Zero;
+						if (extractA)
+						{
+							deltaA = ExtractClipRootMotionDelta(
+								m_currentAnimation, rootIdx,
+								m_prevAnimTime, m_hasPrevRootTranslation
+							);
+							LockRootBoneTRS(m_basePose, rootIdx, m_initialRootTranslation);
+						}
+						else if (m_enableRootMotion && rootIdx >= 0)
+						{
+							m_hasPrevRootTranslation = false;
+						}
 
-						LockRootBoneTRS(m_basePose, rootIdx, m_initialRootTranslation);
-						LockRootBoneTRS(m_targetPose, rootIdx, m_targetInitialRootTranslation);
+						DirectX::SimpleMath::Vector3 deltaB = DirectX::SimpleMath::Vector3::Zero;
+						if (extractB)
+						{
+							deltaB = ExtractClipRootMotionDelta(
+								m_targetAnimation, rootIdx,
+								m_targetPrevAnimTime, m_targetHasPrevRootTranslation
+							);
+							LockRootBoneTRS(m_targetPose, rootIdx, m_targetInitialRootTranslation);
+						}
+						else if (m_enableRootMotion && rootIdx >= 0)
+						{
+							m_targetHasPrevRootTranslation = false;
+						}
+
+						DirectX::SimpleMath::Vector3 blendedDelta = DirectX::SimpleMath::Vector3::Lerp(deltaA, deltaB, blendFactor);
 						ApplyRootMotionDeltaToWorld(blendedDelta, deltaTime);
+						m_isLockingRootXZ = true;
+					}
+					else if (m_enableRootMotion && rootIdx >= 0)
+					{
+						m_hasPrevRootTranslation = false;
+						m_targetHasPrevRootTranslation = false;
+						m_rootBoneLocalDeltaY = 0.0f;
+						ApplyRootMotionDeltaToWorld(DirectX::SimpleMath::Vector3::Zero, deltaTime);
 					}
 					PoseBlender::BlendPose(m_basePose, m_targetPose, blendFactor, m_finalPose);
 				}
@@ -1579,8 +1663,9 @@ namespace HEIN
 			m_currentAnimation->Update(deltaTime);
 			m_currentAnimation->SampleLocalTRS(*m_model, boneCount, m_basePose.localBones.data());
 
-			// Extract and lock root XZ before inertialization so smoothed hips never drift off the physics capsule.
-			if (m_enableRootMotion && rootIdx >= 0)
+			// Extract and lock root XZ only on clips with real horizontal travel; stationary clips keep natural hip sway.
+			const bool extractCurrent = (rootIdx >= 0) && ShouldLockAndExtractRootMotion(m_currentAnimation);
+			if (extractCurrent)
 			{
 				if (!m_hasPrevRootTranslation)
 				{
@@ -1592,17 +1677,31 @@ namespace HEIN
 				);
 				LockRootBoneTRS(m_basePose, rootIdx, m_initialRootTranslation);
 				ApplyRootMotionDeltaToWorld(localDelta, deltaTime);
+				m_isLockingRootXZ = true;
+			}
+			else if (m_enableRootMotion && rootIdx >= 0)
+			{
+				m_hasPrevRootTranslation = false;
+				m_rootBoneLocalDeltaY = 0.0f;
+				m_allowRootXZInertialize = true;
+				ApplyRootMotionDeltaToWorld(DirectX::SimpleMath::Vector3::Zero, deltaTime);
 			}
 
 			if (m_useInertialization)
 			{
+				// Let XZ hip offsets spring smoothly when entering or leaving an unlocked stationary clip.
+				const int inertialLockRootIdx = (extractCurrent && !m_allowRootXZInertialize) ? rootIdx : -1;
 				m_inertializer.Update(
 					deltaTime,
 					m_basePose,
 					m_finalPose,
-					m_enableRootMotion ? rootIdx : -1,
+					inertialLockRootIdx,
 					!m_rootMotionExtractY
 				);
+				if (extractCurrent && !m_inertializer.IsActive())
+				{
+					m_allowRootXZInertialize = false;
+				}
 			}
 			else
 			{
@@ -1619,7 +1718,7 @@ namespace HEIN
 			m_rootMotionDelta = DirectX::SimpleMath::Vector3::Zero;
 		}
 
-		// Upper-body bone-masked overlay layer composed in pure TRS space.
+		// Transient upper-body action overlay layer composed in pure TRS space.
 		if (hasOverlay)
 		{
 			if (m_overlayMaskDirty || m_overlayMaskAsset.boneWeights.size() != boneCount)
@@ -1629,7 +1728,7 @@ namespace HEIN
 
 			if (m_overlayActive)
 			{
-				// Skip ticking the overlay clip when it is also the base or crossfade target, so it never plays at double speed
+				// Skip ticking the overlay clip when it is also the base or crossfade target
 				if (m_overlayAnimation != m_currentAnimation && m_overlayAnimation != m_targetAnimation)
 				{
 					m_overlayAnimation->Update(deltaTime);
@@ -1650,15 +1749,11 @@ namespace HEIN
 					}
 				}
 
-				if (m_overlayHasBlend && m_overlaySnapshotPose.BoneCount() == boneCount)
-				{
-					PoseBlender::BlendPose(m_overlaySnapshotPose, m_overlayPose, blendAlpha, m_overlayBlendPose);
-					PoseBlender::BlendMaskedOverride(m_finalPose, m_overlayBlendPose, m_overlayMaskAsset, 1.0f);
-				}
-				else
-				{
-					PoseBlender::BlendMaskedOverride(m_finalPose, m_overlayPose, m_overlayMaskAsset, 1.0f);
-				}
+				const AnimationPose& srcOverlay = (m_overlayHasBlend && m_overlaySnapshotPose.BoneCount() == boneCount)
+					? (PoseBlender::BlendPose(m_overlaySnapshotPose, m_overlayPose, blendAlpha, m_overlayBlendPose), m_overlayBlendPose)
+					: m_overlayPose;
+
+				PoseBlender::BlendMaskedOverride(m_finalPose, srcOverlay, m_overlayMaskAsset, 1.0f);
 			}
 			else
 			{
@@ -2206,7 +2301,12 @@ namespace HEIN
 
 	int SkinnedModelComponent::GetBoneIndex(const std::wstring boneName)
 	{
-		if (!m_model) return -1;
+		return GetBoneIndexConst(boneName);
+	}
+
+	int SkinnedModelComponent::GetBoneIndexConst(const std::wstring& boneName) const
+	{
+		if (!m_model || boneName.empty()) return -1;
 		for (size_t i = 0; i < m_model->bones.size(); i++)
 		{
 			if (m_model->bones[i].name.find(boneName) != std::wstring::npos)
@@ -2477,14 +2577,17 @@ namespace HEIN
 	void SkinnedModelComponent::RebuildClipSlots()
 	{
 		m_clipSlots.clear();
+		m_clipSlotNames.clear();
 		m_clipNameToSlot.clear();
 		m_clipSlots.reserve(m_animations.size());
+		m_clipSlotNames.reserve(m_animations.size());
 		for (const auto& pair : m_animations)
 		{
 			if (!pair.second) continue;
 			if (m_clipSlots.size() >= ClipHandle::INVALID) break;
 			const uint16_t slot = static_cast<uint16_t>(m_clipSlots.size());
 			m_clipSlots.push_back(pair.second.get());
+			m_clipSlotNames.push_back(pair.first);
 			m_clipNameToSlot[pair.first] = slot;
 		}
 		++m_animSetVersion;
@@ -2575,7 +2678,11 @@ namespace HEIN
 			m_targetAnimation = nullptr;
 			m_isBlending = false;
 			m_blendFromSnapshot = false;
-			ResetRootMotionTracking();
+			// Anchor root-motion tracking at the clip's entry time so the first frame after a transition never drops velocity to zero.
+			m_prevAnimTime = std::max(0.0, m_currentAnimation->GetAnimTime());
+			m_hasPrevRootTranslation = true;
+			m_targetHasPrevRootTranslation = false;
+			m_targetPrevAnimTime = 0.0;
 			if (m_enableRootMotion && m_currentAnimation)
 			{
 				int rootIdx = GetRootBoneIndex();
@@ -2653,7 +2760,11 @@ namespace HEIN
 			m_targetAnimation = nullptr;
 			m_isBlending = false;
 			m_blendFromSnapshot = false;
-			ResetRootMotionTracking();
+			// Anchor root-motion tracking at the seek timestamp so the first frame after a seek never drops velocity to zero.
+			m_prevAnimTime = std::max(0.0, m_currentAnimation->GetAnimTime());
+			m_hasPrevRootTranslation = true;
+			m_targetHasPrevRootTranslation = false;
+			m_targetPrevAnimTime = 0.0;
 			if (m_enableRootMotion && m_currentAnimation)
 			{
 				const int rootIdx = GetRootBoneIndex();
@@ -2678,6 +2789,75 @@ namespace HEIN
 		const auto it = m_clipNameToSlot.find(name);
 		if (it == m_clipNameToSlot.end()) return ClipHandle{};
 		return ClipHandle{ it->second, m_animSetVersion };
+	}
+
+	std::string SkinnedModelComponent::GetClipName(ClipHandle handle) const
+	{
+		if (!handle.IsValid() || handle.version != m_animSetVersion) return {};
+		if (handle.index >= m_clipSlotNames.size()) return {};
+		return m_clipSlotNames[handle.index];
+	}
+
+	ClipHandle SkinnedModelComponent::GetCurrentClipHandle() const
+	{
+		if (!m_currentAnimation) return ClipHandle{};
+		for (size_t i = 0; i < m_clipSlots.size(); ++i)
+		{
+			if (m_clipSlots[i] == m_currentAnimation)
+			{
+				return ClipHandle{ static_cast<uint16_t>(i), m_animSetVersion };
+			}
+		}
+		return ClipHandle{};
+	}
+
+	float SkinnedModelComponent::GetClipDuration(ClipHandle handle) const
+	{
+		if (!handle.IsValid() || handle.version != m_animSetVersion) return 0.0f;
+		if (handle.index >= m_clipSlots.size()) return 0.0f;
+		const DX::AnimationSDKMESH* anim = m_clipSlots[handle.index];
+		return anim ? static_cast<float>(anim->GetEndTime()) : 0.0f;
+	}
+
+	bool SkinnedModelComponent::SampleClipLocalTRS(
+		ClipHandle handle,
+		double time,
+		bool looping,
+		AnimationPose& outPose
+	) const
+	{
+		if (!m_model || m_model->bones.empty()) return false;
+		if (!handle.IsValid() || handle.version != m_animSetVersion) return false;
+		if (handle.index >= m_clipSlots.size()) return false;
+		const DX::AnimationSDKMESH* anim = m_clipSlots[handle.index];
+		if (!anim) return false;
+
+		const size_t boneCount = m_model->bones.size();
+		if (outPose.BoneCount() != boneCount)
+		{
+			outPose.Resize(boneCount);
+		}
+		anim->SampleLocalTRSAtTime(*m_model, time, looping, boneCount, outPose.localBones.data());
+		return true;
+	}
+
+	bool SkinnedModelComponent::GetClipRootTranslationAtTime(
+		ClipHandle handle,
+		double time,
+		DirectX::SimpleMath::Vector3& outPos
+	) const
+	{
+		if (!m_model || m_model->bones.empty()) return false;
+		if (!handle.IsValid() || handle.version != m_animSetVersion) return false;
+		if (handle.index >= m_clipSlots.size()) return false;
+		const DX::AnimationSDKMESH* anim = m_clipSlots[handle.index];
+		if (!anim) return false;
+
+		const int rootIdx = GetRootBoneIndex();
+		if (rootIdx < 0) return false;
+
+		outPos = anim->GetRootTranslationAtTime(rootIdx, time);
+		return true;
 	}
 
 	MaskHandle SkinnedModelComponent::RegisterBoneMask(const std::string& name, const BoneMaskAsset& mask)
@@ -2965,6 +3145,7 @@ namespace HEIN
 			ImGui::Text("Root Motion Settings:");
 			ImGui::Checkbox("Enable Root Motion", &m_enableRootMotion);
 			ImGui::Checkbox("Extract Vertical (Y) Motion", &m_rootMotionExtractY);
+			ImGui::DragFloat("Min Root Motion Speed", &m_rootMotionMinSpeed, 0.05f, 0.0f, 10.0f, "%.2f u/s");
 
 			char rootBoneBuf[128] = { 0 };
 			std::string narrowRootBone = StringUtils::ToString(m_rootBoneName);
@@ -2978,6 +3159,7 @@ namespace HEIN
 			std::string detectedName = GetBoneName(rootIndex);
 			ImGui::Text("Detected Root Bone: [%d] %s", rootIndex, detectedName.c_str());
 			ImGui::Text("Root Motion Delta: (%.3f, %.3f, %.3f)", m_rootMotionDelta.x, m_rootMotionDelta.y, m_rootMotionDelta.z);
+			ImGui::Text("Root XZ Lock: %s", m_isLockingRootXZ ? "Active (Translating)" : "Unlocked (Stationary)");
 
 			if (m_owner != nullptr)
 			{
@@ -3152,6 +3334,7 @@ nlohmann::json SkinnedModelComponent::Serialize()
     data["TextureDir"] = StringUtils::ToString(m_textureDir);
     data["EnableRootMotion"] = m_enableRootMotion;
     data["RootMotionExtractY"] = m_rootMotionExtractY;
+    data["RootMotionMinSpeed"] = m_rootMotionMinSpeed;
     data["RootBoneName"] = StringUtils::ToString(m_rootBoneName);
     data["IsVisible"] = m_isVisible;
     data["UseInertialization"] = m_useInertialization;
@@ -3187,6 +3370,7 @@ void SkinnedModelComponent::Deserialize(const nlohmann::json& data)
 
     if (data.contains("EnableRootMotion")) m_enableRootMotion = data["EnableRootMotion"];
     if (data.contains("RootMotionExtractY")) m_rootMotionExtractY = data["RootMotionExtractY"];
+    m_rootMotionMinSpeed = std::max(0.0f, data.value("RootMotionMinSpeed", 0.5f));
     if (data.contains("RootBoneName"))
     {
         m_rootBoneName = StringUtils::ToWString(data["RootBoneName"].get<std::string>());
@@ -3216,6 +3400,7 @@ void SkinnedModelComponent::Deserialize(const nlohmann::json& data)
     {
         m_translationRetargetMode = DX::TranslationRetargetMode::SkeletonScaledRoot;
     }
+    m_overlayMaskDirty = true;
     if (data.contains("Animations"))
     {
         for (const auto& animData : data["Animations"])

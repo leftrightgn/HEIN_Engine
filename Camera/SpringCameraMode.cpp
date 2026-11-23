@@ -9,13 +9,29 @@
 
 namespace HEIN
 {
+// Integrate a critically-damped horizontal follow spring so camera motion lags gently at start and recenters without overshoot.
+static void StepCriticallyDampedSpringXZ(
+	DirectX::SimpleMath::Vector2& inOutPos,
+	DirectX::SimpleMath::Vector2& inOutVel,
+	const DirectX::SimpleMath::Vector2& target,
+	float omega,
+	float deltaTime)
+{
+	const float w = std::max(0.5f, omega);
+	const DirectX::SimpleMath::Vector2 x0 = inOutPos - target;
+	const DirectX::SimpleMath::Vector2 temp = inOutVel + x0 * w;
+	const float decay = std::exp(-w * deltaTime);
+	inOutPos = target + (x0 + temp * deltaTime) * decay;
+	inOutVel = (inOutVel - temp * (w * deltaTime)) * decay;
+}
+
 HEIN::SpringCameraMode::SpringCameraMode(
 	HEIN::ActorManager* manager,
 	HEIN::ActorID targetID,
 	const DirectX::SimpleMath::Vector3* desiredTarget, 
 	float followDistance, 
 	float heightOffset, 
-	float /*freq*/
+	float freq
 )
 	: m_manager(manager)
 	, m_targetID(targetID)
@@ -34,6 +50,7 @@ HEIN::SpringCameraMode::SpringCameraMode(
 	, m_standingHeight(15.0f)
 	, m_isInitialized(false)
 {
+	m_config.followFrequencyXZ = std::clamp(freq, 0.5f, 30.0f);
 }
 
 void HEIN::SpringCameraMode::OnEnter(CameraData& data)
@@ -64,6 +81,7 @@ void HEIN::SpringCameraMode::OnEnter(CameraData& data)
 	}
 	m_hasPrevActorPos = false;
 	m_manualInputCooldown = 0.0f;
+	m_pivotVelocityXZ = DirectX::SimpleMath::Vector2::Zero;
 	m_isInitialized = true;
 }
 void HEIN::SpringCameraMode::ProcessInput(const CameraInputState& input)
@@ -95,6 +113,7 @@ void HEIN::SpringCameraMode::Update(CameraData& outData, float deltaTime, ICamer
 	}
 
 	// Prevent camera from diving into the floor when player dodges / rolls
+	bool isActorMoving = false;
 	Actor* targetActor = m_manager ? m_manager->GetActor(m_targetID) : nullptr;
 	if (targetActor != nullptr)
 	{
@@ -115,20 +134,25 @@ void HEIN::SpringCameraMode::Update(CameraData& outData, float deltaTime, ICamer
 			DirectX::SimpleMath::Vector3 actorPos = transform->GetPosition();
 			DirectX::SimpleMath::Vector3 moveDelta = actorPos - m_prevActorPos;
 			moveDelta.y = 0.0f;
-			if (m_hasPrevActorPos && m_manualInputCooldown <= 0.0f && deltaTime > 0.0001f)
+			if (m_hasPrevActorPos && deltaTime > 0.0001f)
 			{
 				float distMoved = moveDelta.Length();
 				float speed = distMoved / deltaTime;
-				if (speed > 2.0f && distMoved > 0.0001f)
+				if (speed > 1.0f && distMoved > 0.0001f)
 				{
-					DirectX::SimpleMath::Vector3 moveDir = moveDelta / distMoved;
-					DirectX::SimpleMath::Quaternion yawOnly = DirectX::SimpleMath::Quaternion::CreateFromYawPitchRoll(m_currentYaw, 0.0f, 0.0f);
-					DirectX::SimpleMath::Vector3 camRightFlat = DirectX::SimpleMath::Vector3::Transform(DirectX::SimpleMath::Vector3::Right, yawOnly);
-					camRightFlat.y = 0.0f;
-					if (camRightFlat.LengthSquared() > 0.0001f)
+					isActorMoving = true;
+					// Only auto-rotate camera behind sideways movement when explicitly configured (> 0).
+					if (m_config.autoFollowYawRate > 0.0001f && m_manualInputCooldown <= 0.0f)
 					{
-						camRightFlat.Normalize();
-						m_targetYaw += -moveDir.Dot(camRightFlat) * 0.45f * deltaTime;
+						DirectX::SimpleMath::Vector3 moveDir = moveDelta / distMoved;
+						DirectX::SimpleMath::Quaternion yawOnly = DirectX::SimpleMath::Quaternion::CreateFromYawPitchRoll(m_currentYaw, 0.0f, 0.0f);
+						DirectX::SimpleMath::Vector3 camRightFlat = DirectX::SimpleMath::Vector3::Transform(DirectX::SimpleMath::Vector3::Right, yawOnly);
+						camRightFlat.y = 0.0f;
+						if (camRightFlat.LengthSquared() > 0.0001f)
+						{
+							camRightFlat.Normalize();
+							m_targetYaw += -moveDir.Dot(camRightFlat) * m_config.autoFollowYawRate * deltaTime;
+						}
 					}
 				}
 			}
@@ -140,15 +164,53 @@ void HEIN::SpringCameraMode::Update(CameraData& outData, float deltaTime, ICamer
 	if (!m_isInitialized)
 	{
 		m_currentPivot = rawTarget;
+		m_pivotVelocityXZ = DirectX::SimpleMath::Vector2::Zero;
 		m_currentYaw = m_targetYaw;
 		m_currentPitch = m_targetPitch;
 		m_currentDistance = m_followDistance;
 		m_isInitialized = true;
 	}
 
-	// Smooth Pivot Point (Target Lag / Anti-Jitter for Head Bobbing)
-	float pivotAlpha = 1.0f - std::exp(-PIVOT_SMOOTH_SPEED * deltaTime);
-	m_currentPivot = DirectX::SimpleMath::Vector3::Lerp(m_currentPivot, rawTarget, pivotAlpha);
+	// Hold camera inside a soft deadzone on initial steps, trail smoothly during movement, and recenter at rest.
+	const DirectX::SimpleMath::Vector2 targetXZ(rawTarget.x, rawTarget.z);
+	DirectX::SimpleMath::Vector2 pivotXZ(m_currentPivot.x, m_currentPivot.z);
+	const DirectX::SimpleMath::Vector2 toTarget = targetXZ - pivotXZ;
+	const float distXZ = toTarget.Length();
+
+	DirectX::SimpleMath::Vector2 springGoalXZ = targetXZ;
+	if (isActorMoving && m_config.deadzoneRadius > 0.001f)
+	{
+		if (distXZ <= m_config.deadzoneRadius)
+		{
+			springGoalXZ = pivotXZ;
+		}
+		else
+		{
+			springGoalXZ = targetXZ - (toTarget / distXZ) * m_config.deadzoneRadius;
+		}
+	}
+
+	const float activeOmega = isActorMoving ? m_config.followFrequencyXZ : m_config.recenterFrequencyXZ;
+	StepCriticallyDampedSpringXZ(pivotXZ, m_pivotVelocityXZ, springGoalXZ, activeOmega, deltaTime);
+
+	// Clamp horizontal lag so sprinting or knockback never lets the character leave the frame.
+	const DirectX::SimpleMath::Vector2 postOffset = targetXZ - pivotXZ;
+	const float postDist = postOffset.Length();
+	if (m_config.maxLagDistance > 0.1f && postDist > m_config.maxLagDistance)
+	{
+		const DirectX::SimpleMath::Vector2 dir = postOffset / postDist;
+		pivotXZ = targetXZ - dir * m_config.maxLagDistance;
+		const float velAlongDir = m_pivotVelocityXZ.Dot(dir);
+		if (velAlongDir < 0.0f)
+		{
+			m_pivotVelocityXZ -= dir * velAlongDir;
+		}
+	}
+
+	const float vertAlpha = 1.0f - std::exp(-std::max(0.5f, m_config.verticalFollowSpeed) * deltaTime);
+	m_currentPivot.x = pivotXZ.x;
+	m_currentPivot.y = std::lerp(m_currentPivot.y, rawTarget.y, vertAlpha);
+	m_currentPivot.z = pivotXZ.y;
 
 	// Smooth Camera Orbit Rotation (Yaw & Pitch)
 	float rotAlpha = 1.0f - std::exp(-ROTATION_SMOOTH_SPEED * deltaTime);
@@ -217,8 +279,19 @@ void HEIN::SpringCameraMode::Update(CameraData& outData, float deltaTime, ICamer
 	outData.fov = DirectX::XMConvertToRadians(SPRING_CAM_FOV);
 }
 
-void HEIN::SpringCameraMode::SetFrequency(float /*freq*/)
+void HEIN::SpringCameraMode::SetFrequency(float freq)
 {
+	m_config.followFrequencyXZ = std::clamp(freq, 0.5f, 30.0f);
+}
+
+void HEIN::SpringCameraMode::SetConfig(const SpringCameraConfig& config) noexcept
+{
+	m_config.followFrequencyXZ = std::clamp(config.followFrequencyXZ, 0.5f, 30.0f);
+	m_config.recenterFrequencyXZ = std::clamp(config.recenterFrequencyXZ, 0.5f, 30.0f);
+	m_config.verticalFollowSpeed = std::clamp(config.verticalFollowSpeed, 0.5f, 30.0f);
+	m_config.deadzoneRadius = std::clamp(config.deadzoneRadius, 0.0f, 10.0f);
+	m_config.maxLagDistance = std::clamp(config.maxLagDistance, 0.5f, 40.0f);
+	m_config.autoFollowYawRate = std::clamp(config.autoFollowYawRate, 0.0f, 2.0f);
 }
 
 void HEIN::SpringCameraMode::RecenterBehindActor()

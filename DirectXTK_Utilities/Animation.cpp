@@ -324,6 +324,33 @@ bool AnimationSDKMESH::Bind(const Model& model, TranslationRetargetMode retarget
         m_rootTranslationScale = 1.0f;
     }
 
+    // Measure raw horizontal root travel across the clip so stationary sway clips keep hips unlocked.
+    m_rootNetHorizDisplacement = 0.0f;
+    m_rootHorizSpan = 0.0f;
+    if (m_rootBoneIndex >= 0 && m_rootBoneIndex < static_cast<int>(m_boneToTrack.size()) && header->NumAnimationKeys >= 2)
+    {
+        const uint32_t rootTrack = m_boneToTrack[static_cast<size_t>(m_rootBoneIndex)];
+        if (rootTrack != DirectX::ModelBone::c_Invalid)
+        {
+            const SDKANIMATION_DATA* keys = frameData[rootTrack].pAnimationData;
+            float minX = keys[0].Translation.x;
+            float maxX = minX;
+            float minZ = keys[0].Translation.z;
+            float maxZ = minZ;
+            for (uint32_t k = 1; k < header->NumAnimationKeys; ++k)
+            {
+                minX = (std::min)(minX, keys[k].Translation.x);
+                maxX = (std::max)(maxX, keys[k].Translation.x);
+                minZ = (std::min)(minZ, keys[k].Translation.z);
+                maxZ = (std::max)(maxZ, keys[k].Translation.z);
+            }
+            const float dxNet = keys[header->NumAnimationKeys - 1].Translation.x - keys[0].Translation.x;
+            const float dzNet = keys[header->NumAnimationKeys - 1].Translation.z - keys[0].Translation.z;
+            m_rootNetHorizDisplacement = std::sqrt(dxNet * dxNet + dzNet * dzNet);
+            m_rootHorizSpan = std::sqrt((maxX - minX) * (maxX - minX) + (maxZ - minZ) * (maxZ - minZ));
+        }
+    }
+
     // Allocate bone array
     m_animBones = ModelBone::MakeArray(model.bones.size());
     for (size_t i = 0; i < model.bones.size(); ++i)
@@ -561,6 +588,8 @@ void AnimationSDKMESH::Release()
     m_bindScales.clear();
     m_rootTranslationScale = 1.0f;
     m_rootBoneIndex = -1;
+    m_rootNetHorizDisplacement = 0.0f;
+    m_rootHorizSpan = 0.0f;
 }
 
 DirectX::SimpleMath::Vector3 AnimationSDKMESH::GetRootTranslationAtKey(int boneIndex, uint32_t key) const
@@ -610,11 +639,19 @@ DirectX::SimpleMath::Vector3 AnimationSDKMESH::GetRootTranslationAtTime(int bone
         ? m_rootTranslationScale
         : 1.0f;
 
-    // Clamp to last key (do NOT wrap back to 0 when sampling continuous time within a cycle!)
+    // Extrapolate the final stride step across [nk-1, nk) when looping so velocity stays continuous at the loop seam.
     if (tick1 >= header->NumAnimationKeys - 1)
     {
-        const auto* keyData = &frameData[track].pAnimationData[header->NumAnimationKeys - 1];
-        return DirectX::SimpleMath::Vector3(keyData->Translation.x * scale, keyData->Translation.y * scale, keyData->Translation.z * scale);
+        const auto* lastData = &frameData[track].pAnimationData[header->NumAnimationKeys - 1];
+        DirectX::SimpleMath::Vector3 result(lastData->Translation.x, lastData->Translation.y, lastData->Translation.z);
+        if (m_isLooping && header->NumAnimationKeys >= 2)
+        {
+            const auto* prevData = &frameData[track].pAnimationData[header->NumAnimationKeys - 2];
+            const DirectX::SimpleMath::Vector3 prevPos(prevData->Translation.x, prevData->Translation.y, prevData->Translation.z);
+            const float extraTicks = std::clamp(timeInTicks - static_cast<float>(header->NumAnimationKeys - 1), 0.0f, 1.0f);
+            result += (result - prevPos) * extraTicks;
+        }
+        return result * scale;
     }
 
     uint32_t tick2 = tick1 + 1;
