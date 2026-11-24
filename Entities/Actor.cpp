@@ -376,17 +376,31 @@ void HEIN::Actor::Deserialize(const nlohmann::json& actorData, ActorManager* man
 		for (const auto& compData : actorData["Components"])
 		{
 			std::string compType = compData["Type"];
+			const std::string canonicalType = ComponentFactory::ResolveCanonicalName(compType);
 
 			HEIN::IComponent* targetComp = nullptr;
 
-			// Find first unmatched component of matching type
+			// Find first unmatched component of matching canonical type
 			for (size_t i = 0; i < m_components.size(); ++i)
 			{
-				if (!matched[i] && m_components[i]->GetComponentName() == compType)
+				if (!matched[i] && m_components[i]->GetComponentName() == canonicalType)
 				{
 					targetComp = m_components[i].get();
 					matched[i] = true;
 					break;
+				}
+			}
+
+			// Merge legacy aliased component blocks onto an already-attached canonical component without duplicating it
+			if (targetComp == nullptr && canonicalType != compType)
+			{
+				for (size_t i = 0; i < m_components.size(); ++i)
+				{
+					if (m_components[i]->GetComponentName() == canonicalType)
+					{
+						targetComp = m_components[i].get();
+						break;
+					}
 				}
 			}
 

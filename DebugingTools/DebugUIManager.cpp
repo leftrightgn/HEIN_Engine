@@ -18,7 +18,6 @@
 #include <Factory/ComponentFactory.h>
 #include <Components/UIButtonComponent.h>
 #include <Components/GaugeComponent.h>
-#include <Components/QuickSlotHUDComponent.h>
 #include <Components/HudVisibility.h>
 #include <Components/SkinnedModelComponent.h>
 #include <DebugingTools/IGizmoEditable.h>
@@ -1168,15 +1167,13 @@ namespace HEIN
 										}
 									}
 								}
-								else if (auto* quickSlot = dynamic_cast<QuickSlotHUDComponent*>(comp))
+								else if (auto* editable = dynamic_cast<IGizmoEditable*>(comp))
 								{
-									if (!quickSlot->IsVisible()) return;
-									float gx = 0.0f, gy = 0.0f, gw = 0.0f, gh = 0.0f;
-									quickSlot->ComputeGroupRefRect(quickSlot->GetEffectiveSlotCount(), gx, gy, gw, gh);
-									if (refX >= gx && refX <= gx + gw && refY >= gy && refY <= gy + gh)
+									if (!editable->Is2DGizmo()) return;
+									if (editable->HitTest2D(refX, refY))
 									{
 										SelectActor(cand);
-										g_ActiveGizmoTarget = quickSlot;
+										g_ActiveGizmoTarget = editable;
 										picked = true;
 									}
 								}
@@ -2610,21 +2607,6 @@ namespace HEIN
 				gauge->SetSelectedGizmoBarIndex(-1);
 			}
 			ImGui::SameLine();
-		}
-
-		if (ImGui::Button("+ Attach Slot Bar"))
-		{
-			auto* qhud = rootActor->AddComponent<HEIN::QuickSlotHUDComponent>();
-			qhud->SetSlotGroupKey("Custom");
-			qhud->SetUseExternalProvider(true);
-			HEIN::QuickSlotDef sample;
-			sample.displayName = "Quick Slot";
-			sample.badgeText = "x1";
-			sample.iconStyle = "Generic";
-			qhud->AddAuthoredSlot(sample);
-			qhud->InitializeAfterDeserialize(gameContext);
-			SelectActor(rootActor);
-			g_ActiveGizmoTarget = qhud;
 		}
 
 		auto CreateChildUiWidget = [&](const std::wstring& childTag, HEIN::UIElementType elemType,

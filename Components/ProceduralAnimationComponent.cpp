@@ -224,19 +224,82 @@ void ProceduralAnimationComponent::SolveWholeBodyIK(float deltaTime)
     std::vector<DirectX::SimpleMath::Matrix> modifiedBones(currentLocalBones, currentLocalBones + boneCount);
     const DirectX::SimpleMath::Matrix actorWorld = transform->GetWorldMatrix();
 
-    float targetPelvisOffset = 0.0f;
+    auto ComputeBoneWorldMat = [&](int idx) -> DirectX::SimpleMath::Matrix
+    {
+        DirectX::SimpleMath::Matrix m = modifiedBones[idx];
+        for (int p = m_skinnedModel->GetParentBoneIndex(idx); p >= 0; p = m_skinnedModel->GetParentBoneIndex(p))
+        {
+            m = m * modifiedBones[p];
+        }
+        return m * actorWorld;
+    };
+
+    bool actorGrounded = true;
+    if (auto* rb = m_owner->GetComponent<RigidBodyComponent>())
+    {
+        actorGrounded = rb->IsGrounded();
+    }
+
     int hipsIdx = -1;
+    for (const auto& chain : m_ikChains)
+    {
+        if (!chain.isFoot) continue;
+        const int rIdx = m_skinnedModel->GetBoneIndex(chain.rootBoneName);
+        if (rIdx >= 0)
+        {
+            hipsIdx = m_skinnedModel->GetParentBoneIndex(rIdx);
+            break;
+        }
+    }
+
+    // Check raw animated pelvis uprightness before IK so aerial/inverted animations (flips, rolls) never pin feet.
+    bool poseSupportsGroundIK = actorGrounded;
+    if (hipsIdx >= 0 && hipsIdx < static_cast<int>(boneCount))
+    {
+        const DirectX::SimpleMath::Matrix rawHipsWorld = ComputeBoneWorldMat(hipsIdx);
+        DirectX::SimpleMath::Vector3 hipsUp(rawHipsWorld._21, rawHipsWorld._22, rawHipsWorld._23);
+        if (hipsUp.LengthSquared() > 1e-6f)
+        {
+            hipsUp.Normalize();
+            if (hipsUp.y < 0.72f)
+            {
+                poseSupportsGroundIK = false;
+            }
+        }
+    }
+
+    if (!poseSupportsGroundIK)
+    {
+        const float decay = std::exp(-25.0f * std::max(0.0f, deltaTime));
+        m_pelvisOffset *= decay;
+        for (auto& chain : m_ikChains)
+        {
+            chain.currentOffset *= decay;
+        }
+        return;
+    }
+
+    float targetPelvisOffset = 0.0f;
     for (const auto& chain : m_ikChains)
     {
         if (!chain.isFoot) continue;
         const float w = std::clamp(chain.weight * m_globalIKWeight, 0.0f, 1.0f);
         if (w <= 0.001f) continue;
-        targetPelvisOffset = std::min(targetPelvisOffset, chain.currentOffset);
-        if (hipsIdx < 0)
+
+        const int root = m_skinnedModel->GetBoneIndex(chain.rootBoneName);
+        const int mid = m_skinnedModel->GetBoneIndex(chain.midBoneName);
+        const int eff = m_skinnedModel->GetBoneIndex(chain.effectorBoneName);
+        if (root >= 0 && mid >= 0 && eff >= 0)
         {
-            const int rIdx = m_skinnedModel->GetBoneIndex(chain.rootBoneName);
-            if (rIdx >= 0) hipsIdx = m_skinnedModel->GetParentBoneIndex(rIdx);
+            const float uLen = DirectX::SimpleMath::Vector3::Distance(ComputeBoneWorldMat(root).Translation(), ComputeBoneWorldMat(mid).Translation());
+            const float lLen = DirectX::SimpleMath::Vector3::Distance(ComputeBoneWorldMat(mid).Translation(), ComputeBoneWorldMat(eff).Translation());
+            const float footLift = ComputeBoneWorldMat(eff).Translation().y - actorWorld.Translation().y;
+            if (footLift > (uLen + lLen) * 0.22f)
+            {
+                continue;
+            }
         }
+        targetPelvisOffset = std::min(targetPelvisOffset, chain.currentOffset);
     }
 
     const float pelvisLerp = std::clamp(1.0f - std::exp(-12.0f * deltaTime), 0.0f, 1.0f);
@@ -371,8 +434,25 @@ void ProceduralAnimationComponent::SolveTwoBoneIK(
         DirectX::SimpleMath::Vector3 m_footNormal = DirectX::SimpleMath::Vector3::Up;
         float targetOffset = 0.0f;
 
-        // Continuous IK Weight Evaluation
+        // Continuous IK Weight Evaluation: release raised swing/aerial legs cleanly above liftStart.
         float activeWeight = weight;
+        if (alignToTerrain)
+        {
+            const float legLen = upperLen + lowerLen;
+            const float animFootLift = effPos.y - worldMatrix.Translation().y;
+            const float liftStart = legLen * 0.22f;
+            const float liftFull = legLen * 0.42f;
+            if (animFootLift > liftStart)
+            {
+                const float fadeT = std::clamp((animFootLift - liftStart) / std::max(0.001f, liftFull - liftStart), 0.0f, 1.0f);
+                activeWeight *= (1.0f - fadeT);
+            }
+            if (activeWeight <= 0.001f)
+            {
+                currentOffset *= std::exp(-20.0f * std::max(0.0f, deltaTime));
+                return;
+            }
+        }
 
         // Grounded State Check:
         bool isGrounded = true;

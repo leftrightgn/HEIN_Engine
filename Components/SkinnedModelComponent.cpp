@@ -1394,6 +1394,9 @@ namespace HEIN
 		m_additivePose.Resize(boneCount);
 		m_additiveRefPose.Resize(boneCount);
 		m_additiveDeltaPose.Resize(boneCount);
+		m_poseLayerSamplePose.Resize(boneCount);
+		m_poseLayerRefPose.Resize(boneCount);
+		m_poseLayerDeltaPose.Resize(boneCount);
 		m_finalPose.Resize(boneCount);
 		m_inertializer.Resize(boneCount);
 	}
@@ -1516,7 +1519,8 @@ namespace HEIN
 
 		const bool hasOverlay = (m_overlayActive || m_overlayWeight > 0.001f) && m_overlayAnimation != nullptr;
 		const bool hasAdditive = m_additiveAnimation != nullptr && m_additiveWeight > 0.0001f;
-		if (m_currentAnimation == nullptr && !m_isBlending && !hasOverlay && !hasAdditive)
+		const bool hasPoseLayers = !m_poseLayers.empty();
+		if (m_currentAnimation == nullptr && !m_isBlending && !hasOverlay && !hasAdditive && !hasPoseLayers)
 		{
 			return;
 		}
@@ -1716,6 +1720,128 @@ namespace HEIN
 			}
 			m_finalPose.localBones = m_basePose.localBones;
 			m_rootMotionDelta = DirectX::SimpleMath::Vector3::Zero;
+		}
+
+		// Evaluate persistent named masked pose layers (e.g., weapon stances and draw/sheathe transitions) in ascending priority.
+		if (hasPoseLayers)
+		{
+			for (size_t li = 0; li < m_poseLayers.size(); ++li)
+			{
+				PoseLayer& layer = m_poseLayers[li];
+				if (layer.clip == nullptr)
+				{
+					layer.currentWeight = 0.0f;
+					layer.targetWeight = 0.0f;
+					continue;
+				}
+
+				const double endTime = layer.clip->GetEndTime();
+				if (deltaTime > 0.0f && endTime > 0.0001)
+				{
+					layer.playbackTime += static_cast<double>(deltaTime);
+					if (layer.looping)
+					{
+						layer.playbackTime = std::fmod(layer.playbackTime, endTime);
+						if (layer.playbackTime < 0.0)
+						{
+							layer.playbackTime += endTime;
+						}
+					}
+					else if (layer.playbackTime > endTime)
+					{
+						layer.playbackTime = endTime;
+					}
+				}
+
+				const float maxStep = std::max(0.001f, layer.blendSpeed) * std::max(0.0f, deltaTime);
+				if (layer.currentWeight < layer.targetWeight)
+				{
+					layer.currentWeight = std::min(layer.targetWeight, layer.currentWeight + maxStep);
+				}
+				else if (layer.currentWeight > layer.targetWeight)
+				{
+					layer.currentWeight = std::max(layer.targetWeight, layer.currentWeight - maxStep);
+				}
+
+				if (layer.currentWeight <= 0.0001f)
+				{
+					continue;
+				}
+
+				const BoneMaskAsset* activeMask = nullptr;
+				if (!layer.maskName.empty())
+				{
+					activeMask = ResolveBoneMask(GetMaskHandle(layer.maskName));
+				}
+				if (activeMask == nullptr)
+				{
+					if (layer.maskDirty || layer.maskAsset.boneWeights.size() != boneCount)
+					{
+						BuildSubtreeMaskAsset(layer.splitBone, layer.layerName + "_Mask", layer.maskAsset);
+						layer.maskDirty = false;
+					}
+					activeMask = &layer.maskAsset;
+				}
+
+				// Sample at the layer's independent clock so base locomotion clips never mutate shared clip cursors.
+				layer.clip->SampleLocalTRSAtTime(*m_model, layer.playbackTime, layer.looping, boneCount, m_poseLayerSamplePose.localBones.data());
+				if (layer.isAdditive)
+				{
+					layer.clip->SampleLocalTRSAtTime(*m_model, 0.0, false, boneCount, m_poseLayerRefPose.localBones.data());
+					PoseBlender::ComputeAdditiveDelta(
+						m_poseLayerSamplePose,
+						m_poseLayerRefPose,
+						GetRootBoneIndex(),
+						layer.rotationOnlyChildren,
+						m_poseLayerDeltaPose
+					);
+					PoseBlender::ApplyAdditive(m_finalPose, m_poseLayerDeltaPose, activeMask, layer.currentWeight);
+				}
+				else
+				{
+					PoseBlender::BlendMaskedOverride(m_finalPose, m_poseLayerSamplePose, *activeMask, layer.currentWeight);
+				}
+
+				// Apply optional live per-bone local Euler tweaks scaled by this layer's active blend weight.
+				for (const BoneRotationOffset& offset : layer.boneOffsets)
+				{
+					if (offset.rotationDeg.LengthSquared() <= 1e-6f) continue;
+					const int boneIdx = GetBoneIndexConst(m_skeletonProfile.GetBone(offset.bone));
+					if (boneIdx < 0 || static_cast<size_t>(boneIdx) >= boneCount) continue;
+
+					const DirectX::XMVECTOR deltaQ = DirectX::XMQuaternionRotationRollPitchYaw(
+						DirectX::XMConvertToRadians(offset.rotationDeg.x),
+						DirectX::XMConvertToRadians(offset.rotationDeg.y),
+						DirectX::XMConvertToRadians(offset.rotationDeg.z)
+					);
+					// Slerp from identity so bone tweaks fade smoothly to zero when this layer blends out.
+					const DirectX::XMVECTOR scaledDelta = DirectX::XMQuaternionSlerp(
+						DirectX::XMQuaternionIdentity(),
+						deltaQ,
+						layer.currentWeight
+					);
+					const DirectX::XMVECTOR baseQ = DirectX::XMQuaternionNormalize(
+						DirectX::XMLoadFloat4(&m_finalPose.localBones[boneIdx].rotation)
+					);
+					const DirectX::XMVECTOR finalQ = DirectX::XMQuaternionNormalize(
+						DirectX::XMQuaternionMultiply(scaledDelta, baseQ)
+					);
+					DirectX::XMStoreFloat4(&m_finalPose.localBones[boneIdx].rotation, finalQ);
+				}
+			}
+
+			// Drop inactive layers once their fade-out reaches zero.
+			for (size_t li = 0; li < m_poseLayers.size();)
+			{
+				if (m_poseLayers[li].targetWeight <= 0.0001f && m_poseLayers[li].currentWeight <= 0.0001f)
+				{
+					m_poseLayers.erase(m_poseLayers.begin() + static_cast<ptrdiff_t>(li));
+				}
+				else
+				{
+					++li;
+				}
+			}
 		}
 
 		// Transient upper-body action overlay layer composed in pure TRS space.
@@ -2461,6 +2587,13 @@ namespace HEIN
 					m_additiveAnimationName.clear();
 					m_additiveWeight = 0.0f;
 				}
+				for (auto& layer : m_poseLayers)
+				{
+					if (layer.clip == animIt->second.get())
+					{
+						layer.clip = nullptr;
+					}
+				}
 				m_animations.erase(animIt);
 			}
 		}
@@ -2495,6 +2628,11 @@ namespace HEIN
 			}
 		}
 		RebuildClipSlots();
+		for (auto& layer : m_poseLayers)
+		{
+			layer.clip = FindAnimationWithPrefix(layer.clipName);
+			layer.maskDirty = true;
+		}
 		m_inertializer.Reset();
 		m_hasEvaluatedPose = false;
 		ResetRootMotionTracking();
@@ -2564,6 +2702,14 @@ namespace HEIN
 				m_additiveAnimationName.clear();
 				m_additiveWeight = 0.0f;
 			}
+			for (auto& layer : m_poseLayers)
+			{
+				if (layer.clip == it->second.get())
+				{
+					layer.clip = nullptr;
+					layer.targetWeight = 0.0f;
+				}
+			}
 			m_animations.erase(it);
 		}
 
@@ -2595,10 +2741,10 @@ namespace HEIN
 
 	void SkinnedModelComponent::ChangeAnimation(const std::string& name)
 	{
-		auto it = m_animations.find(name);
-		if (it != m_animations.end())
+		DX::AnimationSDKMESH* anim = FindAnimationWithPrefix(name);
+		if (anim != nullptr)
 		{
-			m_currentAnimation = it->second.get();
+			m_currentAnimation = anim;
 			m_targetAnimation = nullptr;
 			m_isBlending = false;
 			m_blendFromSnapshot = false;
@@ -2730,9 +2876,9 @@ namespace HEIN
 
 	void SkinnedModelComponent::CrossfadeAnimation(const std::string& name, float duration, bool forceRestart)
 	{
-		auto it = m_animations.find(name);
-		if (it == m_animations.end()) return;
-		CrossfadeAnimationInternal(it->second.get(), duration, forceRestart);
+		DX::AnimationSDKMESH* anim = FindAnimationWithPrefix(name);
+		if (anim == nullptr) return;
+		CrossfadeAnimationInternal(anim, duration, forceRestart);
 	}
 
 	void SkinnedModelComponent::CrossfadeAnimation(ClipHandle handle, float duration, bool forceRestart)
@@ -2786,7 +2932,9 @@ namespace HEIN
 
 	ClipHandle SkinnedModelComponent::GetClipHandle(const std::string& name) const
 	{
-		const auto it = m_clipNameToSlot.find(name);
+		std::string resolvedName;
+		if (FindAnimationWithPrefix(name, &resolvedName) == nullptr) return ClipHandle{};
+		const auto it = m_clipNameToSlot.find(resolvedName);
 		if (it == m_clipNameToSlot.end()) return ClipHandle{};
 		return ClipHandle{ it->second, m_animSetVersion };
 	}
@@ -2934,22 +3082,23 @@ namespace HEIN
 
 	float SkinnedModelComponent::GetAnimationDuration(const std::string& name) const
 	{
-		auto it = m_animations.find(name);
-		if (it != m_animations.end() && it->second)
+		if (const DX::AnimationSDKMESH* anim = FindAnimationWithPrefix(name))
 		{
-			return static_cast<float>(it->second->GetEndTime());
+			return static_cast<float>(anim->GetEndTime());
 		}
 		return 0.0f;
 	}
 
-	void SkinnedModelComponent::RebuildOverlayMask(HumanoidBone splitBone)
+	void SkinnedModelComponent::BuildSubtreeMaskAsset(
+		HumanoidBone splitBone,
+		const std::string& maskAssetName,
+		BoneMaskAsset& outMask
+	) const
 	{
-		m_overlaySplitBone = splitBone;
-		m_overlayMaskDirty = false;
 		if (!m_model || m_model->bones.empty())
 		{
-			m_overlayMaskAsset.name = "OverlayMask";
-			m_overlayMaskAsset.boneWeights.clear();
+			outMask.name = maskAssetName;
+			outMask.boneWeights.clear();
 			return;
 		}
 
@@ -2964,7 +3113,37 @@ namespace HEIN
 			}
 		}
 
-		if (m_cachedParentIndices.size() != m_model->bones.size())
+		// Ensure parent cache exists without mutating logical state in const callers
+		std::vector<int> localParents;
+		const int* parentPtr = nullptr;
+		if (m_cachedParentIndices.size() == m_model->bones.size())
+		{
+			parentPtr = m_cachedParentIndices.data();
+		}
+		else
+		{
+			localParents.resize(m_model->bones.size(), -1);
+			for (size_t i = 0; i < m_model->bones.size(); ++i)
+			{
+				localParents[i] = m_model->bones[i].parentIndex;
+			}
+			parentPtr = localParents.data();
+		}
+
+		outMask = BoneMaskAsset::BuildFromSubtreeIndices(
+			maskAssetName,
+			m_model->bones.size(),
+			parentPtr,
+			splitIdx,
+			1.0f
+		);
+	}
+
+	void SkinnedModelComponent::RebuildOverlayMask(HumanoidBone splitBone)
+	{
+		m_overlaySplitBone = splitBone;
+		m_overlayMaskDirty = false;
+		if (m_model && !m_model->bones.empty() && m_cachedParentIndices.size() != m_model->bones.size())
 		{
 			m_cachedParentIndices.resize(m_model->bones.size(), -1);
 			for (size_t i = 0; i < m_model->bones.size(); ++i)
@@ -2972,13 +3151,7 @@ namespace HEIN
 				m_cachedParentIndices[i] = m_model->bones[i].parentIndex;
 			}
 		}
-		m_overlayMaskAsset = BoneMaskAsset::BuildFromSubtreeIndices(
-			"OverlayMask",
-			m_model->bones.size(),
-			m_cachedParentIndices.data(),
-			splitIdx,
-			1.0f
-		);
+		BuildSubtreeMaskAsset(splitBone, "OverlayMask", m_overlayMaskAsset);
 	}
 
 	void SkinnedModelComponent::SetOverlayAnimation(
@@ -2988,14 +3161,12 @@ namespace HEIN
 		HumanoidBone splitBone,
 		bool forceRestart)
 	{
-		auto it = m_animations.find(name);
-		if (it == m_animations.end() || !it->second)
+		DX::AnimationSDKMESH* requested = FindAnimationWithPrefix(name);
+		if (requested == nullptr)
 		{
 			ClearOverlayAnimation(blendDuration);
 			return;
 		}
-
-		DX::AnimationSDKMESH* requested = it->second.get();
 		if (m_overlayActive && m_overlayAnimation == requested && m_overlaySplitBone == splitBone && !forceRestart)
 		{
 			requested->SetLooping(looping);
@@ -3086,15 +3257,15 @@ namespace HEIN
 			return;
 		}
 
-		auto it = m_animations.find(name);
-		if (it == m_animations.end() || !it->second)
+		DX::AnimationSDKMESH* requested = FindAnimationWithPrefix(name);
+		if (requested == nullptr)
 		{
 			ClearAdditiveAnimation();
 			return;
 		}
 
 		DX::AnimationSDKMESH* prev = m_additiveAnimation;
-		m_additiveAnimation = it->second.get();
+		m_additiveAnimation = requested;
 		m_additiveAnimationName = name;
 		m_additiveWeight = std::clamp(weight, 0.0f, 1.0f);
 		m_additiveMaskHandle = maskName.empty() ? MaskHandle{} : GetMaskHandle(maskName);
@@ -3117,9 +3288,240 @@ namespace HEIN
 		m_skinningDirty = true;
 	}
 
+	DX::AnimationSDKMESH* SkinnedModelComponent::FindAnimationWithPrefix(
+		const std::string& name,
+		std::string* outResolvedName
+	) const
+	{
+		if (name.empty()) return nullptr;
+		// Check prefix variant first so weapon/mode prefixes override shared clip names cleanly.
+		if (!m_animPrefix.empty())
+		{
+			const std::string prefixed = m_animPrefix + name;
+			auto pIt = m_animations.find(prefixed);
+			if (pIt != m_animations.end() && pIt->second)
+			{
+				if (outResolvedName) *outResolvedName = prefixed;
+				return pIt->second.get();
+			}
+		}
+		auto it = m_animations.find(name);
+		if (it != m_animations.end() && it->second)
+		{
+			if (outResolvedName) *outResolvedName = name;
+			return it->second.get();
+		}
+		return nullptr;
+	}
+
+	void SkinnedModelComponent::SetAnimPrefix(const std::string& prefix)
+	{
+		if (m_animPrefix == prefix) return;
+		m_animPrefix = prefix;
+		for (auto& layer : m_poseLayers)
+		{
+			layer.clip = FindAnimationWithPrefix(layer.clipName);
+		}
+	}
+
+	void SkinnedModelComponent::SetPoseLayer(
+		const std::string& layerName,
+		const std::string& clipName,
+		float targetWeight,
+		float blendDuration,
+		bool looping,
+		HumanoidBone splitBone,
+		int priority,
+		bool isAdditive,
+		bool forceRestart,
+		const std::string& maskName,
+		bool rotationOnlyChildren
+	)
+	{
+		if (layerName.empty()) return;
+		DX::AnimationSDKMESH* resolvedClip = FindAnimationWithPrefix(clipName);
+		if (resolvedClip == nullptr || targetWeight <= 0.0001f)
+		{
+			ClearPoseLayer(layerName, blendDuration);
+			return;
+		}
+
+		const float safeWeight = std::clamp(targetWeight, 0.0f, 1.0f);
+		const float blendSpeed = (blendDuration > 0.0001f) ? (1.0f / blendDuration) : 1000.0f;
+
+		for (auto& existing : m_poseLayers)
+		{
+			if (existing.layerName == layerName)
+			{
+				const bool clipChanged = (existing.clip != resolvedClip);
+				const bool maskChanged = (existing.splitBone != splitBone) || (existing.maskName != maskName);
+				existing.clipName = clipName;
+				existing.clip = resolvedClip;
+				existing.looping = looping;
+				existing.isAdditive = isAdditive;
+				existing.rotationOnlyChildren = rotationOnlyChildren;
+				existing.targetWeight = safeWeight;
+				existing.blendSpeed = blendSpeed;
+				if (blendDuration <= 0.0001f)
+				{
+					existing.currentWeight = safeWeight;
+				}
+				if (maskChanged)
+				{
+					existing.splitBone = splitBone;
+					existing.maskName = maskName;
+					existing.maskDirty = true;
+				}
+				if (clipChanged || forceRestart)
+				{
+					existing.playbackTime = 0.0;
+				}
+				if (existing.priority != priority)
+				{
+					existing.priority = priority;
+					std::sort(m_poseLayers.begin(), m_poseLayers.end(), [](const PoseLayer& a, const PoseLayer& b)
+					{
+						return a.priority < b.priority;
+					});
+				}
+				m_skinningDirty = true;
+				return;
+			}
+		}
+
+		PoseLayer added;
+		added.layerName = layerName;
+		added.clipName = clipName;
+		added.clip = resolvedClip;
+		added.splitBone = splitBone;
+		added.maskName = maskName;
+		added.maskDirty = true;
+		added.looping = looping;
+		added.isAdditive = isAdditive;
+		added.rotationOnlyChildren = rotationOnlyChildren;
+		added.priority = priority;
+		added.targetWeight = safeWeight;
+		added.blendSpeed = blendSpeed;
+		added.currentWeight = (blendDuration <= 0.0001f) ? safeWeight : 0.0f;
+		added.playbackTime = 0.0;
+		m_poseLayers.push_back(std::move(added));
+		std::sort(m_poseLayers.begin(), m_poseLayers.end(), [](const PoseLayer& a, const PoseLayer& b)
+		{
+			return a.priority < b.priority;
+		});
+		m_skinningDirty = true;
+	}
+
+	void SkinnedModelComponent::ClearPoseLayer(const std::string& layerName, float blendDuration)
+	{
+		for (size_t i = 0; i < m_poseLayers.size(); ++i)
+		{
+			if (m_poseLayers[i].layerName == layerName)
+			{
+				if (blendDuration <= 0.0001f)
+				{
+					m_poseLayers.erase(m_poseLayers.begin() + static_cast<ptrdiff_t>(i));
+				}
+				else
+				{
+					m_poseLayers[i].targetWeight = 0.0f;
+					m_poseLayers[i].blendSpeed = 1.0f / blendDuration;
+				}
+				m_skinningDirty = true;
+				return;
+			}
+		}
+	}
+
+	void SkinnedModelComponent::SetPoseLayerWeight(const std::string& layerName, float targetWeight, float blendDuration)
+	{
+		for (size_t i = 0; i < m_poseLayers.size(); ++i)
+		{
+			if (m_poseLayers[i].layerName == layerName)
+			{
+				const float clamped = std::clamp(targetWeight, 0.0f, 1.0f);
+				m_poseLayers[i].targetWeight = clamped;
+				m_poseLayers[i].blendSpeed = (blendDuration > 0.0001f) ? (1.0f / blendDuration) : 1000.0f;
+				if (blendDuration <= 0.0001f)
+				{
+					m_poseLayers[i].currentWeight = clamped;
+					if (clamped <= 0.0001f)
+					{
+						m_poseLayers.erase(m_poseLayers.begin() + static_cast<ptrdiff_t>(i));
+					}
+				}
+				m_skinningDirty = true;
+				return;
+			}
+		}
+	}
+
+	void SkinnedModelComponent::SetPoseLayerBoneOffsets(const std::string& layerName, const std::vector<BoneRotationOffset>& offsets)
+	{
+		for (auto& layer : m_poseLayers)
+		{
+			if (layer.layerName == layerName)
+			{
+				if (layer.boneOffsets != offsets)
+				{
+					layer.boneOffsets = offsets;
+					m_skinningDirty = true;
+				}
+				return;
+			}
+		}
+	}
+
+	bool SkinnedModelComponent::HasActivePoseLayer(const std::string& layerName) const
+	{
+		for (const auto& layer : m_poseLayers)
+		{
+			if (layer.layerName == layerName)
+			{
+				return layer.targetWeight > 0.0001f || layer.currentWeight > 0.0001f;
+			}
+		}
+		return false;
+	}
+
+	float SkinnedModelComponent::GetPoseLayerNormalizedTime(const std::string& layerName) const
+	{
+		for (const auto& layer : m_poseLayers)
+		{
+			if (layer.layerName == layerName)
+			{
+				if (!layer.clip) return 1.0f;
+				const double endTime = layer.clip->GetEndTime();
+				if (endTime <= 0.0001) return 1.0f;
+				return std::clamp(static_cast<float>(layer.playbackTime / endTime), 0.0f, 1.0f);
+			}
+		}
+		return 1.0f;
+	}
+
+	bool SkinnedModelComponent::IsPoseLayerFinished(const std::string& layerName) const
+	{
+		for (const auto& layer : m_poseLayers)
+		{
+			if (layer.layerName == layerName)
+			{
+				if (!layer.clip) return true;
+				if (layer.looping) return false;
+				return layer.playbackTime >= (layer.clip->GetEndTime() - 0.001);
+			}
+		}
+		return true;
+	}
+
+	bool SkinnedModelComponent::IsCurrentClipRootMotionDriven() const
+	{
+		return m_enableRootMotion &&
+			(m_isLockingRootXZ || (m_currentAnimation != nullptr && ShouldLockAndExtractRootMotion(m_currentAnimation)));
+	}
+
 	bool SkinnedModelComponent::HasAnimation(const std::string& name) const
 	{
-		return m_animations.find(name) != m_animations.end();
+		return FindAnimationWithPrefix(name) != nullptr;
 	}
 #if HEIN_WITH_EDITOR
 		
@@ -3339,6 +3741,7 @@ nlohmann::json SkinnedModelComponent::Serialize()
     data["IsVisible"] = m_isVisible;
     data["UseInertialization"] = m_useInertialization;
     data["BaseAnimSetPath"] = m_baseAnimSetPath;
+    data["AnimPrefix"] = m_animPrefix;
     data["TranslationRetargetMode"] = static_cast<int>(m_translationRetargetMode);
 
     nlohmann::json animsArray = nlohmann::json::array();
@@ -3389,6 +3792,7 @@ void SkinnedModelComponent::Deserialize(const nlohmann::json& data)
     {
         m_baseAnimSetPath = data["BaseAnimSetPath"].get<std::string>();
     }
+    m_animPrefix = data.value("AnimPrefix", std::string(""));
     if (data.contains("TranslationRetargetMode"))
     {
         const int modeInt = data["TranslationRetargetMode"].get<int>();

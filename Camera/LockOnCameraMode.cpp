@@ -4,7 +4,6 @@
 #include "Components/FactionComponent.h"
 #include "Components/HealthComponent.h"
 #include "Components/SkinnedModelComponent.h"
-#include "Components/TargetTrackingComponent.h"
 #include "Components/TransformComponent.h"
 #include "Entities/ActorManager.h"
 #include <algorithm>
@@ -146,7 +145,7 @@ void HEIN::LockOnCameraMode::OnEnter(CameraData& data)
 			HEIN::Actor* target = m_manager->GetActor(m_targetID);
 			if (ownerActor != nullptr)
 			{
-				auto* tracking = ownerActor->GetComponent<TargetTrackingComponent>();
+				auto* tracking = ownerActor->GetComponent<FactionComponent>();
 				if (tracking != nullptr)
 				{
 					tracking->SetLockedOn(true);
@@ -205,7 +204,7 @@ void HEIN::LockOnCameraMode::OnExit(CameraData& /*data*/)
 		HEIN::Actor* ownerActor = m_manager->GetActor(m_ownerID);
 		if (ownerActor != nullptr)
 		{
-			if (auto* tracking = ownerActor->GetComponent<TargetTrackingComponent>())
+			if (auto* tracking = ownerActor->GetComponent<FactionComponent>())
 			{
 				tracking->SetLockedOn(false);
 				tracking->SetTargetID(HEIN::INVALID_ACTOR_ID);
@@ -239,7 +238,7 @@ void HEIN::LockOnCameraMode::ProcessInput(const CameraInputState& input)
 				HEIN::Actor* ownerActor = m_manager->GetActor(m_ownerID);
 				if (ownerActor != nullptr)
 				{
-					auto* tracking = ownerActor->GetComponent<TargetTrackingComponent>();
+					auto* tracking = ownerActor->GetComponent<FactionComponent>();
 					if (tracking != nullptr)
 					{
 						tracking->SetTargetID(newTarget);
@@ -264,7 +263,7 @@ void HEIN::LockOnCameraMode::Update(CameraData& outData, float deltaTime, ICamer
 	{
 		if (ownerActor != nullptr)
 		{
-			if (auto* tracking = ownerActor->GetComponent<TargetTrackingComponent>())
+			if (auto* tracking = ownerActor->GetComponent<FactionComponent>())
 			{
 				tracking->SetLockedOn(false);
 			}
@@ -307,7 +306,7 @@ void HEIN::LockOnCameraMode::Update(CameraData& outData, float deltaTime, ICamer
 				m_switchCooldown = 0.35f;
 				if (ownerActor != nullptr)
 				{
-					auto* tracking = ownerActor->GetComponent<TargetTrackingComponent>();
+					auto* tracking = ownerActor->GetComponent<FactionComponent>();
 					if (tracking != nullptr)
 					{
 						tracking->SetTargetID(nextTarget);
@@ -329,7 +328,7 @@ void HEIN::LockOnCameraMode::Update(CameraData& outData, float deltaTime, ICamer
 
 	m_invalidFrames = 0;
 
-	if (auto* tracking = ownerActor->GetComponent<TargetTrackingComponent>())
+	if (auto* tracking = ownerActor->GetComponent<FactionComponent>())
 	{
 		tracking->SetLockedOn(true);
 		tracking->SetTargetID(m_targetID);
@@ -604,7 +603,7 @@ void HEIN::LockOnCameraMode::SetTargetID(HEIN::ActorID target)
 		HEIN::Actor* targetActor = m_manager->GetActor(m_targetID);
 		if (ownerActor != nullptr)
 		{
-			if (auto* tracking = ownerActor->GetComponent<TargetTrackingComponent>())
+			if (auto* tracking = ownerActor->GetComponent<FactionComponent>())
 			{
 				tracking->SetLockedOn(true);
 				tracking->SetTargetID(m_targetID);

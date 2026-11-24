@@ -11,6 +11,46 @@
 
 namespace HEIN
 {
+	// Reusable per-bone local rotation offset (degrees) applied on top of a pose layer, scaled by layer weight.
+	struct BoneRotationOffset
+	{
+		HumanoidBone bone = HumanoidBone::RightHand;
+		DirectX::SimpleMath::Vector3 rotationDeg = DirectX::SimpleMath::Vector3::Zero;
+
+		bool operator==(const BoneRotationOffset& other) const noexcept
+		{
+			return bone == other.bone &&
+				rotationDeg.x == other.rotationDeg.x &&
+				rotationDeg.y == other.rotationDeg.y &&
+				rotationDeg.z == other.rotationDeg.z;
+		}
+		bool operator!=(const BoneRotationOffset& other) const noexcept
+		{
+			return !(*this == other);
+		}
+	};
+
+	// Persistent named pose layer blended over base locomotion or combat poses.
+	struct PoseLayer
+	{
+		std::string layerName;
+		std::string clipName;
+		DX::AnimationSDKMESH* clip = nullptr;
+		HumanoidBone splitBone = HumanoidBone::Spine;
+		std::string maskName;
+		BoneMaskAsset maskAsset;
+		bool maskDirty = true;
+		bool looping = true;
+		bool isAdditive = false;
+		bool rotationOnlyChildren = true;
+		int priority = 0;
+		float currentWeight = 0.0f;
+		float targetWeight = 0.0f;
+		float blendSpeed = 6.0f;
+		double playbackTime = 0.0;
+		std::vector<BoneRotationOffset> boneOffsets;
+	};
+
 	/// <summary>
 	/// Manages skeletal animations, bone matrix palette calculations, and Mixamo SDKMesh rendering.
 	/// Executes during Phase C (Transform Cascading & Skeletal Animation) to sync bone transformations
@@ -85,6 +125,12 @@ namespace HEIN
 		MaskHandle m_additiveMaskHandle;
 		float m_additiveWeight = 0.0f;
 		bool m_additiveRotationOnlyChildren = true;
+
+		std::string m_animPrefix;
+		std::vector<PoseLayer> m_poseLayers;
+		AnimationPose m_poseLayerSamplePose;
+		AnimationPose m_poseLayerRefPose;
+		AnimationPose m_poseLayerDeltaPose;
 
 		bool m_isVisible = true;
 		bool m_isBlending = false;
@@ -174,6 +220,8 @@ namespace HEIN
 		void ResizePoseBuffers(size_t boneCount);
 		void CaptureFinalPoseSnapshot(AnimationPose& outPose) const;
 		void CrossfadeAnimationInternal(DX::AnimationSDKMESH* requestedAnim, float duration, bool forceRestart);
+		DX::AnimationSDKMESH* FindAnimationWithPrefix(const std::string& name, std::string* outResolvedName = nullptr) const;
+		void BuildSubtreeMaskAsset(HumanoidBone splitBone, const std::string& maskAssetName, BoneMaskAsset& outMask) const;
 
 	public:
 		static void PruneModelCache();
@@ -296,6 +344,27 @@ namespace HEIN
 			bool rotationOnlyChildren = true
 		);
 		void ClearAdditiveAnimation();
+		void SetAnimPrefix(const std::string& prefix);
+		const std::string& GetAnimPrefix() const noexcept { return m_animPrefix; }
+		void SetPoseLayer(
+			const std::string& layerName,
+			const std::string& clipName,
+			float targetWeight,
+			float blendDuration = 0.18f,
+			bool looping = true,
+			HumanoidBone splitBone = HumanoidBone::Spine,
+			int priority = 0,
+			bool isAdditive = false,
+			bool forceRestart = false,
+			const std::string& maskName = "",
+			bool rotationOnlyChildren = true
+		);
+		void ClearPoseLayer(const std::string& layerName, float blendDuration = 0.18f);
+		void SetPoseLayerWeight(const std::string& layerName, float targetWeight, float blendDuration = 0.15f);
+		void SetPoseLayerBoneOffsets(const std::string& layerName, const std::vector<BoneRotationOffset>& offsets);
+		bool HasActivePoseLayer(const std::string& layerName) const;
+		float GetPoseLayerNormalizedTime(const std::string& layerName) const;
+		bool IsPoseLayerFinished(const std::string& layerName) const;
 		void RebuildOverlayMask(HumanoidBone splitBone = HumanoidBone::Spine);
 		bool IsOverlayActive() const { return m_overlayActive || m_overlayWeight > 0.001f; }
 		const std::string& GetOverlayAnimationName() const { return m_overlayAnimationName; }
@@ -367,6 +436,7 @@ namespace HEIN
 		void SetRootBoneName(const std::wstring& name) { m_rootBoneName = name; }
 
 		bool HasActiveRootMotion() const { return m_enableRootMotion && m_hasActiveRootMotion; }
+		bool IsCurrentClipRootMotionDriven() const;
 		DirectX::SimpleMath::Vector3 GetRootMotionDelta() const { return m_rootMotionDelta; }
 		DirectX::SimpleMath::Vector3 GetRootMotionVelocity() const { return m_rootMotionVelocity; }
 		float GetRootBoneLocalDeltaY() const { return m_rootBoneLocalDeltaY; }

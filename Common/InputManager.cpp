@@ -39,15 +39,27 @@ namespace HEIN
 		s_actionBindings[InputAction::HitboxDebugToggle] = { InputBinding::FromKey(DirectX::Keyboard::Keys::F1) };
 		s_actionBindings[InputAction::Escape] = { InputBinding::FromKey(DirectX::Keyboard::Keys::Escape) };
 
-		s_actionBindings[InputAction::CycleSpell] = {
+		s_actionBindings[InputAction::SlotCycleUp] = {
 			InputBinding::FromKey(DirectX::Keyboard::Keys::C),
-			InputBinding::FromKey(DirectX::Keyboard::Keys::R),
 			InputBinding::FromKey(DirectX::Keyboard::Keys::Up)
 		};
-		s_actionBindings[InputAction::SpellSlot1] = { InputBinding::FromKey(DirectX::Keyboard::Keys::D1) };
-		s_actionBindings[InputAction::SpellSlot2] = { InputBinding::FromKey(DirectX::Keyboard::Keys::D2) };
-		s_actionBindings[InputAction::SpellSlot3] = { InputBinding::FromKey(DirectX::Keyboard::Keys::D3) };
-		s_actionBindings[InputAction::SpellSlot4] = { InputBinding::FromKey(DirectX::Keyboard::Keys::D4) };
+		s_actionBindings[InputAction::SlotCycleDown] = {
+			InputBinding::FromKey(DirectX::Keyboard::Keys::V),
+			InputBinding::FromKey(DirectX::Keyboard::Keys::Down)
+		};
+		s_actionBindings[InputAction::SlotCycleLeft] = {
+			InputBinding::FromKey(DirectX::Keyboard::Keys::Z),
+			InputBinding::FromKey(DirectX::Keyboard::Keys::Left)
+		};
+		s_actionBindings[InputAction::SlotCycleRight] = {
+			InputBinding::FromKey(DirectX::Keyboard::Keys::X),
+			InputBinding::FromKey(DirectX::Keyboard::Keys::Right)
+		};
+		s_actionBindings[InputAction::SlotActivate] = { InputBinding::FromKey(DirectX::Keyboard::Keys::R) };
+		s_actionBindings[InputAction::SlotSelect1] = { InputBinding::FromKey(DirectX::Keyboard::Keys::D1) };
+		s_actionBindings[InputAction::SlotSelect2] = { InputBinding::FromKey(DirectX::Keyboard::Keys::D2) };
+		s_actionBindings[InputAction::SlotSelect3] = { InputBinding::FromKey(DirectX::Keyboard::Keys::D3) };
+		s_actionBindings[InputAction::SlotSelect4] = { InputBinding::FromKey(DirectX::Keyboard::Keys::D4) };
 	}
 
 	void InputManager::BindAction(InputAction action, DirectX::Keyboard::Keys key)
@@ -327,35 +339,48 @@ namespace HEIN
 			messenger->Notify(playerID, Message::PLAYER_ACTION_JUMP);
 		}
 
-		// Tap R / Up cycles to next spell; holding >= 0.45s resets directly to Slot 1
-		if (WasActionPressed(gameContext, InputAction::CycleSpell))
-		{
-			m_cycleSpellHoldTimer = 0.0f;
-			m_cycleSpellResetFired = false;
-		}
-		if (IsActionDown(gameContext, InputAction::CycleSpell))
-		{
-			const float dt = static_cast<float>(gameContext.timer.GetElapsedSeconds());
-			m_cycleSpellHoldTimer += (dt > 0.0f && dt < 0.25f) ? dt : 0.016f;
-			if (!m_cycleSpellResetFired && m_cycleSpellHoldTimer >= 0.45f)
-			{
-				m_cycleSpellResetFired = true;
-				messenger->Notify(playerID, Message::PLAYER_RESET_SPELL_SLOT);
-			}
-		}
-		if (WasActionReleased(gameContext, InputAction::CycleSpell))
-		{
-			if (!m_cycleSpellResetFired)
-			{
-				messenger->Notify(playerID, Message::PLAYER_CYCLE_SPELL);
-			}
-			m_cycleSpellHoldTimer = 0.0f;
-			m_cycleSpellResetFired = false;
-		}
+		const float dt = static_cast<float>(gameContext.timer.GetElapsedSeconds());
+		const float safeDt = (dt > 0.0f && dt < 0.25f) ? dt : 0.016f;
 
-		if (WasActionPressed(gameContext, InputAction::SpellSlot1)) messenger->Notify(playerID, Message::PLAYER_SELECT_SPELL_1);
-		if (WasActionPressed(gameContext, InputAction::SpellSlot2)) messenger->Notify(playerID, Message::PLAYER_SELECT_SPELL_2);
-		if (WasActionPressed(gameContext, InputAction::SpellSlot3)) messenger->Notify(playerID, Message::PLAYER_SELECT_SPELL_3);
-		if (WasActionPressed(gameContext, InputAction::SpellSlot4)) messenger->Notify(playerID, Message::PLAYER_SELECT_SPELL_4);
+		// Tap cycles Up/Down channels; holding >= 0.45s snaps immediately back to slot 0 (Elden Ring quick-reset).
+		auto dispatchTapOrHold = [&](InputAction action, float& timer, bool& fired, Message::MessageID tapMsg, Message::MessageID holdMsg)
+		{
+			if (WasActionPressed(gameContext, action))
+			{
+				timer = 0.0f;
+				fired = false;
+			}
+			if (IsActionDown(gameContext, action))
+			{
+				timer += safeDt;
+				if (!fired && timer >= 0.45f)
+				{
+					fired = true;
+					messenger->Notify(playerID, holdMsg);
+				}
+			}
+			if (WasActionReleased(gameContext, action))
+			{
+				if (!fired)
+				{
+					messenger->Notify(playerID, tapMsg);
+				}
+				timer = 0.0f;
+				fired = false;
+			}
+		};
+
+		dispatchTapOrHold(InputAction::SlotCycleUp, m_cycleUpHoldTimer, m_cycleUpResetFired,
+			Message::PLAYER_SLOT_CYCLE_UP, Message::PLAYER_SLOT_RESET_UP);
+		dispatchTapOrHold(InputAction::SlotCycleDown, m_cycleDownHoldTimer, m_cycleDownResetFired,
+			Message::PLAYER_SLOT_CYCLE_DOWN, Message::PLAYER_SLOT_RESET_DOWN);
+
+		if (WasActionPressed(gameContext, InputAction::SlotCycleLeft)) messenger->Notify(playerID, Message::PLAYER_SLOT_CYCLE_LEFT);
+		if (WasActionPressed(gameContext, InputAction::SlotCycleRight)) messenger->Notify(playerID, Message::PLAYER_SLOT_CYCLE_RIGHT);
+		if (WasActionPressed(gameContext, InputAction::SlotActivate)) messenger->Notify(playerID, Message::PLAYER_SLOT_ACTIVATE);
+		if (WasActionPressed(gameContext, InputAction::SlotSelect1)) messenger->Notify(playerID, Message::PLAYER_SLOT_SELECT_1);
+		if (WasActionPressed(gameContext, InputAction::SlotSelect2)) messenger->Notify(playerID, Message::PLAYER_SLOT_SELECT_2);
+		if (WasActionPressed(gameContext, InputAction::SlotSelect3)) messenger->Notify(playerID, Message::PLAYER_SLOT_SELECT_3);
+		if (WasActionPressed(gameContext, InputAction::SlotSelect4)) messenger->Notify(playerID, Message::PLAYER_SLOT_SELECT_4);
 	}
 }

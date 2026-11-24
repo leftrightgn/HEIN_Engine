@@ -105,9 +105,12 @@ namespace HEIN
 		const float desiredVelDeltaSq = (intent.desiredVelocity - m_lastQueryDesiredVel).LengthSquared();
 		const float triggerSq = m_config.velocityChangeTrigger * m_config.velocityChangeTrigger;
 		// Only force an early transition near the tail of non-looping clips; looping clips wrap cleanly on their own.
+		const float clipTailMargin = (context.currentClipDuration > 0.15f)
+			? std::min(0.45f, context.currentClipDuration * 0.35f)
+			: 0.0f;
 		const bool nearClipEnd = (!context.currentClipLooping &&
-			context.currentClipDuration > 1.0f &&
-			context.currentAnimTime >= context.currentClipDuration - 0.70f);
+			context.currentClipDuration > 0.15f &&
+			context.currentAnimTime >= context.currentClipDuration - clipTailMargin);
 
 		const bool needsSearch =
 			!m_lastResult.found ||

@@ -272,7 +272,6 @@
     <ClInclude Include="Components\FoliageComponent.h" />
     <ClInclude Include="Components\TerrainComponent.h" />
     <ClInclude Include="Components\GaugeComponent.h" />
-    <ClInclude Include="Components\QuickSlotHUDComponent.h" />
     <ClInclude Include="Components\UIButtonComponent.h" />
     <ClInclude Include="Components\ParticleComponent.h" />
     <ClInclude Include="Components\SoundComponent.h" />
@@ -299,7 +298,6 @@
     <ClCompile Include="Components\FoliageComponent.cpp" />
     <ClCompile Include="Components\TerrainComponent.cpp" />
     <ClCompile Include="Components\GaugeComponent.cpp" />
-    <ClCompile Include="Components\QuickSlotHUDComponent.cpp" />
     <ClCompile Include="Components\UIButtonComponent.cpp" />
     <ClCompile Include="Components\ParticleComponent.cpp" />
     <ClCompile Include="Components\SoundComponent.cpp" />
@@ -858,14 +856,12 @@
     <ClInclude Include="System\DamageSystem.h" />
     <ClInclude Include="Components\HealthComponent.h" />
     <ClInclude Include="Components\DamageDealerComponent.h" />
-    <ClInclude Include="Components\TargetTrackingComponent.h" />
     <ClInclude Include="Camera\LockOnCameraMode.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="System\DamageSystem.cpp" />
     <ClCompile Include="Components\HealthComponent.cpp" />
     <ClCompile Include="Components\DamageDealerComponent.cpp" />
-    <ClCompile Include="Components\TargetTrackingComponent.cpp" />
     <ClCompile Include="Camera\LockOnCameraMode.cpp" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

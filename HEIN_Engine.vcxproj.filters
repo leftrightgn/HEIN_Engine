@@ -10,9 +10,6 @@
     <ClCompile Include="Camera\LockOnCameraMode.cpp">
       <Filter>Camera</Filter>
     </ClCompile>
-    <ClCompile Include="Components\TargetTrackingComponent.cpp">
-      <Filter>Components</Filter>
-    </ClCompile>
     <ClCompile Include="ImGui\imgui_stdlib.cpp">
       <Filter>ImGui</Filter>
     </ClCompile>
@@ -47,9 +44,6 @@
       <Filter>Components</Filter>
     </ClCompile>
     <ClCompile Include="Components\GaugeComponent.cpp">
-      <Filter>Components</Filter>
-    </ClCompile>
-    <ClCompile Include="Components\QuickSlotHUDComponent.cpp">
       <Filter>Components</Filter>
     </ClCompile>
     <ClCompile Include="Components\ParticleComponent.cpp">
@@ -103,9 +97,6 @@
     <ClInclude Include="Camera\LockOnCameraMode.h">
       <Filter>Camera</Filter>
     </ClInclude>
-    <ClInclude Include="Components\TargetTrackingComponent.h">
-      <Filter>Components</Filter>
-    </ClInclude>
     <ClInclude Include="Factory\ComponentFactory.h">
       <Filter>Factory</Filter>
     </ClInclude>
@@ -152,9 +143,6 @@
       <Filter>Common</Filter>
     </ClInclude>
     <ClInclude Include="Components\GaugeComponent.h">
-      <Filter>Components</Filter>
-    </ClInclude>
-    <ClInclude Include="Components\QuickSlotHUDComponent.h">
       <Filter>Components</Filter>
     </ClInclude>
     <ClInclude Include="Components\ParticleComponent.h">

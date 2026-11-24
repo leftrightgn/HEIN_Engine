@@ -72,6 +72,41 @@ namespace
     };
 
     std::unordered_map<std::wstring, std::weak_ptr<CachedAnimData>> s_animCache;
+
+    inline XMVECTOR SanitizeQuaternion(const XMFLOAT4& raw, const XMFLOAT4& fallback) noexcept
+    {
+        if (std::isfinite(raw.x) && std::isfinite(raw.y) && std::isfinite(raw.z) && std::isfinite(raw.w))
+        {
+            const float lenSq = raw.x * raw.x + raw.y * raw.y + raw.z * raw.z + raw.w * raw.w;
+            if (lenSq > 1e-6f && lenSq < 1e4f)
+            {
+                return XMQuaternionNormalize(XMLoadFloat4(&raw));
+            }
+        }
+        if (std::isfinite(fallback.x) && std::isfinite(fallback.y) && std::isfinite(fallback.z) && std::isfinite(fallback.w))
+        {
+            const float fbLenSq = fallback.x * fallback.x + fallback.y * fallback.y + fallback.z * fallback.z + fallback.w * fallback.w;
+            if (fbLenSq > 1e-6f && fbLenSq < 1e4f)
+            {
+                return XMQuaternionNormalize(XMLoadFloat4(&fallback));
+            }
+        }
+        return XMQuaternionIdentity();
+    }
+
+    inline XMVECTOR SanitizeVector3(const XMFLOAT3& raw, const XMFLOAT3& fallback) noexcept
+    {
+        if (std::isfinite(raw.x) && std::isfinite(raw.y) && std::isfinite(raw.z) &&
+            std::abs(raw.x) < 1e5f && std::abs(raw.y) < 1e5f && std::abs(raw.z) < 1e5f)
+        {
+            return XMLoadFloat3(&raw);
+        }
+        if (std::isfinite(fallback.x) && std::isfinite(fallback.y) && std::isfinite(fallback.z))
+        {
+            return XMLoadFloat3(&fallback);
+        }
+        return XMVectorZero();
+    }
 }
 
 // Constructor
@@ -411,22 +446,27 @@ void AnimationSDKMESH::Apply(const DirectX::Model& model, size_t nbones, XMMATRI
             const SDKANIMATION_DATA* data1 = &frame->pAnimationData[tick1];
             const SDKANIMATION_DATA* data2 = &frame->pAnimationData[tick2];
 
+            const DirectX::XMFLOAT3 fallbackTrans = (j < m_bindTranslations.size()) ? m_bindTranslations[j] : XMFLOAT3(0.0f, 0.0f, 0.0f);
+            const DirectX::XMFLOAT4 fallbackRot = (j < m_bindRotations.size()) ? m_bindRotations[j] : XMFLOAT4(0.0f, 0.0f, 0.0f, 1.0f);
+            const DirectX::XMFLOAT3 fallbackScale = (j < m_bindScales.size()) ? m_bindScales[j] : XMFLOAT3(1.0f, 1.0f, 1.0f);
+
             // Linear interpolation of position (Lerp)
-            XMVECTOR position1 = XMLoadFloat3(&data1->Translation);
-            XMVECTOR position2 = XMLoadFloat3(&data2->Translation);
+            XMVECTOR position1 = SanitizeVector3(data1->Translation, fallbackTrans);
+            XMVECTOR position2 = SanitizeVector3(data2->Translation, fallbackTrans);
             XMVECTOR interpolatedPosition = XMVectorLerp(position1, position2, lerpFactor);
 
-            // Spherical linear interpolation of rotation (Slerp)
-            XMVECTOR q1 = XMLoadFloat4(&data1->Orientation);
-            XMVECTOR q2 = XMLoadFloat4(&data2->Orientation);
-            XMVECTOR interpolatedRotation = XMQuaternionSlerp(q1, q2, lerpFactor);
-
-            // Fix: Quaternion normalization (prevent deformation)
-            interpolatedRotation = XMQuaternionNormalize(interpolatedRotation);
+            // Spherical linear interpolation of rotation (Slerp) with shortest-arc and NaN/zero guard
+            XMVECTOR q1 = SanitizeQuaternion(data1->Orientation, fallbackRot);
+            XMVECTOR q2 = SanitizeQuaternion(data2->Orientation, fallbackRot);
+            if (XMVectorGetX(XMVector4Dot(q1, q2)) < 0.0f)
+            {
+                q2 = XMVectorNegate(q2);
+            }
+            XMVECTOR interpolatedRotation = XMQuaternionNormalize(XMQuaternionSlerp(q1, q2, lerpFactor));
 
             // Linear interpolation of scale (Lerp)
-            XMVECTOR scale1 = XMLoadFloat3(&data1->Scaling);
-            XMVECTOR scale2 = XMLoadFloat3(&data2->Scaling);
+            XMVECTOR scale1 = SanitizeVector3(data1->Scaling, fallbackScale);
+            XMVECTOR scale2 = SanitizeVector3(data2->Scaling, fallbackScale);
             XMVECTOR interpolatedScale = XMVectorLerp(scale1, scale2, lerpFactor);
 
             // Proportion-safe translation retargeting: scale root translation by skeleton ratio and preserve target child bone lengths
@@ -520,21 +560,25 @@ void AnimationSDKMESH::SampleLocalTRSAtTime(
         const SDKANIMATION_DATA* data1 = &frame->pAnimationData[tick1];
         const SDKANIMATION_DATA* data2 = &frame->pAnimationData[tick2];
 
-        XMVECTOR position1 = XMLoadFloat3(&data1->Translation);
-        XMVECTOR position2 = XMLoadFloat3(&data2->Translation);
+        const XMFLOAT3 fallbackTrans = (j < m_bindTranslations.size()) ? m_bindTranslations[j] : XMFLOAT3(0.0f, 0.0f, 0.0f);
+        const XMFLOAT4 fallbackRot = (j < m_bindRotations.size()) ? m_bindRotations[j] : XMFLOAT4(0.0f, 0.0f, 0.0f, 1.0f);
+        const XMFLOAT3 fallbackScale = (j < m_bindScales.size()) ? m_bindScales[j] : XMFLOAT3(1.0f, 1.0f, 1.0f);
+
+        XMVECTOR position1 = SanitizeVector3(data1->Translation, fallbackTrans);
+        XMVECTOR position2 = SanitizeVector3(data2->Translation, fallbackTrans);
         XMVECTOR interpolatedPosition = XMVectorLerp(position1, position2, lerpFactor);
 
-        // Enforce shortest-arc hemisphere check before SLERP so bones never flip 360 degrees.
-        XMVECTOR q1 = XMQuaternionNormalize(XMLoadFloat4(&data1->Orientation));
-        XMVECTOR q2 = XMQuaternionNormalize(XMLoadFloat4(&data2->Orientation));
+        // Enforce shortest-arc hemisphere check and sanitize corrupt keys before SLERP.
+        XMVECTOR q1 = SanitizeQuaternion(data1->Orientation, fallbackRot);
+        XMVECTOR q2 = SanitizeQuaternion(data2->Orientation, fallbackRot);
         if (XMVectorGetX(XMVector4Dot(q1, q2)) < 0.0f)
         {
             q2 = XMVectorNegate(q2);
         }
         XMVECTOR interpolatedRotation = XMQuaternionNormalize(XMQuaternionSlerp(q1, q2, lerpFactor));
 
-        XMVECTOR scale1 = XMLoadFloat3(&data1->Scaling);
-        XMVECTOR scale2 = XMLoadFloat3(&data2->Scaling);
+        XMVECTOR scale1 = SanitizeVector3(data1->Scaling, fallbackScale);
+        XMVECTOR scale2 = SanitizeVector3(data2->Scaling, fallbackScale);
         XMVECTOR interpolatedScale = XMVectorLerp(scale1, scale2, lerpFactor);
 
         if (m_retargetMode == TranslationRetargetMode::SkeletonScaledRoot)

@@ -23,13 +23,11 @@
 #include "Components/SocketAttachmentComponent.h"
 #include "Components/SocketComponent.h"
 #include "Components/StaticModelComponent.h"
-#include "Components/TargetTrackingComponent.h"
 #include "Components/TerrainComponent.h"
 #include "Components/TransformComponent.h"
 #include "Components/TwoBoneLinkComponent.h"
 #include "Components/UIButtonComponent.h"
 #include "Components/ParticleComponent.h"
-#include "Components/QuickSlotHUDComponent.h"
 #include "Components/SoundComponent.h"
 #include "Components/PostProcessVolumeComponent.h"
 #include "Components/FactionComponent.h"
@@ -63,8 +61,17 @@ namespace HEIN
 		using CreatorFunc = std::function<HEIN::IComponent*(HEIN::Actor*, HEIN::ActorManager*)>;
 		
 		inline static std::unordered_map<std::string, CreatorFunc> m_creators;
+		inline static std::unordered_map<std::string, std::string> m_aliases;
 
 	public:
+
+		static void RegisterAlias(const std::string& oldName, const std::string& targetName)
+		{
+			if (!oldName.empty() && !targetName.empty())
+			{
+				m_aliases[oldName] = targetName;
+			}
+		}
 
 		template <typename T>
 		static void RegisterComponent(const std::string& name)
@@ -81,10 +88,16 @@ namespace HEIN
 			};
 		}
 
-		static HEIN::IComponent* CreateComponent(const std::string& name, HEIN::Actor* owner, HEIN::ActorManager* manager = nullptr)
+		static std::string ResolveCanonicalName(const std::string& name)
 		{
 			if (m_creators.empty()) Initialize();
-			const std::string resolvedName = (name == "SpellSlotHUDComponent") ? "QuickSlotHUDComponent" : name;
+			auto aliasIt = m_aliases.find(name);
+			return (aliasIt != m_aliases.end()) ? aliasIt->second : name;
+		}
+
+		static HEIN::IComponent* CreateComponent(const std::string& name, HEIN::Actor* owner, HEIN::ActorManager* manager = nullptr)
+		{
+			const std::string resolvedName = ResolveCanonicalName(name);
 			auto it = m_creators.find(resolvedName);
 			if (it != m_creators.end())
 			{
@@ -114,7 +127,6 @@ namespace HEIN
 			RegisterComponent<RigidBodyComponent>("RigidBodyComponent");
 			RegisterComponent<SkinnedModelComponent>("SkinnedModelComponent");
 			RegisterComponent<AnimatorComponent>("AnimatorComponent");
-			RegisterComponent<TargetTrackingComponent>("TargetTrackingComponent");
 			RegisterComponent<StaticModelComponent>("StaticModelComponent");
 			RegisterComponent<BoneLinkComponent>("BoneLinkComponent");
 			RegisterComponent<SocketComponent>("SocketComponent");
@@ -135,11 +147,11 @@ namespace HEIN
 			RegisterComponent<FogComponent>("FogComponent");
 			RegisterComponent<FoliageComponent>("FoliageComponent");
 			RegisterComponent<GaugeComponent>("GaugeComponent");
-			RegisterComponent<QuickSlotHUDComponent>("QuickSlotHUDComponent");
 			RegisterComponent<ParticleComponent>("ParticleComponent");
 			RegisterComponent<SoundComponent>("SoundComponent");
 			RegisterComponent<PostProcessVolumeComponent>("PostProcessVolumeComponent");
 			RegisterComponent<FactionComponent>("FactionComponent");
+			RegisterAlias("TargetTrackingComponent", "FactionComponent");
 		}
 	};
 }
