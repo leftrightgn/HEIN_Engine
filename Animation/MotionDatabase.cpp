@@ -1,6 +1,6 @@
 #include "pch.h"
 #include "MotionDatabase.h"
-#include "../Components/SkinnedModelComponent.h"
+#include "../Components/AnimatorComponent.h"
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
@@ -72,8 +72,8 @@ namespace HEIN
 		return delta;
 	}
 
-	static std::vector<MotionClipEntry> BuildDefaultEntriesForModel(
-		const SkinnedModelComponent& model,
+	static std::vector<MotionClipEntry> BuildDefaultEntriesForAnimator(
+		const AnimatorComponent& animator,
 		const MotionMatchingConfig& config
 	)
 	{
@@ -117,7 +117,7 @@ namespace HEIN
 		bool hasWalkFwd = false;
 		for (const CandidateClip& cand : candidates)
 		{
-			if (!model.GetClipHandle(cand.name).IsValid()) continue;
+			if (!animator.GetClipHandle(cand.name).IsValid()) continue;
 			if (std::string(cand.name) == "Walk_Fwd") hasWalkFwd = true;
 
 			MotionClipEntry entry;
@@ -132,7 +132,7 @@ namespace HEIN
 		}
 
 		// Add generic Walk fallback only if Walk_Fwd wasn't already indexed to avoid duplicate frames.
-		if (!hasWalkFwd && model.GetClipHandle("Walk").IsValid())
+		if (!hasWalkFwd && animator.GetClipHandle("Walk").IsValid())
 		{
 			MotionClipEntry walkEntry;
 			walkEntry.clipName = "Walk";
@@ -145,7 +145,7 @@ namespace HEIN
 	}
 
 	static void SampleWrappedRootTranslation(
-		const SkinnedModelComponent& model,
+		const AnimatorComponent& animator,
 		ClipHandle clip,
 		float duration,
 		bool looping,
@@ -158,12 +158,12 @@ namespace HEIN
 		{
 			const int wraps = static_cast<int>(std::floor(queryTime / duration));
 			const float wrapped = queryTime - static_cast<float>(wraps) * duration;
-			model.GetClipRootTranslationAtTime(clip, wrapped, outPos);
+			animator.GetClipRootTranslationAtTime(clip, wrapped, outPos);
 			outPos += cycleDisp * static_cast<float>(wraps);
 			return;
 		}
 		const float clamped = std::clamp(queryTime, 0.0f, duration);
-		model.GetClipRootTranslationAtTime(clip, clamped, outPos);
+		animator.GetClipRootTranslationAtTime(clip, clamped, outPos);
 	}
 
 	static float ComputeGroupStdDev(
@@ -232,29 +232,29 @@ namespace HEIN
 	}
 
 	void MotionDatabase::Build(
-		const SkinnedModelComponent& model,
+		const AnimatorComponent& animator,
 		const MotionMatchingConfig& config,
 		const DirectX::SimpleMath::Vector3& actorScale
 	)
 	{
 		Clear();
 
-		const size_t boneCount = model.GetBoneCount();
+		const size_t boneCount = animator.GetBoneCount();
 		if (boneCount == 0) return;
 
-		m_rootBoneIndex = model.GetRootBoneIndex();
-		const SkeletonProfile& profile = model.GetSkeletonProfile();
+		m_rootBoneIndex = animator.GetRootBoneIndex();
+		const SkeletonProfile& profile = animator.GetSkeletonProfile();
 		const std::wstring& boneNameA = config.featureBoneAName.empty() ? profile.leftFoot : config.featureBoneAName;
 		const std::wstring& boneNameB = config.featureBoneBName.empty() ? profile.rightFoot : config.featureBoneBName;
-		m_featureBoneA = model.GetBoneIndexConst(boneNameA);
-		m_featureBoneB = model.GetBoneIndexConst(boneNameB);
+		m_featureBoneA = animator.GetBoneIndexConst(boneNameA);
+		m_featureBoneB = animator.GetBoneIndexConst(boneNameB);
 
 		const std::vector<MotionClipEntry> effectiveEntries = config.clipEntries.empty()
-			? BuildDefaultEntriesForModel(model, config)
+			? BuildDefaultEntriesForAnimator(animator, config)
 			: config.clipEntries;
 		if (effectiveEntries.empty()) return;
 
-		const std::vector<int>& parentVec = model.GetParentBoneIndices();
+		const std::vector<int>& parentVec = animator.GetParentBoneIndices();
 		const int* parentIndices = (parentVec.size() == boneCount) ? parentVec.data() : nullptr;
 
 		const float sampleHz = std::clamp(config.sampleRateHz, 10.0f, 120.0f);
@@ -273,10 +273,10 @@ namespace HEIN
 
 		for (const MotionClipEntry& entry : effectiveEntries)
 		{
-			const ClipHandle clipHandle = model.GetClipHandle(entry.clipName);
+			const ClipHandle clipHandle = animator.GetClipHandle(entry.clipName);
 			if (!clipHandle.IsValid()) continue;
 
-			const float duration = model.GetClipDuration(clipHandle);
+			const float duration = animator.GetClipDuration(clipHandle);
 			if (duration <= 0.001f) continue;
 
 			const TagBitset entryTags = TagRegistry::Instance().MakeMask(entry.tags);
@@ -284,8 +284,8 @@ namespace HEIN
 
 			DirectX::SimpleMath::Vector3 rootStart = DirectX::SimpleMath::Vector3::Zero;
 			DirectX::SimpleMath::Vector3 rootEnd = DirectX::SimpleMath::Vector3::Zero;
-			model.GetClipRootTranslationAtTime(clipHandle, 0.0, rootStart);
-			model.GetClipRootTranslationAtTime(clipHandle, duration, rootEnd);
+			animator.GetClipRootTranslationAtTime(clipHandle, 0.0, rootStart);
+			animator.GetClipRootTranslationAtTime(clipHandle, duration, rootEnd);
 			const DirectX::SimpleMath::Vector3 cycleDisp = rootEnd - rootStart;
 
 			// Measure horizontal root travel across the clip to decide real root motion vs in-place fallback.
@@ -297,7 +297,7 @@ namespace HEIN
 			{
 				const float pt = std::min(duration, static_cast<float>(p) * dt);
 				DirectX::SimpleMath::Vector3 rp = DirectX::SimpleMath::Vector3::Zero;
-				model.GetClipRootTranslationAtTime(clipHandle, pt, rp);
+				animator.GetClipRootTranslationAtTime(clipHandle, pt, rp);
 				minRoot.x = std::min(minRoot.x, rp.x);
 				minRoot.z = std::min(minRoot.z, rp.z);
 				maxRoot.x = std::max(maxRoot.x, rp.x);
@@ -319,7 +319,7 @@ namespace HEIN
 			bool hasTurningRoot = false;
 			if (!entry.looping && hasRealRootMotion && m_rootBoneIndex >= 0)
 			{
-				model.SampleClipLocalTRS(clipHandle, 0.0, entry.looping, poseYawCheck);
+				animator.SampleClipLocalTRS(clipHandle, 0.0, entry.looping, poseYawCheck);
 				const DirectX::SimpleMath::Vector3 fwd0 = ExtractHorizontalForward(
 					ComputeBoneModelMatrix(poseYawCheck, parentIndices, boneCount, m_rootBoneIndex)
 				);
@@ -327,7 +327,7 @@ namespace HEIN
 				for (uint32_t p = 1; p <= probeCount; ++p)
 				{
 					const float pt = std::min(duration, static_cast<float>(p) * dt);
-					model.SampleClipLocalTRS(clipHandle, pt, entry.looping, poseYawCheck);
+					animator.SampleClipLocalTRS(clipHandle, pt, entry.looping, poseYawCheck);
 					const DirectX::SimpleMath::Vector3 fwdP = ExtractHorizontalForward(
 						ComputeBoneModelMatrix(poseYawCheck, parentIndices, boneCount, m_rootBoneIndex)
 					);
@@ -346,7 +346,7 @@ namespace HEIN
 			for (uint32_t s = 0; s < sampleCount; ++s)
 			{
 				const float t = static_cast<float>(s) * dt;
-				if (!model.SampleClipLocalTRS(clipHandle, t, entry.looping, poseCurr)) continue;
+				if (!animator.SampleClipLocalTRS(clipHandle, t, entry.looping, poseCurr)) continue;
 
 				const float tPrev = entry.looping
 					? (t - dt < 0.0f ? duration + (t - dt) : t - dt)
@@ -356,8 +356,8 @@ namespace HEIN
 					: std::min(duration, t + dt);
 				const float boneVelSpan = (tNext > tPrev) ? (tNext - tPrev) : (2.0f * dt);
 
-				model.SampleClipLocalTRS(clipHandle, tPrev, entry.looping, posePrev);
-				model.SampleClipLocalTRS(clipHandle, tNext, entry.looping, poseNext);
+				animator.SampleClipLocalTRS(clipHandle, tPrev, entry.looping, posePrev);
+				animator.SampleClipLocalTRS(clipHandle, tNext, entry.looping, poseNext);
 
 				float feat[MOTION_FEATURE_DIM] = {};
 
@@ -377,12 +377,12 @@ namespace HEIN
 				if (hasRealRootMotion)
 				{
 					DirectX::SimpleMath::Vector3 pNow = DirectX::SimpleMath::Vector3::Zero;
-					model.GetClipRootTranslationAtTime(clipHandle, t, pNow);
+					animator.GetClipRootTranslationAtTime(clipHandle, t, pNow);
 
 					for (size_t k = 0; k < 4; ++k)
 					{
 						DirectX::SimpleMath::Vector3 pFut = DirectX::SimpleMath::Vector3::Zero;
-						SampleWrappedRootTranslation(model, clipHandle, duration, entry.looping, t + kTrajTimes[k], cycleDisp, pFut);
+						SampleWrappedRootTranslation(animator, clipHandle, duration, entry.looping, t + kTrajTimes[k], cycleDisp, pFut);
 						const DirectX::SimpleMath::Vector3 disp = (pFut - pNow) * actorScale;
 						feat[k * 2 + 0] = disp.Dot(frameRight);
 						feat[k * 2 + 1] = disp.Dot(frameFwd);
@@ -393,7 +393,7 @@ namespace HEIN
 							const float wrappedT = entry.looping
 								? std::fmod(t + kTrajTimes[k], duration)
 								: std::min(duration, t + kTrajTimes[k]);
-							model.SampleClipLocalTRS(clipHandle, wrappedT, entry.looping, poseYawCheck);
+							animator.SampleClipLocalTRS(clipHandle, wrappedT, entry.looping, poseYawCheck);
 							const DirectX::SimpleMath::Vector3 worldFutFwd = ExtractHorizontalForward(
 								ComputeBoneModelMatrix(poseYawCheck, parentIndices, boneCount, m_rootBoneIndex)
 							);
@@ -406,8 +406,8 @@ namespace HEIN
 
 					DirectX::SimpleMath::Vector3 pBack = DirectX::SimpleMath::Vector3::Zero;
 					DirectX::SimpleMath::Vector3 pAhead = DirectX::SimpleMath::Vector3::Zero;
-					SampleWrappedRootTranslation(model, clipHandle, duration, entry.looping, t - dt, cycleDisp, pBack);
-					SampleWrappedRootTranslation(model, clipHandle, duration, entry.looping, t + dt, cycleDisp, pAhead);
+					SampleWrappedRootTranslation(animator, clipHandle, duration, entry.looping, t - dt, cycleDisp, pBack);
+					SampleWrappedRootTranslation(animator, clipHandle, duration, entry.looping, t + dt, cycleDisp, pAhead);
 					const DirectX::SimpleMath::Vector3 rootVel = ((pAhead - pBack) * actorScale) / (2.0f * dt);
 					feat[16] = rootVel.Dot(frameRight);
 					feat[17] = rootVel.y;

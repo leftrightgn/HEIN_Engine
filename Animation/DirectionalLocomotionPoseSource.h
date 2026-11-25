@@ -39,7 +39,7 @@ namespace HEIN
 		bool IsConfigDirty() const noexcept { return m_configDirty; }
 		void MarkConfigDirty() noexcept { m_configDirty = true; }
 
-		void OnAnimSetChanged(const SkinnedModelComponent& model) override;
+		void OnAnimSetChanged(const AnimatorComponent& animator) override;
 		void Evaluate(
 			float deltaTime,
 			const LocomotionIntent& intent,

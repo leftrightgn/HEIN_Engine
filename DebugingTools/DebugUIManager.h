@@ -80,6 +80,7 @@ namespace HEIN
 		ID3D11ShaderResourceView* m_sceneSRV = nullptr;
 		ID3D11ShaderResourceView* m_gameSRV = nullptr;
 		ID3D11ShaderResourceView* m_particleSRV = nullptr;
+		ID3D11ShaderResourceView* m_animationSRV = nullptr;
 		HEIN::CameraController* m_debugCameraController = nullptr;
 
 		ImVec2 m_sceneContentSize = ImVec2(1280.0f, 720.0f);
@@ -88,6 +89,8 @@ namespace HEIN
 		ImVec2 m_gameContentPos = ImVec2(0.0f, 0.0f);
 		ImVec2 m_particleContentSize = ImVec2(1280.0f, 720.0f);
 		ImVec2 m_particleContentPos = ImVec2(0.0f, 0.0f);
+		ImVec2 m_animationContentSize = ImVec2(0.0f, 0.0f);
+		ImVec2 m_animationContentPos = ImVec2(0.0f, 0.0f);
 		bool m_isSceneViewHovered = false;
 		bool m_isGameViewHovered = false;
 		bool m_isSceneViewFocused = false;
@@ -102,6 +105,8 @@ namespace HEIN
 		int m_selectedTargetSceneIndex = 0;
 		int m_transitionStyleIndex = 0;
 		int m_draggingTransitionElement = 0; // 0 = None, 1 = Tip Text, 2 = Loading Bar
+		std::string m_toolbarStatusMessage;
+		float m_toolbarStatusTimer = 0.0f;
 
 	public:
 		DebugUIManager() = default;
@@ -119,6 +124,7 @@ namespace HEIN
 		D3D11_VIEWPORT GetSceneViewport(const GameContext& gameContext) const;
 		D3D11_VIEWPORT GetGameViewport(const GameContext& gameContext) const;
 		D3D11_VIEWPORT GetParticleViewport(const GameContext& gameContext) const;
+		D3D11_VIEWPORT GetAnimationViewport(const GameContext& gameContext) const;
 
 		EditorViewportLayout GetViewportLayout() const { return m_viewportLayout; }
 		void SetViewportLayout(EditorViewportLayout layout)
@@ -182,17 +188,26 @@ namespace HEIN
 			HEIN::CameraController* debugCameraController = nullptr
 		);
 
-		void SetViewportSRVs(ID3D11ShaderResourceView* sceneSRV, ID3D11ShaderResourceView* gameSRV, ID3D11ShaderResourceView* particleSRV = nullptr) noexcept
+		void SetViewportSRVs(
+			ID3D11ShaderResourceView* sceneSRV,
+			ID3D11ShaderResourceView* gameSRV,
+			ID3D11ShaderResourceView* particleSRV = nullptr,
+			ID3D11ShaderResourceView* animationSRV = nullptr
+		) noexcept
 		{
 			m_sceneSRV = sceneSRV;
 			m_gameSRV = gameSRV;
 			m_particleSRV = particleSRV;
+			m_animationSRV = animationSRV;
 		}
 		ID3D11ShaderResourceView* GetSceneSRV() const noexcept { return m_sceneSRV; }
 		ID3D11ShaderResourceView* GetGameSRV() const noexcept { return m_gameSRV; }
 		ID3D11ShaderResourceView* GetParticleSRV() const noexcept { return m_particleSRV; }
+		ID3D11ShaderResourceView* GetAnimationSRV() const noexcept { return m_animationSRV; }
 		ImVec2 GetParticleContentSize() const { return m_particleContentSize; }
 		ImVec2 GetParticleContentPos() const { return m_particleContentPos; }
+		ImVec2 GetAnimationContentSize() const { return m_animationContentSize; }
+		ImVec2 GetAnimationContentPos() const { return m_animationContentPos; }
 
 		EditorAction Draw(
 			GameContext& gameContext,
@@ -220,6 +235,7 @@ namespace HEIN
 		D3D11_VIEWPORT GetGameViewport(GameContext& gc) const { return gc.deviceResources.GetScreenViewport(); }
 		D3D11_VIEWPORT GetSceneViewport(GameContext& gc) const { return gc.deviceResources.GetScreenViewport(); }
 		D3D11_VIEWPORT GetParticleViewport(GameContext& gc) const { return gc.deviceResources.GetScreenViewport(); }
+		D3D11_VIEWPORT GetAnimationViewport(GameContext& gc) const { return gc.deviceResources.GetScreenViewport(); }
 		bool IsShowUIEnabled() const { return true; }
 		void SetShowUIEnabled(bool) {}
 		EditorViewportLayout GetViewportLayout() const { return EditorViewportLayout::GameViewOnly; }

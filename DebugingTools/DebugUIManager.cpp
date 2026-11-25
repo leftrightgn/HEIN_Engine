@@ -19,7 +19,9 @@
 #include <Components/UIButtonComponent.h>
 #include <Components/GaugeComponent.h>
 #include <Components/HudVisibility.h>
+#include <Components/AnimatorComponent.h>
 #include <Components/SkinnedModelComponent.h>
+#include <Components/SocketAttachmentComponent.h>
 #include <DebugingTools/IGizmoEditable.h>
 #include <Windows.h>
 #include <commdlg.h>
@@ -219,6 +221,22 @@ namespace HEIN
 			vp.TopLeftY = 0.0f;
 			vp.Width = std::floor(m_particleContentSize.x);
 			vp.Height = std::floor(m_particleContentSize.y);
+			vp.MinDepth = 0.0f;
+			vp.MaxDepth = 1.0f;
+			return vp;
+		}
+		return GetCenterViewport(gameContext);
+	}
+
+	D3D11_VIEWPORT DebugUIManager::GetAnimationViewport(const GameContext& gameContext) const
+	{
+		if (m_animationContentSize.x > 10.0f && m_animationContentSize.y > 10.0f)
+		{
+			D3D11_VIEWPORT vp = {};
+			vp.TopLeftX = 0.0f;
+			vp.TopLeftY = 0.0f;
+			vp.Width = std::floor(m_animationContentSize.x);
+			vp.Height = std::floor(m_animationContentSize.y);
 			vp.MinDepth = 0.0f;
 			vp.MaxDepth = 1.0f;
 			return vp;
@@ -546,6 +564,16 @@ namespace HEIN
 
 		if (!m_isVisible) return currentAction;
 
+		if (m_toolbarStatusTimer > 0.0f)
+		{
+			const float toastDt = static_cast<float>(std::clamp(gameContext.timer.GetElapsedSeconds(), 0.0, 0.1));
+			m_toolbarStatusTimer = std::max(0.0f, m_toolbarStatusTimer - ((toastDt > 0.0f) ? toastDt : 0.016f));
+			if (m_toolbarStatusTimer <= 0.0f)
+			{
+				m_toolbarStatusMessage.clear();
+			}
+		}
+
 		ImGuiIO& io = ImGui::GetIO();
 		ImGuiViewport* mainVp = ImGui::GetMainViewport();
 		ImVec2 mainPos = mainVp ? mainVp->WorkPos : ImVec2(0.0f, 0.0f);
@@ -582,6 +610,7 @@ namespace HEIN
 			ImGui::DockBuilderDockWindow("Scene View", dockCenterLeft);
 			ImGui::DockBuilderDockWindow("Game View", dockMain);
 			ImGui::DockBuilderDockWindow("Particle View", dockMain);
+			ImGui::DockBuilderDockWindow("Animation View", dockMain);
 
 			ImGui::DockBuilderFinish(dockspaceId);
 		}
@@ -635,6 +664,13 @@ namespace HEIN
 		if (ImGui::Button("Particle View"))
 		{
 			ImGui::SetWindowFocus("Particle View");
+		}
+		ImGui::PopStyleColor();
+		SameLineWrap(115.0f);
+		ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.20f, 0.50f, 0.45f, 1.0f));
+		if (ImGui::Button("Animation View"))
+		{
+			ImGui::SetWindowFocus("Animation View");
 		}
 		ImGui::PopStyleColor();
 
@@ -745,13 +781,28 @@ namespace HEIN
 		}
 
 		SameLineWrap(95.0f);
-		if (ImGui::Button("SAVE SCENE")) currentAction = HEIN::EditorAction::SavePressed;
+		if (ImGui::Button("SAVE SCENE"))
+		{
+			currentAction = HEIN::EditorAction::SavePressed;
+			m_toolbarStatusMessage = "Save Scene...";
+			m_toolbarStatusTimer = 2.5f;
+		}
 		SameLineWrap(90.0f);
-		if (ImGui::Button("AUTO SAVE")) currentAction = HEIN::EditorAction::AutoSavePressed;
+		if (ImGui::Button("AUTO SAVE"))
+		{
+			currentAction = HEIN::EditorAction::AutoSavePressed;
+			m_toolbarStatusMessage = "Scene Saved!";
+			m_toolbarStatusTimer = 3.0f;
+		}
 		SameLineWrap(95.0f);
 		if (ImGui::Button("LOAD SCENE")) currentAction = HEIN::EditorAction::LoadPressed;
 		SameLineWrap(95.0f);
 		if (ImGui::Button("NEW SCENE")) currentAction = HEIN::EditorAction::NewScenePressed;
+		if (m_toolbarStatusTimer > 0.0f && !m_toolbarStatusMessage.empty())
+		{
+			SameLineWrap(120.0f);
+			ImGui::TextColored(ImVec4(0.35f, 0.95f, 0.45f, 1.0f), "%s", m_toolbarStatusMessage.c_str());
+		}
 
 		ImGui::Separator();
 		if (ImGui::Button("Create Empty Actor"))
@@ -1271,6 +1322,111 @@ namespace HEIN
 		ImGui::PopStyleVar();
 
 		// -------------------------------------------------------------------------
+		// DRAW THE ANIMATION VIEW WINDOW (Connectable & Dockable Studio)
+		// -------------------------------------------------------------------------
+		m_animationContentSize = ImVec2(0.0f, 0.0f);
+		ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+		if (ImGui::Begin("Animation View", nullptr, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse))
+		{
+			const ImVec2 availSize = ImGui::GetContentRegionAvail();
+			if (availSize.x > 10.0f && availSize.y > 10.0f)
+			{
+				HEIN::Actor* selectedActor = m_selectedActor;
+				HEIN::AnimatorComponent* animComp = selectedActor ? selectedActor->GetComponent<HEIN::AnimatorComponent>() : nullptr;
+				if (!animComp && selectedActor)
+				{
+					for (HEIN::ActorID childID : selectedActor->GetChildren())
+					{
+						if (HEIN::Actor* child = manager.GetActor(childID))
+						{
+							animComp = child->GetComponent<HEIN::AnimatorComponent>();
+							if (animComp) break;
+						}
+					}
+				}
+				if (!animComp && selectedActor && selectedActor->GetParentID() != HEIN::INVALID_ACTOR_ID)
+				{
+					if (HEIN::Actor* parent = manager.GetActor(selectedActor->GetParentID()))
+					{
+						animComp = parent->GetComponent<HEIN::AnimatorComponent>();
+					}
+				}
+				if (!animComp && selectedActor)
+				{
+					if (auto* attach = selectedActor->GetComponent<HEIN::SocketAttachmentComponent>())
+					{
+						if (attach->GetSocketOwnerActorID() != HEIN::INVALID_ACTOR_ID)
+						{
+							if (HEIN::Actor* ownerActor = manager.GetActor(attach->GetSocketOwnerActorID()))
+							{
+								animComp = ownerActor->GetComponent<HEIN::AnimatorComponent>();
+							}
+						}
+					}
+				}
+
+				const bool showSplitInspector = (animComp != nullptr && availSize.x >= 520.0f);
+				const float viewportW = showSplitInspector ? std::floor(availSize.x * 0.62f) : availSize.x;
+
+				ImGui::BeginChild(
+					"AnimationStudioViewportPane",
+					ImVec2(viewportW, availSize.y),
+					false,
+					ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse
+				);
+				{
+					const ImVec2 contentPos = ImGui::GetCursorScreenPos();
+					const ImVec2 contentSize = ImGui::GetContentRegionAvail();
+					if (contentSize.x > 10.0f && contentSize.y > 10.0f)
+					{
+						m_animationContentSize = contentSize;
+						m_animationContentPos = contentPos;
+
+						if (m_animationSRV != nullptr)
+						{
+							ImGui::Image(
+								reinterpret_cast<ImTextureID>(m_animationSRV),
+								contentSize
+							);
+						}
+
+						if (animComp)
+						{
+							animComp->DrawAnimationViewportOverlayUI(gameContext, contentPos, contentSize);
+						}
+						else
+						{
+							ImDrawList* dl = ImGui::GetWindowDrawList();
+							const float bannerH = 26.0f;
+							dl->AddRectFilled(contentPos, ImVec2(contentPos.x + contentSize.x, contentPos.y + bannerH), IM_COL32(16, 20, 26, 220));
+							dl->AddText(ImVec2(contentPos.x + 10.0f, contentPos.y + 5.0f), IM_COL32(115, 220, 255, 255), "[ Animation Studio Viewport ]");
+
+							const char* msg = "Select an Actor with an AnimatorComponent to edit clips & stances.";
+							const ImVec2 msgSize = ImGui::CalcTextSize(msg);
+							const ImVec2 msgPos(contentPos.x + (contentSize.x - msgSize.x) * 0.5f, contentPos.y + (contentSize.y - msgSize.y) * 0.5f);
+							dl->AddText(msgPos, IM_COL32(180, 180, 180, 200), msg);
+						}
+					}
+				}
+				ImGui::EndChild();
+
+				if (showSplitInspector)
+				{
+					ImGui::SameLine(0.0f, 2.0f);
+					ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f, 8.0f));
+					if (ImGui::BeginChild("AnimationStudioInspectorPane", ImVec2(0.0f, availSize.y), true))
+					{
+						animComp->DrawAnimationStudioEditorUI(gameContext);
+					}
+					ImGui::EndChild();
+					ImGui::PopStyleVar();
+				}
+			}
+		}
+		ImGui::End();
+		ImGui::PopStyleVar();
+
+		// -------------------------------------------------------------------------
 		// DRAW THE INSPECTOR WINDOW (Dockable & Separated)
 		// -------------------------------------------------------------------------
 		float inspectorTopY = m_isToolBarFloating ? 0.0f : m_toolbarHeight;
@@ -1741,6 +1897,27 @@ namespace HEIN
 					IM_COL32(100, 220, 130, 255), "Game View"
 				);
 			}
+		}
+
+		// Trigger quick scene save from Ctrl+S shortcut or any studio panel request.
+		if (!io.WantTextInput && io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_S, false))
+		{
+			if (currentAction == HEIN::EditorAction::None)
+			{
+				currentAction = HEIN::EditorAction::AutoSavePressed;
+			}
+			m_toolbarStatusMessage = "Scene Saved (Ctrl+S)!";
+			m_toolbarStatusTimer = 3.0f;
+		}
+		if (gameContext.requestQuickSaveScene)
+		{
+			gameContext.requestQuickSaveScene = false;
+			if (currentAction == HEIN::EditorAction::None)
+			{
+				currentAction = HEIN::EditorAction::AutoSavePressed;
+			}
+			m_toolbarStatusMessage = "Scene Saved!";
+			m_toolbarStatusTimer = 3.0f;
 		}
 
 		m_resetLayoutRequested = false;

@@ -2,6 +2,7 @@
 #include "Actor.h"
 #include "ActorManager.h"
 #include "Camera/CameraController.h"
+#include "Components/AnimatorComponent.h"
 #include "Components/ColliderComponent/ColliderComponent.h"
 #include "Components/LightComponent.h"
 #include "Components/IComponent.h"
@@ -54,6 +55,11 @@ void HEIN::Actor::Update(float deltaTime)
 	for (auto& comp : m_components)
 	{
 		comp->Update(effectiveDt);
+	}
+	// Evaluate AnimatorComponent deterministically after component updates so same-frame intents and stances apply immediately.
+	if (auto* animator = GetComponent<AnimatorComponent>())
+	{
+		animator->EvaluateAnimation(effectiveDt);
 	}
 }
 
@@ -523,16 +529,18 @@ void HEIN::Actor::ToggleSkinnedModel()
 
 	if (models.size() == 1)
 	{
-		// Single model: toggle root motion directly
-		bool current = models[0]->IsRootMotionEnabled();
-		models[0]->SetEnableRootMotion(!current);
-		char buf[128];
-		sprintf_s(buf, "[ModelToggle] Single model: Root Motion toggled to %s\n", !current ? "ENABLED" : "DISABLED");
-		OutputDebugStringA(buf);
+		if (auto* animator = GetComponent<HEIN::AnimatorComponent>())
+		{
+			const bool current = animator->IsRootMotionEnabled();
+			animator->SetEnableRootMotion(!current);
+			char buf[128];
+			sprintf_s(buf, "[ModelToggle] Single model: Root Motion toggled to %s\n", !current ? "ENABLED" : "DISABLED");
+			OutputDebugStringA(buf);
+		}
 		return;
 	}
 
-	// Multiple models: toggle active model index
+	// Multiple models: toggle active model index and rebind AnimatorComponent to the visible rig.
 	m_activeSkinnedModelIndex = (m_activeSkinnedModelIndex + 1) % static_cast<int>(models.size());
 	for (int i = 0; i < static_cast<int>(models.size()); ++i)
 	{
@@ -542,10 +550,17 @@ void HEIN::Actor::ToggleSkinnedModel()
 		}
 	}
 
+	bool rootMotionEnabled = false;
+	if (auto* animator = GetComponent<HEIN::AnimatorComponent>())
+	{
+		animator->NotifyModelChanged();
+		rootMotionEnabled = animator->IsRootMotionEnabled();
+	}
+
 	char buf[128];
 	sprintf_s(buf, "[ModelToggle] Switched to SkinnedModel [%d] (Root Motion: %s)\n",
 		m_activeSkinnedModelIndex,
-		models[m_activeSkinnedModelIndex]->IsRootMotionEnabled() ? "ENABLED" : "DISABLED");
+		rootMotionEnabled ? "ENABLED" : "DISABLED");
 	OutputDebugStringA(buf);
 }
 

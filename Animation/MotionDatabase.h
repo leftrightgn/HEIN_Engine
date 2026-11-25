@@ -6,7 +6,7 @@
 
 namespace HEIN
 {
-	class SkinnedModelComponent;
+	class AnimatorComponent;
 
 	// Fixed 31-float feature vector: 4x2 trajPos + 4x2 trajFacing + 3 rootVel + 2x3 bonePos + 2x3 boneVel.
 	static constexpr size_t MOTION_FEATURE_DIM = 31;
@@ -95,7 +95,7 @@ namespace HEIN
 		void Clear();
 
 		void Build(
-			const SkinnedModelComponent& model,
+			const AnimatorComponent& animator,
 			const MotionMatchingConfig& config,
 			const DirectX::SimpleMath::Vector3& actorScale
 		);

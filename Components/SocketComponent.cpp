@@ -225,10 +225,25 @@ HEIN::Socket* HEIN::SocketComponent::GetSocket(const std::wstring& socketName)
     return nullptr;
 }
 
-DirectX::SimpleMath::Matrix HEIN::SocketComponent::GetSocketWorldMatrix(const std::wstring& socketName)
+DirectX::SimpleMath::Matrix HEIN::SocketComponent::GetSocketWorldMatrixForOwnerWorld(
+    const std::wstring& socketName,
+    const DirectX::SimpleMath::Matrix& customOwnerWorld
+)
 {
-    // Always bind to the owner's currently active skinned model (for switching models)
-    SkinnedModelComponent* activeModel = m_owner ? m_owner->GetComponent<SkinnedModelComponent>() : m_model;
+    SkinnedModelComponent* activeModel = nullptr;
+    if (m_owner)
+    {
+        for (SkinnedModelComponent* candidate : m_owner->GetComponents<SkinnedModelComponent>())
+        {
+            if (!candidate) continue;
+            if (!activeModel) activeModel = candidate;
+            if (candidate->IsVisible())
+            {
+                activeModel = candidate;
+                break;
+            }
+        }
+    }
     if (!activeModel) activeModel = m_model;
 
     if (activeModel == nullptr && m_staticModel == nullptr && m_owner != nullptr)
@@ -236,21 +251,15 @@ DirectX::SimpleMath::Matrix HEIN::SocketComponent::GetSocketWorldMatrix(const st
         m_staticModel = m_owner->GetComponent<StaticModelComponent>();
     }
 
-    if (!HasSocket(socketName) || (activeModel == nullptr && m_staticModel == nullptr) || m_transform == nullptr)
+    if (!HasSocket(socketName) || (activeModel == nullptr && m_staticModel == nullptr))
     {
-        if (m_transform != nullptr)
-        {
-            return m_transform->GetWorldMatrix();
-        }
-        return DirectX::SimpleMath::Matrix::Identity;
+        return customOwnerWorld;
     }
 
     const Socket& socket = m_sockets[socketName];
-
-    DirectX::SimpleMath::Matrix ownerWorld = m_transform->GetWorldMatrix();
-    DirectX::SimpleMath::Matrix boneWorld = activeModel ? 
-        activeModel->GetBoneWorldMatrix(socket.boneName.c_str(), ownerWorld) :
-        (m_staticModel ? m_staticModel->GetBoneWorldMatrix(socket.boneName.c_str(), ownerWorld) : ownerWorld);
+    DirectX::SimpleMath::Matrix boneWorld = activeModel
+        ? activeModel->GetBoneWorldMatrix(socket.boneName.c_str(), customOwnerWorld)
+        : (m_staticModel ? m_staticModel->GetBoneWorldMatrix(socket.boneName.c_str(), customOwnerWorld) : customOwnerWorld);
 
     DirectX::SimpleMath::Vector3 extractedScale;
     DirectX::SimpleMath::Quaternion extractedRotation;
@@ -271,7 +280,17 @@ DirectX::SimpleMath::Matrix HEIN::SocketComponent::GetSocketWorldMatrix(const st
         return offsetMatrix * cleanBoneMatrix;
     }
 
-    return ownerWorld;
+    return customOwnerWorld;
+}
+
+DirectX::SimpleMath::Matrix HEIN::SocketComponent::GetSocketWorldMatrix(const std::wstring& socketName)
+{
+    if (m_transform == nullptr && m_owner != nullptr)
+    {
+        m_transform = m_owner->GetComponent<TransformComponent>();
+    }
+    const DirectX::SimpleMath::Matrix ownerWorld = m_transform ? m_transform->GetWorldMatrix() : DirectX::SimpleMath::Matrix::Identity;
+    return GetSocketWorldMatrixForOwnerWorld(socketName, ownerWorld);
 }
 nlohmann::json HEIN::SocketComponent::Serialize()
 {

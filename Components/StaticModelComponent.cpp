@@ -778,6 +778,17 @@ void HEIN::StaticModelComponent::Update(float deltaTime)
     m_ghostTime += deltaTime;
 }
 
+static DirectX::SimpleMath::Matrix MakeUnshadowedStaticLightVP() noexcept
+{
+    // Force LightSpacePos outside [0, 1] UV bounds so CalculateShadow returns 1.0 when shadow maps are disabled.
+    return DirectX::SimpleMath::Matrix(
+        0.0f, 0.0f, 0.0f, 0.0f,
+        0.0f, 0.0f, 0.0f, 0.0f,
+        0.0f, 0.0f, 0.0f, 0.0f,
+        10.0f, 10.0f, 10.0f, 1.0f
+    );
+}
+
 void HEIN::StaticModelComponent::Draw(
     GameContext& gameContext,
     const DirectX::SimpleMath::Matrix& world,
@@ -818,7 +829,9 @@ void HEIN::StaticModelComponent::Draw(
         {
             CB_Lighting* cbLight = (CB_Lighting*)mapped.pData;
 
-            const HEIN::CachedLightingEnvironment* cachedEnv = gameContext.actorManager ? &gameContext.actorManager->GetCachedLighting() : nullptr;
+            const HEIN::CachedLightingEnvironment* cachedEnv = gameContext.lightingOverride
+                ? gameContext.lightingOverride
+                : (gameContext.actorManager ? &gameContext.actorManager->GetCachedLighting() : nullptr);
             HEIN::LightComponent* activeLight = cachedEnv ? cachedEnv->directionalLight : nullptr;
             HEIN::FogComponent* fogComp = cachedEnv ? cachedEnv->fog : nullptr;
 
@@ -841,7 +854,20 @@ void HEIN::StaticModelComponent::Draw(
                 cbLight->IndirectParams = DirectX::SimpleMath::Vector4(1.0f, 1.0f, 0.2f, 0.0f);
             }
 
-            if (activeLight)
+            if (cachedEnv && cachedEnv->useDirectOverride)
+            {
+                cbLight->LightPos = cachedEnv->overrideLightPos;
+                cbLight->LightDir = cachedEnv->overrideLightDir;
+                if (cbLight->LightDir.LengthSquared() < 0.0001f) cbLight->LightDir = DirectX::SimpleMath::Vector3(0.0f, -1.0f, 0.0f);
+                cbLight->LightType = 0;
+                cbLight->LightColor = cachedEnv->overrideLightColor;
+                cbLight->LightIntensity = cachedEnv->overrideLightIntensity;
+                cbLight->LightRange = 0.0f;
+                cbLight->LightSpotAngle = 0.0f;
+                cbLight->GroundAmbientColor = cachedEnv->overrideGroundAmbient;
+                cbLight->SkyAmbientColor = cachedEnv->overrideSkyAmbient;
+            }
+            else if (activeLight)
             {
                 HEIN::TransformComponent* lightTrans = activeLight->GetOwner()->GetComponent<HEIN::TransformComponent>();
                 cbLight->LightPos = lightTrans ? lightTrans->GetWorldMatrix().Translation() : DirectX::SimpleMath::Vector3::Zero;
@@ -925,7 +951,7 @@ void HEIN::StaticModelComponent::Draw(
                 }
                 else
                 {
-                    cb->LightViewProj = DirectX::XMMatrixIdentity();
+                    cb->LightViewProj = DirectX::XMMatrixTranspose(MakeUnshadowedStaticLightVP());
                 }
                 context->Unmap(m_cbMatrices.Get(), 0);
             }

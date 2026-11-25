@@ -289,6 +289,7 @@ void HEIN::ActorManager::BuildRenderProxies()
 }
 void HEIN::ActorManager::RefreshLightingCache(const DirectX::BoundingFrustum* cameraFrustum)
 {
+    m_cachedLighting.useDirectOverride = false;
     m_cachedLighting.directionalLight = nullptr;
     m_cachedLighting.pointLightCount = 0;
     m_cachedLighting.fog = nullptr;

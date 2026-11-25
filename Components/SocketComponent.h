@@ -73,6 +73,10 @@ namespace HEIN
         Socket* GetSocket(const std::wstring& socketName);
       
         DirectX::SimpleMath::Matrix GetSocketWorldMatrix(const std::wstring& socketName);
+        DirectX::SimpleMath::Matrix GetSocketWorldMatrixForOwnerWorld(
+            const std::wstring& socketName,
+            const DirectX::SimpleMath::Matrix& customOwnerWorld
+        );
         
     };
 }

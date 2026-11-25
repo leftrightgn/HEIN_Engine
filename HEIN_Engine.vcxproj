@@ -683,6 +683,7 @@
     <ClInclude Include="Animation\MotionDatabase.h" />
     <ClInclude Include="Animation\MotionMatchingPoseSource.h" />
     <ClInclude Include="Animation\PoseBlender.h" />
+    <ClInclude Include="Animation\StancePoseProfile.h" />
     <ClInclude Include="BehaviourTree\BTNode.h" />
     <ClInclude Include="BehaviourTree\BTSelector.h" />
     <ClInclude Include="BehaviourTree\BTSequence.h" />

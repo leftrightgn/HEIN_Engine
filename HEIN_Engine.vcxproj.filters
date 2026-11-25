@@ -382,6 +382,9 @@
     <ClInclude Include="Animation\PoseBlender.h">
       <Filter>Animation</Filter>
     </ClInclude>
+    <ClInclude Include="Animation\StancePoseProfile.h">
+      <Filter>Animation</Filter>
+    </ClInclude>
     <ClInclude Include="BehaviourTree\BTNode.h">
       <Filter>BehaviourTree</Filter>
     </ClInclude>

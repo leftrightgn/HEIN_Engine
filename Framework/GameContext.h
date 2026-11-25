@@ -15,6 +15,7 @@
 #include "DebugingTools/DebugRenderer.h"
 
 namespace HEIN { 
+	struct CachedLightingEnvironment;
 	class CameraController; 
 	class InputManager;
 	class Messenger;
@@ -83,6 +84,7 @@ struct GameContext
 
 	HEIN::ActorManager* actorManager = nullptr;
 	HEIN::ShadowSystem* shadowSystem = nullptr;
+	const HEIN::CachedLightingEnvironment* lightingOverride = nullptr;
 	HEIN::PostProcessSystem* postProcessSystem = nullptr;
 	HEIN::MemoryProfiler* memoryProfiler = nullptr;
 
@@ -104,5 +106,7 @@ struct GameContext
 	/// @brief Editor-only selected ActorID whose ScreenSpace HUD is previewed in Game View
 	uint32_t previewHudActorID = 0;
 	bool showAllCharacterHudsInEditor = false;
+	/// @brief Set by any editor panel/studio to trigger an immediate scene save on this frame
+	bool requestQuickSaveScene = false;
 };
 

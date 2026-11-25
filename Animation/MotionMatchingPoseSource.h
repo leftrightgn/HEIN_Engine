@@ -34,7 +34,7 @@ namespace HEIN
 		bool HasRootMotionClips() const noexcept { return m_database.HasRootMotionClips(); }
 		const MotionQueryResult& GetLastQueryResult() const noexcept { return m_lastResult; }
 
-		void OnAnimSetChanged(const SkinnedModelComponent& model) override;
+		void OnAnimSetChanged(const AnimatorComponent& animator) override;
 		void Evaluate(
 			float deltaTime,
 			const LocomotionIntent& intent,

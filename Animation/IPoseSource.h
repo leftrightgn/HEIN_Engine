@@ -3,7 +3,7 @@
 
 namespace HEIN
 {
-	class SkinnedModelComponent;
+	class AnimatorComponent;
 
 	// Zero-allocation command emitted by any pose source (directional locomotion or Motion Matching).
 	struct PoseSourceCommand
@@ -34,7 +34,7 @@ namespace HEIN
 	public:
 		virtual ~IPoseSource() = default;
 
-		virtual void OnAnimSetChanged(const SkinnedModelComponent& model) = 0;
+		virtual void OnAnimSetChanged(const AnimatorComponent& animator) = 0;
 		virtual void Evaluate(
 			float deltaTime,
 			const LocomotionIntent& intent,

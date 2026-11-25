@@ -89,6 +89,13 @@ namespace HEIN
 		DirectX::SimpleMath::Vector4 SH_Ag = DirectX::SimpleMath::Vector4(0.0f, 0.0f, 0.0f, 0.2f);
 		DirectX::SimpleMath::Vector4 SH_Ab = DirectX::SimpleMath::Vector4(0.0f, 0.0f, 0.0f, 0.2f);
 		DirectX::SimpleMath::Vector4 indirectParams = DirectX::SimpleMath::Vector4(1.0f, 1.0f, 0.2f, 0.0f);
+		bool useDirectOverride = false;
+		DirectX::SimpleMath::Vector3 overrideLightPos = DirectX::SimpleMath::Vector3(0.0f, 10.0f, 0.0f);
+		DirectX::SimpleMath::Vector3 overrideLightDir = DirectX::SimpleMath::Vector3(0.0f, -1.0f, 0.0f);
+		DirectX::SimpleMath::Vector4 overrideLightColor = DirectX::SimpleMath::Vector4(1.0f, 1.0f, 1.0f, 1.0f);
+		float overrideLightIntensity = 1.0f;
+		DirectX::SimpleMath::Vector4 overrideGroundAmbient = DirectX::SimpleMath::Vector4(0.35f, 0.35f, 0.40f, 1.0f);
+		DirectX::SimpleMath::Vector4 overrideSkyAmbient = DirectX::SimpleMath::Vector4(0.55f, 0.58f, 0.65f, 1.0f);
 	};
 
 	// Primary storage container and lifecycle manager for all entities in the scene.

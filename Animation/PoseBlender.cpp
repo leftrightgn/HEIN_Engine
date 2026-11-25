@@ -79,6 +79,282 @@ namespace HEIN
 		}
 	}
 
+	static DirectX::XMVECTOR ResolvePoseModelRotation(
+		size_t idx,
+		const AnimationPose& pose,
+		const int* parentIndices,
+		size_t count,
+		DirectX::XMVECTOR* modelRotations,
+		uint8_t* visitState
+	) noexcept
+	{
+		if (visitState[idx] == 2) return modelRotations[idx];
+		if (visitState[idx] == 1) return DirectX::XMQuaternionIdentity();
+
+		visitState[idx] = 1;
+		const DirectX::XMVECTOR localR = DirectX::XMQuaternionNormalize(
+			DirectX::XMLoadFloat4(&pose.localBones[idx].rotation)
+		);
+		const int parentIdx = parentIndices[idx];
+		DirectX::XMVECTOR result = localR;
+		if (parentIdx >= 0 && static_cast<size_t>(parentIdx) < count && static_cast<size_t>(parentIdx) != idx)
+		{
+			const DirectX::XMVECTOR parentModelR = ResolvePoseModelRotation(
+				static_cast<size_t>(parentIdx),
+				pose,
+				parentIndices,
+				count,
+				modelRotations,
+				visitState
+			);
+			result = DirectX::XMQuaternionNormalize(DirectX::XMQuaternionMultiply(localR, parentModelR));
+		}
+		modelRotations[idx] = result;
+		visitState[idx] = 2;
+		return result;
+	}
+
+	static DirectX::XMVECTOR ResolveMeshSpaceBlendedBone(
+		size_t idx,
+		AnimationPose& inOutBase,
+		const AnimationPose& overlay,
+		const BoneMaskAsset& mask,
+		const int* parentIndices,
+		size_t count,
+		float clampedLayerWeight,
+		float clampedMeshSpaceWeight,
+		float autoReleaseStartDeg,
+		float autoReleaseEndDeg,
+		const DirectX::XMVECTOR* baseModelR,
+		const DirectX::XMVECTOR* overlayModelR,
+		DirectX::XMVECTOR* finalModelR,
+		uint8_t* finalState
+	) noexcept
+	{
+		if (finalState[idx] == 2) return finalModelR[idx];
+		if (finalState[idx] == 1) return DirectX::XMQuaternionIdentity();
+
+		finalState[idx] = 1;
+		const int parentIdx = parentIndices[idx];
+		const bool hasParent = (parentIdx >= 0 && static_cast<size_t>(parentIdx) < count && static_cast<size_t>(parentIdx) != idx);
+		const DirectX::XMVECTOR parentModelR = hasParent
+			? ResolveMeshSpaceBlendedBone(
+				static_cast<size_t>(parentIdx),
+				inOutBase,
+				overlay,
+				mask,
+				parentIndices,
+				count,
+				clampedLayerWeight,
+				clampedMeshSpaceWeight,
+				autoReleaseStartDeg,
+				autoReleaseEndDeg,
+				baseModelR,
+				overlayModelR,
+				finalModelR,
+				finalState
+			)
+			: DirectX::XMQuaternionIdentity();
+
+		const float maskW = (idx < mask.boneWeights.size()) ? mask.boneWeights[idx] : 0.0f;
+		const float w = std::clamp(clampedLayerWeight * maskW, 0.0f, 1.0f);
+		if (w <= 0.0001f)
+		{
+			const DirectX::XMVECTOR baseLocalR = DirectX::XMQuaternionNormalize(
+				DirectX::XMLoadFloat4(&inOutBase.localBones[idx].rotation)
+			);
+			const DirectX::XMVECTOR solvedModelR = hasParent
+				? DirectX::XMQuaternionNormalize(DirectX::XMQuaternionMultiply(baseLocalR, parentModelR))
+				: baseLocalR;
+			finalModelR[idx] = solvedModelR;
+			finalState[idx] = 2;
+			return solvedModelR;
+		}
+
+		BoneTRS& baseBone = inOutBase.localBones[idx];
+		const BoneTRS& overlayBone = overlay.localBones[idx];
+		if (w >= 0.9999f)
+		{
+			baseBone.translation = overlayBone.translation;
+			baseBone.scale = overlayBone.scale;
+		}
+		else
+		{
+			const DirectX::XMVECTOR ta = DirectX::XMLoadFloat3(&baseBone.translation);
+			const DirectX::XMVECTOR tb = DirectX::XMLoadFloat3(&overlayBone.translation);
+			const DirectX::XMVECTOR sa = DirectX::XMLoadFloat3(&baseBone.scale);
+			const DirectX::XMVECTOR sb = DirectX::XMLoadFloat3(&overlayBone.scale);
+			DirectX::XMStoreFloat3(&baseBone.translation, DirectX::XMVectorLerp(ta, tb, w));
+			DirectX::XMStoreFloat3(&baseBone.scale, DirectX::XMVectorLerp(sa, sb, w));
+		}
+
+		// Local-space SLERP fallback when meshSpaceWeight < 1.0 or when auto-released on large torso twists.
+		const DirectX::XMVECTOR baseLocalR = DirectX::XMQuaternionNormalize(DirectX::XMLoadFloat4(&baseBone.rotation));
+		DirectX::XMVECTOR overlayLocalR = DirectX::XMQuaternionNormalize(DirectX::XMLoadFloat4(&overlayBone.rotation));
+		if (DirectX::XMVectorGetX(DirectX::XMVector4Dot(baseLocalR, overlayLocalR)) < 0.0f)
+		{
+			overlayLocalR = DirectX::XMVectorNegate(overlayLocalR);
+		}
+		const DirectX::XMVECTOR localBlendR = (w >= 0.9999f)
+			? overlayLocalR
+			: DirectX::XMQuaternionNormalize(DirectX::XMQuaternionSlerp(baseLocalR, overlayLocalR, w));
+
+		// Blend target rotation in character space, then express relative to live animated parent so parent twist cancels out.
+		const DirectX::XMVECTOR bModel = baseModelR[idx];
+		DirectX::XMVECTOR oModel = overlayModelR[idx];
+		if (DirectX::XMVectorGetX(DirectX::XMVector4Dot(bModel, oModel)) < 0.0f)
+		{
+			oModel = DirectX::XMVectorNegate(oModel);
+		}
+		const DirectX::XMVECTOR desiredModelR = (w >= 0.9999f)
+			? oModel
+			: DirectX::XMQuaternionNormalize(DirectX::XMQuaternionSlerp(bModel, oModel, w));
+
+		DirectX::XMVECTOR meshLocalR = hasParent
+			? DirectX::XMQuaternionNormalize(DirectX::XMQuaternionMultiply(desiredModelR, DirectX::XMQuaternionConjugate(parentModelR)))
+			: desiredModelR;
+
+		// Smoothly relax anti-swing during heavy torso/hip pivots so the shoulder never twists backward unnaturally.
+		float effectiveMeshWeight = clampedMeshSpaceWeight;
+		if (hasParent && autoReleaseEndDeg > autoReleaseStartDeg + 0.01f)
+		{
+			const float absDot = std::clamp(
+				std::abs(DirectX::XMVectorGetX(DirectX::XMVector4Dot(parentModelR, overlayModelR[static_cast<size_t>(parentIdx)]))),
+				0.0f,
+				1.0f
+			);
+			const float parentAngleDeg = DirectX::XMConvertToDegrees(2.0f * std::acos(absDot));
+			if (parentAngleDeg >= autoReleaseEndDeg)
+			{
+				effectiveMeshWeight = 0.0f;
+			}
+			else if (parentAngleDeg > autoReleaseStartDeg)
+			{
+				const float t = (parentAngleDeg - autoReleaseStartDeg) / (autoReleaseEndDeg - autoReleaseStartDeg);
+				const float release = 1.0f - t * t * (3.0f - 2.0f * t);
+				effectiveMeshWeight *= release;
+			}
+		}
+
+		DirectX::XMVECTOR finalLocalR = localBlendR;
+		if (effectiveMeshWeight >= 0.999f)
+		{
+			finalLocalR = meshLocalR;
+		}
+		else if (effectiveMeshWeight > 0.001f)
+		{
+			if (DirectX::XMVectorGetX(DirectX::XMVector4Dot(localBlendR, meshLocalR)) < 0.0f)
+			{
+				meshLocalR = DirectX::XMVectorNegate(meshLocalR);
+			}
+			finalLocalR = DirectX::XMQuaternionNormalize(
+				DirectX::XMQuaternionSlerp(localBlendR, meshLocalR, effectiveMeshWeight)
+			);
+		}
+
+		DirectX::XMStoreFloat4(&baseBone.rotation, finalLocalR);
+		const DirectX::XMVECTOR solvedModelR = hasParent
+			? DirectX::XMQuaternionNormalize(DirectX::XMQuaternionMultiply(finalLocalR, parentModelR))
+			: finalLocalR;
+		finalModelR[idx] = solvedModelR;
+		finalState[idx] = 2;
+		return solvedModelR;
+	}
+
+	void PoseBlender::BlendMaskedMeshSpaceOverride(
+		AnimationPose& inOutBase,
+		const AnimationPose& overlay,
+		const BoneMaskAsset& mask,
+		const int* parentBoneIndices,
+		float layerWeight,
+		float meshSpaceWeight,
+		float autoReleaseStartDeg,
+		float autoReleaseEndDeg
+	)
+	{
+		const float clampedLayerWeight = std::clamp(layerWeight, 0.0f, 1.0f);
+		if (clampedLayerWeight <= 0.0001f) return;
+
+		const float clampedMeshWeight = std::clamp(meshSpaceWeight, 0.0f, 1.0f);
+		if (!parentBoneIndices || clampedMeshWeight <= 0.001f)
+		{
+			BlendMaskedOverride(inOutBase, overlay, mask, clampedLayerWeight);
+			return;
+		}
+
+		const size_t count = std::min(inOutBase.BoneCount(), overlay.BoneCount());
+		if (count == 0) return;
+
+		static constexpr size_t STACK_BONES = 256;
+		DirectX::XMVECTOR stackBaseModel[STACK_BONES];
+		DirectX::XMVECTOR stackOverlayModel[STACK_BONES];
+		DirectX::XMVECTOR stackFinalModel[STACK_BONES];
+		uint8_t stackBaseState[STACK_BONES];
+		uint8_t stackOverlayState[STACK_BONES];
+		uint8_t stackFinalState[STACK_BONES];
+
+		std::vector<DirectX::XMVECTOR> heapBaseModel;
+		std::vector<DirectX::XMVECTOR> heapOverlayModel;
+		std::vector<DirectX::XMVECTOR> heapFinalModel;
+		std::vector<uint8_t> heapBaseState;
+		std::vector<uint8_t> heapOverlayState;
+		std::vector<uint8_t> heapFinalState;
+
+		DirectX::XMVECTOR* baseModelR = stackBaseModel;
+		DirectX::XMVECTOR* overlayModelR = stackOverlayModel;
+		DirectX::XMVECTOR* finalModelR = stackFinalModel;
+		uint8_t* baseState = stackBaseState;
+		uint8_t* overlayState = stackOverlayState;
+		uint8_t* finalState = stackFinalState;
+
+		if (count > STACK_BONES)
+		{
+			heapBaseModel.resize(count);
+			heapOverlayModel.resize(count);
+			heapFinalModel.resize(count);
+			heapBaseState.assign(count, 0);
+			heapOverlayState.assign(count, 0);
+			heapFinalState.assign(count, 0);
+			baseModelR = heapBaseModel.data();
+			overlayModelR = heapOverlayModel.data();
+			finalModelR = heapFinalModel.data();
+			baseState = heapBaseState.data();
+			overlayState = heapOverlayState.data();
+			finalState = heapFinalState.data();
+		}
+		else
+		{
+			std::fill(baseState, baseState + count, static_cast<uint8_t>(0));
+			std::fill(overlayState, overlayState + count, static_cast<uint8_t>(0));
+			std::fill(finalState, finalState + count, static_cast<uint8_t>(0));
+		}
+
+		for (size_t i = 0; i < count; ++i)
+		{
+			ResolvePoseModelRotation(i, inOutBase, parentBoneIndices, count, baseModelR, baseState);
+			ResolvePoseModelRotation(i, overlay, parentBoneIndices, count, overlayModelR, overlayState);
+		}
+		for (size_t i = 0; i < count; ++i)
+		{
+			ResolveMeshSpaceBlendedBone(
+				i,
+				inOutBase,
+				overlay,
+				mask,
+				parentBoneIndices,
+				count,
+				clampedLayerWeight,
+				clampedMeshWeight,
+				autoReleaseStartDeg,
+				autoReleaseEndDeg,
+				baseModelR,
+				overlayModelR,
+				finalModelR,
+				finalState
+			);
+		}
+	}
+
 	void PoseBlender::ComputeAdditiveDelta(
 		const AnimationPose& sourcePose,
 		const AnimationPose& referencePose,

@@ -36,6 +36,7 @@ namespace HEIN
 		OffscreenRenderTarget m_sceneRenderTarget;
 		OffscreenRenderTarget m_gameRenderTarget;
 		OffscreenRenderTarget m_particleRenderTarget;
+		OffscreenRenderTarget m_animationRenderTarget;
 	public:
 
 		DebugDisplayController();
@@ -78,6 +79,8 @@ namespace HEIN
 		ID3D11ShaderResourceView* GetGameSRV() const noexcept { return m_gameRenderTarget.GetShaderResourceView(); }
 		OffscreenRenderTarget& GetParticleRenderTarget() noexcept { return m_particleRenderTarget; }
 		ID3D11ShaderResourceView* GetParticleSRV() const noexcept { return m_particleRenderTarget.GetShaderResourceView(); }
+		OffscreenRenderTarget& GetAnimationRenderTarget() noexcept { return m_animationRenderTarget; }
+		ID3D11ShaderResourceView* GetAnimationSRV() const noexcept { return m_animationRenderTarget.GetShaderResourceView(); }
 	};
 #else
 	class DebugDisplayController

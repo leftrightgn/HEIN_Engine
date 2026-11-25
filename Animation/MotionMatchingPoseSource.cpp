@@ -1,6 +1,6 @@
 #include "pch.h"
 #include "MotionMatchingPoseSource.h"
-#include "../Components/SkinnedModelComponent.h"
+#include "../Components/AnimatorComponent.h"
 #include "../Components/TransformComponent.h"
 #include "../Entities/Actor.h"
 #include <algorithm>
@@ -14,10 +14,10 @@ namespace HEIN
 		m_configDirty = true;
 	}
 
-	void MotionMatchingPoseSource::OnAnimSetChanged(const SkinnedModelComponent& model)
+	void MotionMatchingPoseSource::OnAnimSetChanged(const AnimatorComponent& animator)
 	{
 		m_builtActorScale = DirectX::SimpleMath::Vector3::One;
-		if (Actor* owner = model.GetOwner())
+		if (Actor* owner = animator.GetOwner())
 		{
 			if (auto* tr = owner->GetComponent<TransformComponent>())
 			{
@@ -25,7 +25,7 @@ namespace HEIN
 			}
 		}
 
-		m_database.Build(model, m_config, m_builtActorScale);
+		m_database.Build(animator, m_config, m_builtActorScale);
 		m_searchTimer = m_config.searchInterval;
 		m_prevBonePosA = DirectX::SimpleMath::Vector3::Zero;
 		m_prevBonePosB = DirectX::SimpleMath::Vector3::Zero;

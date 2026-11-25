@@ -11,9 +11,11 @@
 #include <Camera/CameraController.h>
 #include "Effect/Skybox.h"
 #include <Entities/Actor.h>
+#include <Components/AnimatorComponent.h>
 #include <Components/UIButtonComponent.h>
 #include <Components/GaugeComponent.h>
 #include <Components/ParticleComponent.h>
+#include <Components/SocketAttachmentComponent.h>
 
 
 namespace HEIN
@@ -482,10 +484,211 @@ namespace HEIN
             m_particleRenderTarget.End(context);
         };
 
+        auto ResolveSelectedAnimator = [&](HEIN::Actor* selectedActor) -> HEIN::AnimatorComponent*
+        {
+            if (!selectedActor) return nullptr;
+            if (auto* anim = selectedActor->GetComponent<HEIN::AnimatorComponent>()) return anim;
+            for (HEIN::ActorID childID : selectedActor->GetChildren())
+            {
+                if (HEIN::Actor* child = actorManager.GetActor(childID))
+                {
+                    if (auto* anim = child->GetComponent<HEIN::AnimatorComponent>()) return anim;
+                }
+            }
+            if (selectedActor->GetParentID() != HEIN::INVALID_ACTOR_ID)
+            {
+                if (HEIN::Actor* parent = actorManager.GetActor(selectedActor->GetParentID()))
+                {
+                    if (auto* anim = parent->GetComponent<HEIN::AnimatorComponent>()) return anim;
+                }
+            }
+            if (auto* attach = selectedActor->GetComponent<HEIN::SocketAttachmentComponent>())
+            {
+                if (attach->GetSocketOwnerActorID() != HEIN::INVALID_ACTOR_ID)
+                {
+                    if (HEIN::Actor* ownerActor = actorManager.GetActor(attach->GetSocketOwnerActorID()))
+                    {
+                        if (auto* anim = ownerActor->GetComponent<HEIN::AnimatorComponent>()) return anim;
+                    }
+                }
+            }
+            return nullptr;
+        };
+
+        // Helper: Render Animation View pass (Isolated Animation & Stance studio for selected actor's AnimatorComponent)
+        auto RenderAnimationViewPass = [&](const D3D11_VIEWPORT& vp)
+        {
+            ID3D11Device* device = gameContext.deviceResources.GetD3DDevice();
+            const int targetW = std::max(1, static_cast<int>(vp.Width));
+            const int targetH = std::max(1, static_cast<int>(vp.Height));
+            m_animationRenderTarget.Resize(device, targetW, targetH);
+
+            HEIN::AnimatorComponent* animComp = ResolveSelectedAnimator(m_debugUI.GetSelectedActor());
+            float animClearColor[4] = { 0.09f, 0.10f, 0.13f, 1.0f };
+            if (animComp)
+            {
+                const float* bg = animComp->GetStudioBgColor();
+                animClearColor[0] = bg[0];
+                animClearColor[1] = bg[1];
+                animClearColor[2] = bg[2];
+            }
+            m_animationRenderTarget.Begin(context, animClearColor);
+
+            if (animComp)
+            {
+                animComp->EnsureStudioDefaults();
+                const float aspectRatio = (vp.Height > 0.0f) ? (vp.Width / vp.Height) : 1.777f;
+                const DirectX::SimpleMath::Matrix previewProj = DirectX::SimpleMath::Matrix::CreatePerspectiveFieldOfView(
+                    DirectX::XM_PI / 4.0f, aspectRatio, 0.1f, 1000.0f
+                );
+
+                const float yaw = animComp->GetStudioCamYaw();
+                const float pitch = animComp->GetStudioCamPitch();
+                const float dist = animComp->GetStudioCamDist();
+                const auto& target = animComp->GetStudioCamTarget();
+
+                const DirectX::SimpleMath::Vector3 eye(
+                    target.x + dist * std::cos(pitch) * std::sin(yaw),
+                    target.y + dist * std::sin(pitch),
+                    target.z + dist * std::cos(pitch) * std::cos(yaw)
+                );
+                const DirectX::SimpleMath::Matrix previewView = DirectX::SimpleMath::Matrix::CreateLookAt(
+                    eye, target, DirectX::SimpleMath::Vector3::UnitY
+                );
+
+                context->OMSetBlendState(gameContext.commonStates.Opaque(), nullptr, 0xFFFFFFFF);
+                context->OMSetDepthStencilState(gameContext.commonStates.DepthDefault(), 0);
+                context->RSSetState(gameContext.commonStates.CullCounterClockwise());
+
+                if (gameContext.debugRenderer && animComp->IsStudioGridVisible())
+                {
+                    gameContext.debugRenderer->Begin(previewView, previewProj);
+                    gameContext.debugRenderer->DrawGrid(
+                        DirectX::SimpleMath::Vector3(10.0f, 0.0f, 0.0f),
+                        DirectX::SimpleMath::Vector3(0.0f, 0.0f, 10.0f),
+                        DirectX::SimpleMath::Vector3::Zero,
+                        20, 20,
+                        DirectX::XMVectorSet(0.28f, 0.31f, 0.38f, 0.65f)
+                    );
+                    gameContext.debugRenderer->DrawLine(
+                        DirectX::SimpleMath::Vector3(-10.0f, 0.002f, 0.0f),
+                        DirectX::SimpleMath::Vector3(10.0f, 0.002f, 0.0f),
+                        DirectX::XMVectorSet(0.75f, 0.25f, 0.25f, 0.85f)
+                    );
+                    gameContext.debugRenderer->DrawLine(
+                        DirectX::SimpleMath::Vector3(0.0f, 0.002f, -10.0f),
+                        DirectX::SimpleMath::Vector3(0.0f, 0.002f, 10.0f),
+                        DirectX::XMVectorSet(0.25f, 0.45f, 0.85f, 0.85f)
+                    );
+                    gameContext.debugRenderer->End();
+                }
+
+                // Isolate studio pass from depth-prepass read-only mode, live scene shadows, and dim scene lighting.
+                const float brightness = std::clamp(animComp->GetStudioLightBrightness(), 0.25f, 2.50f);
+                DirectX::SimpleMath::Vector3 camToTarget;
+                if (animComp->IsStudioLightFollowCamera())
+                {
+                    camToTarget = target - eye;
+                    if (camToTarget.LengthSquared() < 1e-6f)
+                    {
+                        camToTarget = DirectX::SimpleMath::Vector3(0.0f, -0.2f, -1.0f);
+                    }
+                    camToTarget.Normalize();
+                }
+                else
+                {
+                    const float lightYaw = animComp->GetStudioLightYaw();
+                    const float lightPitch = 0.45f;
+                    const DirectX::SimpleMath::Vector3 fromTarget(
+                        std::cos(lightPitch) * std::sin(lightYaw),
+                        std::sin(lightPitch),
+                        std::cos(lightPitch) * std::cos(lightYaw)
+                    );
+                    camToTarget = -fromTarget;
+                    camToTarget.Normalize();
+                }
+
+                DirectX::SimpleMath::Vector3 camRight = camToTarget.Cross(DirectX::SimpleMath::Vector3::UnitY);
+                if (camRight.LengthSquared() < 1e-6f)
+                {
+                    camRight = DirectX::SimpleMath::Vector3::UnitX;
+                }
+                else
+                {
+                    camRight.Normalize();
+                }
+                DirectX::SimpleMath::Vector3 camUp = camRight.Cross(camToTarget);
+                if (camUp.LengthSquared() < 1e-6f)
+                {
+                    camUp = DirectX::SimpleMath::Vector3::UnitY;
+                }
+                else
+                {
+                    camUp.Normalize();
+                }
+
+                HEIN::CachedLightingEnvironment studioLight = {};
+                studioLight.useDirectOverride = true;
+                studioLight.overrideLightDir = camToTarget * 0.72f - camRight * 0.45f - camUp * 0.52f;
+                if (studioLight.overrideLightDir.LengthSquared() < 1e-6f)
+                {
+                    studioLight.overrideLightDir = DirectX::SimpleMath::Vector3(0.0f, -1.0f, 0.0f);
+                }
+                else
+                {
+                    studioLight.overrideLightDir.Normalize();
+                }
+                studioLight.overrideLightPos = target - studioLight.overrideLightDir * std::max(8.0f, dist * 2.0f);
+                studioLight.overrideLightColor = DirectX::SimpleMath::Vector4(1.0f, 0.99f, 0.96f, 1.0f);
+                studioLight.overrideLightIntensity = 1.15f * brightness;
+                studioLight.overrideGroundAmbient = DirectX::SimpleMath::Vector4(0.40f * brightness, 0.41f * brightness, 0.45f * brightness, 1.0f);
+                studioLight.overrideSkyAmbient = DirectX::SimpleMath::Vector4(0.62f * brightness, 0.65f * brightness, 0.72f * brightness, 1.0f);
+                studioLight.SH_Ar = DirectX::SimpleMath::Vector4(0.0f, 0.11f * brightness, 0.0f, 0.40f * brightness);
+                studioLight.SH_Ag = DirectX::SimpleMath::Vector4(0.0f, 0.12f * brightness, 0.0f, 0.42f * brightness);
+                studioLight.SH_Ab = DirectX::SimpleMath::Vector4(0.0f, 0.14f * brightness, 0.0f, 0.46f * brightness);
+                studioLight.indirectParams = DirectX::SimpleMath::Vector4(1.0f, 1.0f, 0.25f, 0.0f);
+                studioLight.fog = nullptr;
+
+                // Three-point studio fill, rim silhouette, and floor bounce point lights scaled to camera framing.
+                const float rigRange = std::max(40.0f, dist * 12.0f);
+                studioLight.pointLightCount = 3;
+                studioLight.pointLights[0].Position = target - camToTarget * (dist * 1.5f) - camRight * (dist * 1.35f) + camUp * (dist * 0.45f);
+                studioLight.pointLights[0].Range = rigRange;
+                studioLight.pointLights[0].ColorAndIntensity = DirectX::SimpleMath::Vector4(0.86f, 0.91f, 1.0f, 0.65f * brightness);
+                studioLight.pointLights[1].Position = target + camToTarget * (dist * 1.5f) + camRight * (dist * 0.45f) + camUp * (dist * 1.15f);
+                studioLight.pointLights[1].Range = rigRange;
+                studioLight.pointLights[1].ColorAndIntensity = DirectX::SimpleMath::Vector4(0.96f, 0.98f, 1.0f, 1.10f * brightness);
+                studioLight.pointLights[2].Position = target - camToTarget * (dist * 1.1f) - DirectX::SimpleMath::Vector3(0.0f, std::max(1.5f, dist * 0.55f), 0.0f);
+                studioLight.pointLights[2].Range = rigRange;
+                studioLight.pointLights[2].ColorAndIntensity = DirectX::SimpleMath::Vector4(0.94f, 0.92f, 0.89f, 0.42f * brightness);
+
+                ShadowSystem* savedShadow = gameContext.shadowSystem;
+                ActorManager* savedActorMgr = gameContext.actorManager;
+                const HEIN::CachedLightingEnvironment* savedLightingOverride = gameContext.lightingOverride;
+                const bool savedSceneViewPass = gameContext.isSceneViewPass;
+                ID3D11ShaderResourceView* nullSRV = nullptr;
+                context->PSSetShaderResources(4, 1, &nullSRV);
+                gameContext.shadowSystem = nullptr;
+                gameContext.actorManager = &actorManager;
+                gameContext.lightingOverride = &studioLight;
+                gameContext.isSceneViewPass = true;
+
+                animComp->RenderStudioPreviewPass(gameContext, actorManager, previewView, previewProj);
+
+                gameContext.isSceneViewPass = savedSceneViewPass;
+                gameContext.lightingOverride = savedLightingOverride;
+                gameContext.shadowSystem = savedShadow;
+                gameContext.actorManager = savedActorMgr;
+            }
+
+            m_animationRenderTarget.End(context);
+        };
+
         // Execute Viewport Layout Passes (Dockable Multi-Viewport Graph)
         D3D11_VIEWPORT sceneVp = m_debugUI.GetSceneViewport(gameContext);
         D3D11_VIEWPORT gameVp  = m_debugUI.GetGameViewport(gameContext);
         D3D11_VIEWPORT particleVp = m_debugUI.GetParticleViewport(gameContext);
+        D3D11_VIEWPORT animVp = m_debugUI.GetAnimationViewport(gameContext);
 
         bool shouldRenderScene = (layout != EditorViewportLayout::GameViewOnly) ||
                                  (m_debugUI.GetSceneContentSize().x > 10.0f && m_debugUI.GetSceneContentSize().y > 10.0f);
@@ -505,11 +708,21 @@ namespace HEIN
         {
             RenderParticleViewPass(particleVp);
         }
+        const bool shouldRenderAnimation = (m_debugUI.GetAnimationContentSize().x > 10.0f && m_debugUI.GetAnimationContentSize().y > 10.0f);
+        if (shouldRenderAnimation)
+        {
+            RenderAnimationViewPass(animVp);
+        }
 
         // Re-bind backbuffer and pass offscreen SRVs to DebugUIManager
         context->OMSetRenderTargets(1, &rtv, dsv);
         context->RSSetViewports(1, &fullscreen);
-        m_debugUI.SetViewportSRVs(m_sceneRenderTarget.GetShaderResourceView(), m_gameRenderTarget.GetShaderResourceView(), m_particleRenderTarget.GetShaderResourceView());
+        m_debugUI.SetViewportSRVs(
+            m_sceneRenderTarget.GetShaderResourceView(),
+            m_gameRenderTarget.GetShaderResourceView(),
+            m_particleRenderTarget.GetShaderResourceView(),
+            m_animationRenderTarget.GetShaderResourceView()
+        );
 
         // Unbind shadow SRV and sampler to eliminate pipeline hazards across frame boundaries
         ID3D11ShaderResourceView* nullSRV = nullptr;

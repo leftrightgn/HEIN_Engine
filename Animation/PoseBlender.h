@@ -21,6 +21,17 @@ namespace HEIN
 			float layerWeight
 		);
 
+		static void BlendMaskedMeshSpaceOverride(
+			AnimationPose& inOutBase,
+			const AnimationPose& overlay,
+			const BoneMaskAsset& mask,
+			const int* parentBoneIndices,
+			float layerWeight,
+			float meshSpaceWeight = 1.0f,
+			float autoReleaseStartDeg = 37.5f,
+			float autoReleaseEndDeg = 75.0f
+		);
+
 		static void ComputeAdditiveDelta(
 			const AnimationPose& sourcePose,
 			const AnimationPose& referencePose,

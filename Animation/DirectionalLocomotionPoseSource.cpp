@@ -1,6 +1,6 @@
 #include "pch.h"
 #include "DirectionalLocomotionPoseSource.h"
-#include "../Components/SkinnedModelComponent.h"
+#include "../Components/AnimatorComponent.h"
 #include <cmath>
 
 namespace HEIN
@@ -49,16 +49,16 @@ namespace HEIN
 		m_configDirty = true;
 	}
 
-	void DirectionalLocomotionPoseSource::OnAnimSetChanged(const SkinnedModelComponent& model)
+	void DirectionalLocomotionPoseSource::OnAnimSetChanged(const AnimatorComponent& animator)
 	{
-		m_idleHandle = model.GetClipHandle(m_config.idleClip);
-		m_walkFallbackHandle = model.GetClipHandle(m_config.walkFallbackClip);
+		m_idleHandle = animator.GetClipHandle(m_config.idleClip);
+		m_walkFallbackHandle = animator.GetClipHandle(m_config.walkFallbackClip);
 		for (int i = 0; i < 4; ++i)
 		{
-			m_walkHandles[i] = model.GetClipHandle(m_config.walkClips[i]);
-			m_walkDiagHandles[i] = model.GetClipHandle(m_config.walkDiagClips[i]);
-			m_runHandles[i] = model.GetClipHandle(m_config.runClips[i]);
-			m_runDiagHandles[i] = model.GetClipHandle(m_config.runDiagClips[i]);
+			m_walkHandles[i] = animator.GetClipHandle(m_config.walkClips[i]);
+			m_walkDiagHandles[i] = animator.GetClipHandle(m_config.walkDiagClips[i]);
+			m_runHandles[i] = animator.GetClipHandle(m_config.runClips[i]);
+			m_runDiagHandles[i] = animator.GetClipHandle(m_config.runDiagClips[i]);
 		}
 
 		// Resolve tag bits once at bind/reload time so hot-path Evaluate checks bits in O(1).
