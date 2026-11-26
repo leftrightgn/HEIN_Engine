@@ -683,6 +683,7 @@
     <ClInclude Include="Animation\MotionDatabase.h" />
     <ClInclude Include="Animation\MotionMatchingPoseSource.h" />
     <ClInclude Include="Animation\PoseBlender.h" />
+    <ClInclude Include="Animation\SkeletonRetargeter.h" />
     <ClInclude Include="Animation\StancePoseProfile.h" />
     <ClInclude Include="BehaviourTree\BTNode.h" />
     <ClInclude Include="BehaviourTree\BTSelector.h" />
@@ -762,6 +763,7 @@
     <ClCompile Include="Animation\MotionDatabase.cpp" />
     <ClCompile Include="Animation\MotionMatchingPoseSource.cpp" />
     <ClCompile Include="Animation\PoseBlender.cpp" />
+    <ClCompile Include="Animation\SkeletonRetargeter.cpp" />
     <ClCompile Include="BehaviourTree\BTSelector.cpp" />
     <ClCompile Include="BehaviourTree\BTSequence.cpp" />
     <ClCompile Include="Camera\CameraController.cpp" />

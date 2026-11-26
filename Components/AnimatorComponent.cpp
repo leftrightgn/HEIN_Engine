@@ -184,6 +184,13 @@ namespace HEIN
 		{
 			for (size_t i = 0; i < rawModel->bones.size(); ++i)
 			{
+				if (_wcsicmp(rawModel->bones[i].name.c_str(), m_rootBoneName.c_str()) == 0)
+				{
+					return static_cast<int>(i);
+				}
+			}
+			for (size_t i = 0; i < rawModel->bones.size(); ++i)
+			{
 				if (rawModel->bones[i].name.find(m_rootBoneName) != std::wstring::npos)
 				{
 					return static_cast<int>(i);
@@ -193,15 +200,23 @@ namespace HEIN
 
 		const wchar_t* commonNames[] =
 		{
+			L"root",
 			L"mixamorig:Hips",
 			L"Hips",
-			L"hips",
-			L"Root",
-			L"root",
-			L"Pelvis",
 			L"pelvis",
 			L"Bip01"
 		};
+		// Match exact bone names first so helper bones like ik_foot_root never shadow Unreal's root bone.
+		for (const wchar_t* name : commonNames)
+		{
+			for (size_t i = 0; i < rawModel->bones.size(); ++i)
+			{
+				if (_wcsicmp(rawModel->bones[i].name.c_str(), name) == 0)
+				{
+					return static_cast<int>(i);
+				}
+			}
+		}
 		for (const wchar_t* name : commonNames)
 		{
 			for (size_t i = 0; i < rawModel->bones.size(); ++i)
@@ -259,7 +274,7 @@ namespace HEIN
 		const DirectX::SimpleMath::Vector3 v0(m_intent.currentVelocity.x, 0.0f, m_intent.currentVelocity.z);
 		const DirectX::SimpleMath::Vector3 vd(m_intent.desiredVelocity.x, 0.0f, m_intent.desiredVelocity.z);
 		const DirectX::SimpleMath::Vector3 dv = v0 - vd;
-		const float k = std::max(0.5f, m_trajectoryResponsiveness);
+		const float w = std::max(0.5f, m_trajectoryResponsiveness);
 
 		DirectX::SimpleMath::Vector3 facingWorld(m_intent.desiredFacing.x, 0.0f, m_intent.desiredFacing.z);
 		if (facingWorld.LengthSquared() > 0.0001f)
@@ -275,21 +290,116 @@ namespace HEIN
 			0.0f,
 			facingWorld.Dot(actorForward)
 		);
+		const float targetYaw = std::atan2(localFacing.x, localFacing.z);
 
 		m_intent.trajectoryCount = LocomotionIntent::MAX_TRAJECTORY_SAMPLES;
 		for (uint8_t i = 0; i < LocomotionIntent::MAX_TRAJECTORY_SAMPLES; ++i)
 		{
 			const float t = kSampleTimes[i];
-			// Analytical integral of exponential velocity approach into actor-local coordinates.
-			const float decayFactor = (1.0f - std::exp(-k * t)) / k;
-			const DirectX::SimpleMath::Vector3 worldDisp = vd * t + dv * decayFactor;
+			const float wt = w * t;
+			const float ewt = std::exp(-wt);
+			// Analytical integral of critically-damped velocity ramp so starting from rest matches real mocap acceleration.
+			const float smoothLag = (2.0f - (2.0f + wt) * ewt) / w;
+			const DirectX::SimpleMath::Vector3 worldDisp = vd * t + dv * smoothLag;
 			m_intent.futureTrajectory[i].timeOffset = t;
 			m_intent.futureTrajectory[i].position = DirectX::SimpleMath::Vector3(
 				worldDisp.Dot(actorRight),
 				0.0f,
 				worldDisp.Dot(actorForward)
 			);
-			m_intent.futureTrajectory[i].facing = localFacing;
+			const float yawAtT = targetYaw * (1.0f - ewt);
+			m_intent.futureTrajectory[i].facing = DirectX::SimpleMath::Vector3(std::sin(yawAtT), 0.0f, std::cos(yawAtT));
+		}
+	}
+
+	void AnimatorComponent::RecordAndBuildPastTrajectory(
+		float deltaTime,
+		const DirectX::SimpleMath::Vector3& actorPos,
+		const DirectX::SimpleMath::Vector3& actorForward,
+		const DirectX::SimpleMath::Vector3& actorRight
+	)
+	{
+		m_trajectoryHistoryClock += std::max(0.0f, deltaTime);
+		bool shouldRecord = (m_trajectoryHistoryCount == 0);
+		if (!shouldRecord)
+		{
+			const size_t newestIdx = (m_trajectoryHistoryHead + TRAJECTORY_HISTORY_CAPACITY - 1) % TRAJECTORY_HISTORY_CAPACITY;
+			if ((m_trajectoryHistoryClock - m_trajectoryHistory[newestIdx].time) >= 0.03f)
+			{
+				shouldRecord = true;
+			}
+		}
+		if (shouldRecord)
+		{
+			m_trajectoryHistory[m_trajectoryHistoryHead].time = m_trajectoryHistoryClock;
+			m_trajectoryHistory[m_trajectoryHistoryHead].position = actorPos;
+			m_trajectoryHistory[m_trajectoryHistoryHead].forward = actorForward;
+			m_trajectoryHistoryHead = (m_trajectoryHistoryHead + 1) % TRAJECTORY_HISTORY_CAPACITY;
+			if (m_trajectoryHistoryCount < TRAJECTORY_HISTORY_CAPACITY)
+			{
+				++m_trajectoryHistoryCount;
+			}
+		}
+
+		if (!m_autoPredictTrajectory || m_intent.pastTrajectoryCount != 0 || m_trajectoryHistoryCount == 0)
+		{
+			return;
+		}
+
+		static constexpr float kPastOffsets[LocomotionIntent::MAX_PAST_TRAJECTORY_SAMPLES] = { -0.30f, -0.15f };
+		auto GetSampleFromNewest = [&](size_t stepsBack) -> const TrajectoryHistorySample&
+		{
+			const size_t idx = (m_trajectoryHistoryHead + TRAJECTORY_HISTORY_CAPACITY - 1 - stepsBack) % TRAJECTORY_HISTORY_CAPACITY;
+			return m_trajectoryHistory[idx];
+		};
+
+		const TrajectoryHistorySample& oldest = GetSampleFromNewest(m_trajectoryHistoryCount - 1);
+		const TrajectoryHistorySample& newest = GetSampleFromNewest(0);
+		m_intent.pastTrajectoryCount = LocomotionIntent::MAX_PAST_TRAJECTORY_SAMPLES;
+
+		for (uint8_t k = 0; k < LocomotionIntent::MAX_PAST_TRAJECTORY_SAMPLES; ++k)
+		{
+			const float targetTime = m_trajectoryHistoryClock + kPastOffsets[k];
+			DirectX::SimpleMath::Vector3 worldPos = newest.position;
+			DirectX::SimpleMath::Vector3 worldFwd = newest.forward;
+
+			if (targetTime <= oldest.time)
+			{
+				worldPos = oldest.position;
+				worldFwd = oldest.forward;
+			}
+			else if (targetTime < newest.time)
+			{
+				for (size_t sb = 0; sb + 1 < m_trajectoryHistoryCount; ++sb)
+				{
+					const TrajectoryHistorySample& sNew = GetSampleFromNewest(sb);
+					const TrajectoryHistorySample& sOld = GetSampleFromNewest(sb + 1);
+					if (targetTime >= sOld.time && targetTime <= sNew.time)
+					{
+						const float span = std::max(1e-5f, sNew.time - sOld.time);
+						const float alpha = std::clamp((targetTime - sOld.time) / span, 0.0f, 1.0f);
+						worldPos = DirectX::SimpleMath::Vector3::Lerp(sOld.position, sNew.position, alpha);
+						worldFwd = DirectX::SimpleMath::Vector3::Lerp(sOld.forward, sNew.forward, alpha);
+						worldFwd.y = 0.0f;
+						if (worldFwd.LengthSquared() > 0.0001f) worldFwd.Normalize();
+						else worldFwd = actorForward;
+						break;
+					}
+				}
+			}
+
+			const DirectX::SimpleMath::Vector3 relPos = worldPos - actorPos;
+			m_intent.pastTrajectory[k].timeOffset = kPastOffsets[k];
+			m_intent.pastTrajectory[k].position = DirectX::SimpleMath::Vector3(
+				relPos.Dot(actorRight),
+				0.0f,
+				relPos.Dot(actorForward)
+			);
+			m_intent.pastTrajectory[k].facing = DirectX::SimpleMath::Vector3(
+				worldFwd.Dot(actorRight),
+				0.0f,
+				worldFwd.Dot(actorForward)
+			);
 		}
 	}
 
@@ -312,6 +422,7 @@ namespace HEIN
 			m_boundPoseSourceAnimVersion = m_animSetVersion;
 		}
 
+		DirectX::SimpleMath::Vector3 actorPos = DirectX::SimpleMath::Vector3::Zero;
 		DirectX::SimpleMath::Vector3 actorForward = DirectX::SimpleMath::Vector3::Forward;
 		DirectX::SimpleMath::Vector3 actorRight = DirectX::SimpleMath::Vector3::Right;
 		DirectX::SimpleMath::Vector3 actorScale = DirectX::SimpleMath::Vector3::One;
@@ -319,6 +430,7 @@ namespace HEIN
 		{
 			if (auto* tr = m_owner->GetComponent<TransformComponent>())
 			{
+				actorPos = tr->GetPosition();
 				actorScale = tr->GetScale();
 
 				actorForward = tr->GetForward();
@@ -333,6 +445,7 @@ namespace HEIN
 			}
 		}
 
+		RecordAndBuildPastTrajectory(deltaTime, actorPos, actorForward, actorRight);
 		if (m_autoPredictTrajectory && m_intent.trajectoryCount == 0)
 		{
 			PredictFutureTrajectory(actorForward, actorRight);
@@ -758,7 +871,7 @@ namespace HEIN
 						m_prevAnimTime,
 						m_hasPrevRootTranslation
 					);
-					LockRootBoneTRS(m_basePose, rootIdx, m_initialRootTranslation);
+					LockRootBoneTRS(m_basePose, rootIdx, m_currentAnimation);
 					ApplyRootMotionDeltaToWorld(localDelta, deltaTime);
 					m_isLockingRootXZ = true;
 				}
@@ -766,6 +879,10 @@ namespace HEIN
 				{
 					m_hasPrevRootTranslation = false;
 					m_rootBoneLocalDeltaY = 0.0f;
+					if (m_currentAnimation && m_currentAnimation->HasSeparateGroundRoot())
+					{
+						LockRootBoneTRS(m_basePose, rootIdx, m_currentAnimation);
+					}
 					ApplyRootMotionDeltaToWorld(DirectX::SimpleMath::Vector3::Zero, deltaTime);
 				}
 				m_finalPose.localBones = m_basePose.localBones;
@@ -786,7 +903,7 @@ namespace HEIN
 							m_targetPrevAnimTime,
 							m_targetHasPrevRootTranslation
 						);
-						LockRootBoneTRS(m_targetPose, rootIdx, m_targetInitialRootTranslation);
+						LockRootBoneTRS(m_targetPose, rootIdx, m_targetAnimation);
 						ApplyRootMotionDeltaToWorld(deltaB, deltaTime);
 						m_isLockingRootXZ = true;
 					}
@@ -794,6 +911,10 @@ namespace HEIN
 					{
 						m_targetHasPrevRootTranslation = false;
 						m_rootBoneLocalDeltaY = 0.0f;
+						if (m_targetAnimation && m_targetAnimation->HasSeparateGroundRoot())
+						{
+							LockRootBoneTRS(m_targetPose, rootIdx, m_targetAnimation);
+						}
 						ApplyRootMotionDeltaToWorld(DirectX::SimpleMath::Vector3::Zero, deltaTime);
 					}
 					PoseBlender::BlendPose(m_snapshotPose, m_targetPose, blendFactor, m_finalPose);
@@ -818,11 +939,15 @@ namespace HEIN
 								m_prevAnimTime,
 								m_hasPrevRootTranslation
 							);
-							LockRootBoneTRS(m_basePose, rootIdx, m_initialRootTranslation);
+							LockRootBoneTRS(m_basePose, rootIdx, m_currentAnimation);
 						}
 						else if (m_enableRootMotion && rootIdx >= 0)
 						{
 							m_hasPrevRootTranslation = false;
+							if (m_currentAnimation && m_currentAnimation->HasSeparateGroundRoot())
+							{
+								LockRootBoneTRS(m_basePose, rootIdx, m_currentAnimation);
+							}
 						}
 
 						DirectX::SimpleMath::Vector3 deltaB = DirectX::SimpleMath::Vector3::Zero;
@@ -834,11 +959,15 @@ namespace HEIN
 								m_targetPrevAnimTime,
 								m_targetHasPrevRootTranslation
 							);
-							LockRootBoneTRS(m_targetPose, rootIdx, m_targetInitialRootTranslation);
+							LockRootBoneTRS(m_targetPose, rootIdx, m_targetAnimation);
 						}
 						else if (m_enableRootMotion && rootIdx >= 0)
 						{
 							m_targetHasPrevRootTranslation = false;
+							if (m_targetAnimation && m_targetAnimation->HasSeparateGroundRoot())
+							{
+								LockRootBoneTRS(m_targetPose, rootIdx, m_targetAnimation);
+							}
 						}
 
 						const DirectX::SimpleMath::Vector3 blendedDelta = DirectX::SimpleMath::Vector3::Lerp(deltaA, deltaB, blendFactor);
@@ -850,6 +979,14 @@ namespace HEIN
 						m_hasPrevRootTranslation = false;
 						m_targetHasPrevRootTranslation = false;
 						m_rootBoneLocalDeltaY = 0.0f;
+						if (m_currentAnimation && m_currentAnimation->HasSeparateGroundRoot())
+						{
+							LockRootBoneTRS(m_basePose, rootIdx, m_currentAnimation);
+						}
+						if (m_targetAnimation && m_targetAnimation->HasSeparateGroundRoot())
+						{
+							LockRootBoneTRS(m_targetPose, rootIdx, m_targetAnimation);
+						}
 						ApplyRootMotionDeltaToWorld(DirectX::SimpleMath::Vector3::Zero, deltaTime);
 					}
 					PoseBlender::BlendPose(m_basePose, m_targetPose, blendFactor, m_finalPose);
@@ -867,7 +1004,7 @@ namespace HEIN
 			{
 				if (!m_hasPrevRootTranslation)
 				{
-					m_initialRootTranslation = m_currentAnimation->GetRootTranslationAtKey(rootIdx, 0);
+					m_initialRootTranslation = m_currentAnimation->GetBindTranslation(rootIdx);
 				}
 				const DirectX::SimpleMath::Vector3 localDelta = ExtractClipRootMotionDelta(
 					m_currentAnimation,
@@ -875,7 +1012,7 @@ namespace HEIN
 					m_prevAnimTime,
 					m_hasPrevRootTranslation
 				);
-				LockRootBoneTRS(m_basePose, rootIdx, m_initialRootTranslation);
+				LockRootBoneTRS(m_basePose, rootIdx, m_currentAnimation);
 				ApplyRootMotionDeltaToWorld(localDelta, deltaTime);
 				m_isLockingRootXZ = true;
 			}
@@ -884,12 +1021,19 @@ namespace HEIN
 				m_hasPrevRootTranslation = false;
 				m_rootBoneLocalDeltaY = 0.0f;
 				m_allowRootXZInertialize = true;
+				if (m_currentAnimation->HasSeparateGroundRoot())
+				{
+					LockRootBoneTRS(m_basePose, rootIdx, m_currentAnimation);
+				}
 				ApplyRootMotionDeltaToWorld(DirectX::SimpleMath::Vector3::Zero, deltaTime);
 			}
 
 			if (m_useInertialization)
 			{
-				const int inertialLockRootIdx = (extractCurrent && !m_allowRootXZInertialize) ? rootIdx : -1;
+				const bool hasSeparateGroundRoot = (m_currentAnimation != nullptr && m_currentAnimation->HasSeparateGroundRoot());
+				const int inertialLockRootIdx = ((extractCurrent && !m_allowRootXZInertialize) || (m_enableRootMotion && hasSeparateGroundRoot))
+					? rootIdx
+					: -1;
 				m_inertializer.Update(
 					deltaTime,
 					m_basePose,
@@ -1219,6 +1363,7 @@ namespace HEIN
 		const DirectX::SimpleMath::Vector3 cycleDisplacement = endPos - startPos;
 
 		DirectX::SimpleMath::Vector3 rawDelta = DirectX::SimpleMath::Vector3::Zero;
+		double yawSampleTime = 0.0;
 
 		if (!anim->IsLooping())
 		{
@@ -1229,50 +1374,83 @@ namespace HEIN
 				const DirectX::SimpleMath::Vector3 pPrev = anim->GetRootTranslationAtTime(rootIdx, tPrev);
 				const DirectX::SimpleMath::Vector3 pCurr = anim->GetRootTranslationAtTime(rootIdx, tCurr);
 				rawDelta = pCurr - pPrev;
+				yawSampleTime = tPrev;
 			}
 			else
 			{
 				const DirectX::SimpleMath::Vector3 pCurr = anim->GetRootTranslationAtTime(rootIdx, tCurr);
 				rawDelta = pCurr - startPos;
+				yawSampleTime = 0.0;
 			}
-
-			if (!m_rootMotionExtractY)
-			{
-				rawDelta.y = 0.0f;
-			}
-			return rawDelta;
-		}
-
-		const int prevCycle = static_cast<int>(std::floor(prevAnimTime / clipDuration));
-		const int currentCycle = static_cast<int>(std::floor(currentAnimTime / clipDuration));
-
-		if (currentCycle == prevCycle)
-		{
-			const double tPrev = prevAnimTime - prevCycle * clipDuration;
-			const double tCurr = currentAnimTime - currentCycle * clipDuration;
-			const DirectX::SimpleMath::Vector3 pPrev = anim->GetRootTranslationAtTime(rootIdx, tPrev);
-			const DirectX::SimpleMath::Vector3 pCurr = anim->GetRootTranslationAtTime(rootIdx, tCurr);
-			rawDelta = pCurr - pPrev;
-		}
-		else if (currentCycle > prevCycle)
-		{
-			const double tPrev = prevAnimTime - prevCycle * clipDuration;
-			const double tCurr = currentAnimTime - currentCycle * clipDuration;
-			const DirectX::SimpleMath::Vector3 pPrev = anim->GetRootTranslationAtTime(rootIdx, tPrev);
-			const DirectX::SimpleMath::Vector3 pCurr = anim->GetRootTranslationAtTime(rootIdx, tCurr);
-
-			const DirectX::SimpleMath::Vector3 deltaFromPrevToEnd = endPos - pPrev;
-			const int fullCycles = (currentCycle - prevCycle) - 1;
-			const DirectX::SimpleMath::Vector3 fullCyclesDelta = cycleDisplacement * static_cast<float>(fullCycles > 0 ? fullCycles : 0);
-			const DirectX::SimpleMath::Vector3 deltaFromStartToCurr = pCurr - startPos;
-
-			rawDelta = deltaFromPrevToEnd + fullCyclesDelta + deltaFromStartToCurr;
 		}
 		else
 		{
-			const double tCurr = currentAnimTime - currentCycle * clipDuration;
-			const DirectX::SimpleMath::Vector3 pCurr = anim->GetRootTranslationAtTime(rootIdx, tCurr);
-			rawDelta = pCurr - startPos;
+			const int prevCycle = static_cast<int>(std::floor(prevAnimTime / clipDuration));
+			const int currentCycle = static_cast<int>(std::floor(currentAnimTime / clipDuration));
+
+			if (currentCycle == prevCycle)
+			{
+				const double tPrev = prevAnimTime - prevCycle * clipDuration;
+				const double tCurr = currentAnimTime - currentCycle * clipDuration;
+				const DirectX::SimpleMath::Vector3 pPrev = anim->GetRootTranslationAtTime(rootIdx, tPrev);
+				const DirectX::SimpleMath::Vector3 pCurr = anim->GetRootTranslationAtTime(rootIdx, tCurr);
+				rawDelta = pCurr - pPrev;
+				yawSampleTime = tPrev;
+			}
+			else if (currentCycle > prevCycle)
+			{
+				const double tPrev = prevAnimTime - prevCycle * clipDuration;
+				const double tCurr = currentAnimTime - currentCycle * clipDuration;
+				const DirectX::SimpleMath::Vector3 pPrev = anim->GetRootTranslationAtTime(rootIdx, tPrev);
+				const DirectX::SimpleMath::Vector3 pCurr = anim->GetRootTranslationAtTime(rootIdx, tCurr);
+
+				const DirectX::SimpleMath::Vector3 deltaFromPrevToEnd = endPos - pPrev;
+				const int fullCycles = (currentCycle - prevCycle) - 1;
+				const DirectX::SimpleMath::Vector3 fullCyclesDelta = cycleDisplacement * static_cast<float>(fullCycles > 0 ? fullCycles : 0);
+				const DirectX::SimpleMath::Vector3 deltaFromStartToCurr = pCurr - startPos;
+
+				rawDelta = deltaFromPrevToEnd + fullCyclesDelta + deltaFromStartToCurr;
+				yawSampleTime = tPrev;
+			}
+			else
+			{
+				const double tCurr = currentAnimTime - currentCycle * clipDuration;
+				const DirectX::SimpleMath::Vector3 pCurr = anim->GetRootTranslationAtTime(rootIdx, tCurr);
+				rawDelta = pCurr - startPos;
+				yawSampleTime = 0.0;
+			}
+		}
+
+		// Project clip-space root delta into the character's facing frame at tPrev so curved arcs push forward cleanly.
+		if (anim->HasSeparateGroundRoot())
+		{
+			const DirectX::SimpleMath::Quaternion rootRotPrev = anim->GetRootRotationAtTime(rootIdx, yawSampleTime);
+			DirectX::SimpleMath::Vector3 fwdClip = DirectX::SimpleMath::Vector3::Transform(
+				DirectX::SimpleMath::Vector3::Forward,
+				rootRotPrev
+			);
+			fwdClip.y = 0.0f;
+			if (fwdClip.LengthSquared() > 0.0001f)
+			{
+				fwdClip.Normalize();
+			}
+			else
+			{
+				fwdClip = DirectX::SimpleMath::Vector3::Forward;
+			}
+			DirectX::SimpleMath::Vector3 rightClip(-fwdClip.z, 0.0f, fwdClip.x);
+			if (rightClip.LengthSquared() > 0.0001f)
+			{
+				rightClip.Normalize();
+			}
+			else
+			{
+				rightClip = DirectX::SimpleMath::Vector3::Right;
+			}
+			const float localRight = rawDelta.Dot(rightClip);
+			const float localFwd = rawDelta.Dot(fwdClip);
+			rawDelta.x = localRight;
+			rawDelta.z = -localFwd;
 		}
 
 		if (!m_rootMotionExtractY)
@@ -1285,23 +1463,41 @@ namespace HEIN
 	void AnimatorComponent::LockRootBoneTRS(
 		AnimationPose& pose,
 		int rootIdx,
-		const DirectX::SimpleMath::Vector3& initialPos
+		const DX::AnimationSDKMESH* anim
 	)
 	{
-		if (rootIdx < 0 || static_cast<size_t>(rootIdx) >= pose.BoneCount()) return;
+		if (!anim || rootIdx < 0 || static_cast<size_t>(rootIdx) >= pose.BoneCount()) return;
 
-		DirectX::SimpleMath::Vector3& rootTrans = pose.localBones[static_cast<size_t>(rootIdx)].translation;
+		const DirectX::SimpleMath::Vector3 bindPos = anim->GetBindTranslation(rootIdx);
+		BoneTRS& rootBone = pose.localBones[static_cast<size_t>(rootIdx)];
+
+		// Retargeted separate-ground-root clips already stripped ground-root XZ/yaw while keeping pelvis lean and twist.
+		if (anim->IsRetargetedFromSeparateGroundRoot())
+		{
+			m_rootBoneLocalDeltaY = m_rootMotionExtractY ? 0.0f : (rootBone.translation.y - bindPos.y);
+			if (m_rootMotionExtractY)
+			{
+				rootBone.translation.y = bindPos.y;
+			}
+			return;
+		}
 		if (m_rootMotionExtractY)
 		{
-			rootTrans = initialPos;
+			rootBone.translation = bindPos;
 			m_rootBoneLocalDeltaY = 0.0f;
 		}
 		else
 		{
-			// Preserve vertical hip bob on the skeleton while locking horizontal displacement onto the capsule.
-			m_rootBoneLocalDeltaY = rootTrans.y - initialPos.y;
-			rootTrans.x = initialPos.x;
-			rootTrans.z = initialPos.z;
+			// Pin horizontal XZ to the skeleton's bind origin so mocap stage offsets never detach the mesh from its capsule.
+			m_rootBoneLocalDeltaY = rootBone.translation.y - bindPos.y;
+			rootBone.translation.x = bindPos.x;
+			rootBone.translation.z = bindPos.z;
+		}
+
+		// On dedicated ground-root rigs (root -> pelvis), strip ground-root yaw while keeping all pelvis lean and twist.
+		if (anim->HasSeparateGroundRoot())
+		{
+			rootBone.rotation = anim->GetBindRotation(rootIdx);
 		}
 	}
 
@@ -1430,7 +1626,12 @@ namespace HEIN
 
 			std::unique_ptr<DX::AnimationSDKMESH> newAnim = std::make_unique<DX::AnimationSDKMESH>();
 			DX::ThrowIfFailed(newAnim->Load(safePath.c_str()));
-			newAnim->Bind(*rawModel, m_translationRetargetMode, GetRootBoneIndex());
+			newAnim->Bind(
+				*rawModel,
+				m_translationRetargetMode,
+				GetRootBoneIndex(),
+				isBaseSetClip ? m_baseAnimSetSourceSkeleton : nullptr
+			);
 
 			const bool wasCurrent = (m_currentAnimation != nullptr && m_animations.find(name) != m_animations.end() && m_currentAnimation == m_animations[name].get());
 			const bool wasTarget = (m_targetAnimation != nullptr && m_animations.find(name) != m_animations.end() && m_targetAnimation == m_animations[name].get());
@@ -1480,6 +1681,7 @@ namespace HEIN
 	void AnimatorComponent::LoadBaseAnimSet(const std::string& animSetPath)
 	{
 		m_baseAnimationPaths.clear();
+		m_baseAnimSetSourceSkeleton.reset();
 		const SkinnedModelComponent* targetModel = ResolveTargetModel();
 		if (animSetPath.empty() || !targetModel || !targetModel->GetModel()) return;
 
@@ -1507,6 +1709,16 @@ namespace HEIN
 		{
 			nlohmann::json setData;
 			file >> setData;
+			const std::string srcSkeletonPath = setData.value(
+				"sourceSkeletonModel",
+				setData.value("SourceSkeletonModel", std::string())
+			);
+			if (!srcSkeletonPath.empty())
+			{
+				m_baseAnimSetSourceSkeleton = SkeletonRetargeter::LoadBindPoseFromSDKMESH(
+					StringUtils::ToWString(srcSkeletonPath)
+				);
+			}
 			const char* arrayKey = setData.contains("animations") ? "animations" : (setData.contains("Animations") ? "Animations" : nullptr);
 			if (arrayKey && setData[arrayKey].is_array())
 			{
@@ -1755,7 +1967,7 @@ namespace HEIN
 				const int rootIdx = GetRootBoneIndex();
 				if (rootIdx >= 0)
 				{
-					m_initialRootTranslation = m_currentAnimation->GetRootTranslationAtKey(rootIdx, 0);
+					m_initialRootTranslation = m_currentAnimation->GetBindTranslation(rootIdx);
 				}
 			}
 			if (SkinnedModelComponent* model = ResolveTargetModel())
@@ -1791,7 +2003,7 @@ namespace HEIN
 				const int rootIdx = GetRootBoneIndex();
 				if (rootIdx >= 0)
 				{
-					m_initialRootTranslation = m_currentAnimation->GetRootTranslationAtKey(rootIdx, 0);
+					m_initialRootTranslation = m_currentAnimation->GetBindTranslation(rootIdx);
 				}
 			}
 			if (SkinnedModelComponent* model = ResolveTargetModel())
@@ -1831,7 +2043,7 @@ namespace HEIN
 				const int rootIdx = GetRootBoneIndex();
 				if (rootIdx >= 0)
 				{
-					m_initialRootTranslation = m_currentAnimation->GetRootTranslationAtKey(rootIdx, 0);
+					m_initialRootTranslation = m_currentAnimation->GetBindTranslation(rootIdx);
 				}
 			}
 			m_inertializer.RequestTransition(duration);
@@ -1872,7 +2084,7 @@ namespace HEIN
 			const int rootIdx = GetRootBoneIndex();
 			if (rootIdx >= 0)
 			{
-				m_targetInitialRootTranslation = m_targetAnimation->GetRootTranslationAtKey(rootIdx, 0);
+				m_targetInitialRootTranslation = m_targetAnimation->GetBindTranslation(rootIdx);
 			}
 		}
 	}
@@ -1905,7 +2117,7 @@ namespace HEIN
 		{
 			const bool clipChanged = (m_currentAnimation != requestedAnim);
 			m_currentAnimation = requestedAnim;
-			m_currentAnimation->SetLooping(!command.forceRestart);
+			m_currentAnimation->SetLooping(command.looping);
 			m_currentAnimation->SetAnimTime(static_cast<double>(command.seekTime));
 			m_targetAnimation = nullptr;
 			m_isBlending = false;
@@ -1919,7 +2131,7 @@ namespace HEIN
 				const int rootIdx = GetRootBoneIndex();
 				if (rootIdx >= 0)
 				{
-					m_initialRootTranslation = m_currentAnimation->GetRootTranslationAtKey(rootIdx, 0);
+					m_initialRootTranslation = m_currentAnimation->GetBindTranslation(rootIdx);
 				}
 			}
 			if (m_useInertialization && (clipChanged || command.blendDuration > 0.0001f))
@@ -2044,6 +2256,27 @@ namespace HEIN
 		if (rootIdx < 0) return false;
 
 		outPos = anim->GetRootTranslationAtTime(rootIdx, time);
+		return true;
+	}
+
+	bool AnimatorComponent::GetClipRootRotationAtTime(
+		ClipHandle handle,
+		double time,
+		DirectX::SimpleMath::Quaternion& outRot
+	) const
+	{
+		const SkinnedModelComponent* targetModel = ResolveTargetModel();
+		const DirectX::Model* rawModel = targetModel ? targetModel->GetModel() : nullptr;
+		if (!rawModel || rawModel->bones.empty()) return false;
+		if (!handle.IsValid() || handle.version != m_animSetVersion) return false;
+		if (handle.index >= m_clipSlots.size()) return false;
+		const DX::AnimationSDKMESH* anim = m_clipSlots[handle.index];
+		if (!anim) return false;
+
+		const int rootIdx = GetRootBoneIndex();
+		if (rootIdx < 0) return false;
+
+		outRot = anim->GetRootRotationAtTime(rootIdx, time);
 		return true;
 	}
 
@@ -2811,6 +3044,7 @@ namespace HEIN
 		{
 			const MotionMatchingConfig& cfg = motionMatching->GetConfig();
 			nlohmann::json mmJson;
+			mmJson["MotionSetPath"] = cfg.motionSetPath;
 			mmJson["FeatureBoneA"] = StringUtils::ToString(cfg.featureBoneAName);
 			mmJson["FeatureBoneB"] = StringUtils::ToString(cfg.featureBoneBName);
 			mmJson["SampleRateHz"] = cfg.sampleRateHz;
@@ -2820,6 +3054,8 @@ namespace HEIN
 			mmJson["MinSameClipJumpDelta"] = cfg.minSameClipJumpDelta;
 			mmJson["DefaultWalkSpeed"] = cfg.defaultWalkSpeed;
 			mmJson["DefaultRunSpeed"] = cfg.defaultRunSpeed;
+			mmJson["PastTrajectoryPositionWeight"] = cfg.pastTrajectoryPositionWeight;
+			mmJson["PastTrajectoryFacingWeight"] = cfg.pastTrajectoryFacingWeight;
 			mmJson["TrajectoryPositionWeight"] = cfg.trajectoryPositionWeight;
 			mmJson["TrajectoryFacingWeight"] = cfg.trajectoryFacingWeight;
 			mmJson["RootVelocityWeight"] = cfg.rootVelocityWeight;
@@ -2973,6 +3209,7 @@ namespace HEIN
 			{
 				MotionMatchingConfig cfg = motionMatching->GetConfig();
 				const nlohmann::json& mmJson = data["MotionMatchingConfig"];
+				if (mmJson.contains("MotionSetPath") && mmJson["MotionSetPath"].is_string()) cfg.motionSetPath = mmJson["MotionSetPath"].get<std::string>();
 				if (mmJson.contains("FeatureBoneA")) cfg.featureBoneAName = StringUtils::ToWString(mmJson["FeatureBoneA"].get<std::string>());
 				if (mmJson.contains("FeatureBoneB")) cfg.featureBoneBName = StringUtils::ToWString(mmJson["FeatureBoneB"].get<std::string>());
 				if (mmJson.contains("SampleRateHz")) cfg.sampleRateHz = mmJson["SampleRateHz"];
@@ -2982,6 +3219,8 @@ namespace HEIN
 				if (mmJson.contains("MinSameClipJumpDelta")) cfg.minSameClipJumpDelta = mmJson["MinSameClipJumpDelta"];
 				if (mmJson.contains("DefaultWalkSpeed")) cfg.defaultWalkSpeed = mmJson["DefaultWalkSpeed"];
 				if (mmJson.contains("DefaultRunSpeed")) cfg.defaultRunSpeed = mmJson["DefaultRunSpeed"];
+				if (mmJson.contains("PastTrajectoryPositionWeight")) cfg.pastTrajectoryPositionWeight = mmJson["PastTrajectoryPositionWeight"];
+				if (mmJson.contains("PastTrajectoryFacingWeight")) cfg.pastTrajectoryFacingWeight = mmJson["PastTrajectoryFacingWeight"];
 				if (mmJson.contains("TrajectoryPositionWeight")) cfg.trajectoryPositionWeight = mmJson["TrajectoryPositionWeight"];
 				if (mmJson.contains("TrajectoryFacingWeight")) cfg.trajectoryFacingWeight = mmJson["TrajectoryFacingWeight"];
 				if (mmJson.contains("RootVelocityWeight")) cfg.rootVelocityWeight = mmJson["RootVelocityWeight"];
@@ -3327,6 +3566,17 @@ namespace HEIN
 
 				MotionMatchingConfig& cfg = motionMatching->EditConfig();
 				bool rebuildNeeded = false;
+				rebuildNeeded |= ImGui::InputText("Motion Set Path", &cfg.motionSetPath);
+				ImGui::SameLine();
+				if (ImGui::Button("Browse##MotionSet"))
+				{
+					const std::wstring file = HEIN::EditorUtils::OpenFileDialog(L"Motion DB JSON\0*.json\0All Files\0*.*\0", windowHandle);
+					if (!file.empty())
+					{
+						cfg.motionSetPath = StringUtils::ToString(HEIN::EditorUtils::MakeRelativePath(file));
+						rebuildNeeded = true;
+					}
+				}
 				rebuildNeeded |= ImGui::DragFloat("Sample Rate (Hz)", &cfg.sampleRateHz, 1.0f, 10.0f, 120.0f);
 				ImGui::DragFloat("Search Interval", &cfg.searchInterval, 0.01f, 0.01f, 0.5f);
 				ImGui::DragFloat("MM Blend Duration", &cfg.blendDuration, 0.01f, 0.0f, 1.0f);
@@ -3334,6 +3584,8 @@ namespace HEIN
 				ImGui::DragFloat("Min Jump Delta", &cfg.minSameClipJumpDelta, 0.01f, 0.0f, 1.0f);
 				rebuildNeeded |= ImGui::DragFloat("Default Walk Speed", &cfg.defaultWalkSpeed, 0.5f, 0.5f, 200.0f);
 				rebuildNeeded |= ImGui::DragFloat("Default Run Speed", &cfg.defaultRunSpeed, 0.5f, 0.5f, 200.0f);
+				rebuildNeeded |= ImGui::DragFloat("Past Traj Pos Weight", &cfg.pastTrajectoryPositionWeight, 0.05f, 0.0f, 10.0f);
+				rebuildNeeded |= ImGui::DragFloat("Past Traj Facing Weight", &cfg.pastTrajectoryFacingWeight, 0.05f, 0.0f, 10.0f);
 				rebuildNeeded |= ImGui::DragFloat("Trajectory Pos Weight", &cfg.trajectoryPositionWeight, 0.05f, 0.0f, 10.0f);
 				rebuildNeeded |= ImGui::DragFloat("Trajectory Facing Weight", &cfg.trajectoryFacingWeight, 0.05f, 0.0f, 10.0f);
 				rebuildNeeded |= ImGui::DragFloat("Root Vel Weight", &cfg.rootVelocityWeight, 0.05f, 0.0f, 10.0f);
@@ -3759,9 +4011,14 @@ namespace HEIN
 				const int rootIdx = GetRootBoneIndex();
 				if (rootIdx >= 0 && static_cast<size_t>(rootIdx) < boneCount)
 				{
-					const DirectX::SimpleMath::Vector3 initialRoot = baseClip->GetRootTranslationAtKey(rootIdx, 0);
-					m_studio.basePose.localBones[static_cast<size_t>(rootIdx)].translation.x = initialRoot.x;
-					m_studio.basePose.localBones[static_cast<size_t>(rootIdx)].translation.z = initialRoot.z;
+					const DirectX::SimpleMath::Vector3 bindRoot = baseClip->GetBindTranslation(rootIdx);
+					BoneTRS& rootBone = m_studio.basePose.localBones[static_cast<size_t>(rootIdx)];
+					rootBone.translation.x = bindRoot.x;
+					rootBone.translation.z = bindRoot.z;
+					if (baseClip->HasSeparateGroundRoot())
+					{
+						rootBone.rotation = baseClip->GetBindRotation(rootIdx);
+					}
 				}
 			}
 		}

@@ -1,9 +1,11 @@
 #include "pch.h"
 #include "MotionDatabase.h"
+#include "../Common/json.hpp"
 #include "../Components/AnimatorComponent.h"
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
+#include <fstream>
 
 namespace HEIN
 {
@@ -51,6 +53,21 @@ namespace HEIN
 		DirectX::SimpleMath::Vector3 fwd = DirectX::SimpleMath::Vector3::TransformNormal(
 			DirectX::SimpleMath::Vector3::Forward,
 			mat
+		);
+		fwd.y = 0.0f;
+		if (fwd.LengthSquared() > 0.0001f)
+		{
+			fwd.Normalize();
+			return fwd;
+		}
+		return DirectX::SimpleMath::Vector3::Forward;
+	}
+
+	static DirectX::SimpleMath::Vector3 ExtractHorizontalForwardFromQuat(const DirectX::SimpleMath::Quaternion& q) noexcept
+	{
+		DirectX::SimpleMath::Vector3 fwd = DirectX::SimpleMath::Vector3::Transform(
+			DirectX::SimpleMath::Vector3::Forward,
+			q
 		);
 		fwd.y = 0.0f;
 		if (fwd.LengthSquared() > 0.0001f)
@@ -166,6 +183,106 @@ namespace HEIN
 		animator.GetClipRootTranslationAtTime(clip, clamped, outPos);
 	}
 
+	static DirectX::SimpleMath::Vector3 SampleTrajectoryFacingLocal(
+		const AnimatorComponent& animator,
+		ClipHandle clip,
+		float duration,
+		bool looping,
+		bool hasTurningRoot,
+		float queryTime,
+		const DirectX::SimpleMath::Vector3& frameRight,
+		const DirectX::SimpleMath::Vector3& frameFwd
+	)
+	{
+		DirectX::SimpleMath::Vector3 localFacing(0.0f, 0.0f, 1.0f);
+		if (!hasTurningRoot) return localFacing;
+
+		float sampleT = queryTime;
+		if (looping && duration > 0.0001f)
+		{
+			sampleT = std::fmod(queryTime, duration);
+			if (sampleT < 0.0f) sampleT += duration;
+		}
+		else
+		{
+			sampleT = std::clamp(queryTime, 0.0f, duration);
+		}
+		DirectX::SimpleMath::Quaternion rootRot = DirectX::SimpleMath::Quaternion::Identity;
+		if (!animator.GetClipRootRotationAtTime(clip, sampleT, rootRot)) return localFacing;
+		const DirectX::SimpleMath::Vector3 worldFwd = ExtractHorizontalForwardFromQuat(rootRot);
+		localFacing.x = worldFwd.Dot(frameRight);
+		localFacing.z = worldFwd.Dot(frameFwd);
+		return localFacing;
+	}
+
+	// Load reusable MotionClipEntry list from an external MotionDB JSON file.
+	static bool LoadMotionClipEntriesFromFile(
+		const std::string& path,
+		std::vector<MotionClipEntry>& outEntries
+	)
+	{
+		outEntries.clear();
+		if (path.empty()) return false;
+
+		const std::vector<std::string> candidates = {
+			path,
+			"Dual/" + path,
+			"../" + path,
+			"../Dual/" + path
+		};
+		std::ifstream in;
+		for (const std::string& cand : candidates)
+		{
+			in.open(cand);
+			if (in.is_open()) break;
+		}
+		if (!in.is_open()) return false;
+
+		try
+		{
+			nlohmann::json rootJson;
+			in >> rootJson;
+			const char* arrKey = rootJson.contains("ClipEntries") ? "ClipEntries"
+				: (rootJson.contains("clipEntries") ? "clipEntries" : nullptr);
+			if (!arrKey || !rootJson[arrKey].is_array()) return false;
+
+			for (const auto& entryJson : rootJson[arrKey])
+			{
+				if (!entryJson.is_object()) continue;
+				MotionClipEntry entry;
+				entry.clipName = entryJson.value("ClipName", entryJson.value("clipName", std::string()));
+				if (entry.clipName.empty()) continue;
+
+				const char* tagsKey = entryJson.contains("Tags") ? "Tags"
+					: (entryJson.contains("tags") ? "tags" : nullptr);
+				if (tagsKey && entryJson[tagsKey].is_array())
+				{
+					for (const auto& tagVal : entryJson[tagsKey])
+					{
+						if (tagVal.is_string()) entry.tags.push_back(tagVal.get<std::string>());
+					}
+				}
+				const char* fbKey = entryJson.contains("FallbackVelocity") ? "FallbackVelocity"
+					: (entryJson.contains("fallbackVelocity") ? "fallbackVelocity" : nullptr);
+				if (fbKey && entryJson[fbKey].is_array() && entryJson[fbKey].size() >= 3)
+				{
+					entry.fallbackLocalVelocity.x = entryJson[fbKey][0].get<float>();
+					entry.fallbackLocalVelocity.y = entryJson[fbKey][1].get<float>();
+					entry.fallbackLocalVelocity.z = entryJson[fbKey][2].get<float>();
+				}
+				entry.looping = entryJson.value("Looping", entryJson.value("looping", true));
+				entry.costBias = entryJson.value("CostBias", entryJson.value("costBias", 0.0f));
+				outEntries.push_back(std::move(entry));
+			}
+			return !outEntries.empty();
+		}
+		catch (...)
+		{
+			outEntries.clear();
+			return false;
+		}
+	}
+
 	static float ComputeGroupStdDev(
 		const std::vector<float>& rawFeatures,
 		size_t frameCount,
@@ -211,16 +328,28 @@ namespace HEIN
 	) noexcept
 	{
 		const DirectX::SimpleMath::Vector3 bonePos = ComputeBoneModelPosition(pose, parentIndices, boneCount, boneIndex);
-		const DirectX::SimpleMath::Vector3 rootPos = (rootBoneIndex >= 0)
-			? ComputeBoneModelPosition(pose, parentIndices, boneCount, rootBoneIndex)
-			: DirectX::SimpleMath::Vector3::Zero;
-		return (bonePos - rootPos) * actorScale;
+		if (rootBoneIndex < 0)
+		{
+			return bonePos * actorScale;
+		}
+		const DirectX::SimpleMath::Matrix rootMat = ComputeBoneModelMatrix(pose, parentIndices, boneCount, rootBoneIndex);
+		const DirectX::SimpleMath::Vector3 rel = (bonePos - rootMat.Translation()) * actorScale;
+		const DirectX::SimpleMath::Vector3 rootFwd = ExtractHorizontalForward(rootMat);
+		DirectX::SimpleMath::Vector3 rootRight(-rootFwd.z, 0.0f, rootFwd.x);
+		if (rootRight.LengthSquared() > 0.0001f)
+		{
+			rootRight.Normalize();
+		}
+		// Express foot positions in root-facing space so curved arcs match the root-locked live skeleton.
+		return DirectX::SimpleMath::Vector3(rel.Dot(rootRight), rel.y, -rel.Dot(rootFwd));
 	}
 
 	void MotionDatabase::Clear()
 	{
 		m_frames.clear();
 		m_normalizedFeatures.clear();
+		m_chunks.clear();
+		m_clipRanges.clear();
 		std::fill(std::begin(m_featureMean), std::end(m_featureMean), 0.0f);
 		std::fill(std::begin(m_featureScale), std::end(m_featureScale), 1.0f);
 		m_databaseTagUnion.Clear();
@@ -249,9 +378,15 @@ namespace HEIN
 		m_featureBoneA = animator.GetBoneIndexConst(boneNameA);
 		m_featureBoneB = animator.GetBoneIndexConst(boneNameB);
 
-		const std::vector<MotionClipEntry> effectiveEntries = config.clipEntries.empty()
-			? BuildDefaultEntriesForAnimator(animator, config)
-			: config.clipEntries;
+		std::vector<MotionClipEntry> effectiveEntries = config.clipEntries;
+		if (effectiveEntries.empty() && !config.motionSetPath.empty())
+		{
+			LoadMotionClipEntriesFromFile(config.motionSetPath, effectiveEntries);
+		}
+		if (effectiveEntries.empty())
+		{
+			effectiveEntries = BuildDefaultEntriesForAnimator(animator, config);
+		}
 		if (effectiveEntries.empty()) return;
 
 		const std::vector<int>& parentVec = animator.GetParentBoneIndices();
@@ -259,17 +394,16 @@ namespace HEIN
 
 		const float sampleHz = std::clamp(config.sampleRateHz, 10.0f, 120.0f);
 		const float dt = 1.0f / sampleHz;
+		static constexpr float kPastTimes[2] = { -0.30f, -0.15f };
 		static constexpr float kTrajTimes[4] = { 0.15f, 0.30f, 0.45f, 0.60f };
 
 		std::vector<float> rawFeatures;
 		AnimationPose poseCurr;
 		AnimationPose posePrev;
 		AnimationPose poseNext;
-		AnimationPose poseYawCheck;
 		poseCurr.Resize(boneCount);
 		posePrev.Resize(boneCount);
 		poseNext.Resize(boneCount);
-		poseYawCheck.Resize(boneCount);
 
 		for (const MotionClipEntry& entry : effectiveEntries)
 		{
@@ -315,32 +449,32 @@ namespace HEIN
 				m_hasRootMotionClips = true;
 			}
 
-			// Only non-looping turn/mocap clips rotate the local trajectory frame; looping strafe clips stay actor-aligned.
+			// Query root rotation directly so retargeted separate-ground-root clips preserve their true turn trajectory.
 			bool hasTurningRoot = false;
-			if (!entry.looping && hasRealRootMotion && m_rootBoneIndex >= 0)
+			if (!entry.looping && m_rootBoneIndex >= 0)
 			{
-				animator.SampleClipLocalTRS(clipHandle, 0.0, entry.looping, poseYawCheck);
-				const DirectX::SimpleMath::Vector3 fwd0 = ExtractHorizontalForward(
-					ComputeBoneModelMatrix(poseYawCheck, parentIndices, boneCount, m_rootBoneIndex)
-				);
+				DirectX::SimpleMath::Quaternion rootRot0 = DirectX::SimpleMath::Quaternion::Identity;
+				animator.GetClipRootRotationAtTime(clipHandle, 0.0, rootRot0);
+				const DirectX::SimpleMath::Vector3 fwd0 = ExtractHorizontalForwardFromQuat(rootRot0);
 				float minDot = 1.0f;
 				for (uint32_t p = 1; p <= probeCount; ++p)
 				{
 					const float pt = std::min(duration, static_cast<float>(p) * dt);
-					animator.SampleClipLocalTRS(clipHandle, pt, entry.looping, poseYawCheck);
-					const DirectX::SimpleMath::Vector3 fwdP = ExtractHorizontalForward(
-						ComputeBoneModelMatrix(poseYawCheck, parentIndices, boneCount, m_rootBoneIndex)
-					);
+					DirectX::SimpleMath::Quaternion rootRotP = DirectX::SimpleMath::Quaternion::Identity;
+					animator.GetClipRootRotationAtTime(clipHandle, pt, rootRotP);
+					const DirectX::SimpleMath::Vector3 fwdP = ExtractHorizontalForwardFromQuat(rootRotP);
 					minDot = std::min(minDot, fwd0.Dot(fwdP));
 				}
 				hasTurningRoot = (minDot < 0.90f);
 			}
 
-			// Trim tail frames of long non-looping clips so 0.60s future trajectory queries never clamp at clip end.
-			const float effectiveSampleDuration = (!entry.looping && duration > 1.0f)
-				? std::max(0.1f, duration - 0.65f)
+			// Trim a gentle tail margin on non-looping Start/Stop/Pivot clips so short transition clips stay searchable.
+			const float trimTail = std::min(0.35f, duration * 0.25f);
+			const float effectiveSampleDuration = (!entry.looping && duration > 0.5f)
+				? std::max(0.1f, duration - trimTail)
 				: duration;
 			const uint32_t sampleCount = std::max(1u, static_cast<uint32_t>(std::floor(effectiveSampleDuration * sampleHz)));
+			const uint32_t clipRangeStart = static_cast<uint32_t>(m_frames.size());
 			++m_indexedClipCount;
 
 			for (uint32_t s = 0; s < sampleCount; ++s)
@@ -366,42 +500,51 @@ namespace HEIN
 				DirectX::SimpleMath::Vector3 frameRight = DirectX::SimpleMath::Vector3::Right;
 				if (hasTurningRoot && m_rootBoneIndex >= 0)
 				{
-					frameFwd = ExtractHorizontalForward(
-						ComputeBoneModelMatrix(poseCurr, parentIndices, boneCount, m_rootBoneIndex)
-					);
+					DirectX::SimpleMath::Quaternion rootRotCurr = DirectX::SimpleMath::Quaternion::Identity;
+					if (animator.GetClipRootRotationAtTime(clipHandle, t, rootRotCurr))
+					{
+						frameFwd = ExtractHorizontalForwardFromQuat(rootRotCurr);
+					}
 					frameRight = DirectX::SimpleMath::Vector3(-frameFwd.z, 0.0f, frameFwd.x);
 					if (frameRight.LengthSquared() > 0.0001f) frameRight.Normalize();
 				}
 
-				// Trajectory positions (0..7) and trajectory facings (8..15).
+				// Past trajectory (0..3 pos, 35..38 facing), future trajectory (4..11 pos, 12..19 facing), root velocity (20..22).
 				if (hasRealRootMotion)
 				{
 					DirectX::SimpleMath::Vector3 pNow = DirectX::SimpleMath::Vector3::Zero;
 					animator.GetClipRootTranslationAtTime(clipHandle, t, pNow);
+
+					for (size_t k = 0; k < 2; ++k)
+					{
+						DirectX::SimpleMath::Vector3 pPast = DirectX::SimpleMath::Vector3::Zero;
+						SampleWrappedRootTranslation(animator, clipHandle, duration, entry.looping, t + kPastTimes[k], cycleDisp, pPast);
+						const DirectX::SimpleMath::Vector3 dispPast = (pPast - pNow) * actorScale;
+						feat[k * 2 + 0] = dispPast.Dot(frameRight);
+						feat[k * 2 + 1] = dispPast.Dot(frameFwd);
+
+						const DirectX::SimpleMath::Vector3 pastFacing = SampleTrajectoryFacingLocal(
+							animator, clipHandle, duration, entry.looping, hasTurningRoot,
+							t + kPastTimes[k], frameRight, frameFwd
+						);
+						feat[35 + k * 2 + 0] = pastFacing.x;
+						feat[35 + k * 2 + 1] = pastFacing.z;
+					}
 
 					for (size_t k = 0; k < 4; ++k)
 					{
 						DirectX::SimpleMath::Vector3 pFut = DirectX::SimpleMath::Vector3::Zero;
 						SampleWrappedRootTranslation(animator, clipHandle, duration, entry.looping, t + kTrajTimes[k], cycleDisp, pFut);
 						const DirectX::SimpleMath::Vector3 disp = (pFut - pNow) * actorScale;
-						feat[k * 2 + 0] = disp.Dot(frameRight);
-						feat[k * 2 + 1] = disp.Dot(frameFwd);
+						feat[4 + k * 2 + 0] = disp.Dot(frameRight);
+						feat[4 + k * 2 + 1] = disp.Dot(frameFwd);
 
-						DirectX::SimpleMath::Vector3 futFwd(0.0f, 0.0f, 1.0f);
-						if (hasTurningRoot && m_rootBoneIndex >= 0)
-						{
-							const float wrappedT = entry.looping
-								? std::fmod(t + kTrajTimes[k], duration)
-								: std::min(duration, t + kTrajTimes[k]);
-							animator.SampleClipLocalTRS(clipHandle, wrappedT, entry.looping, poseYawCheck);
-							const DirectX::SimpleMath::Vector3 worldFutFwd = ExtractHorizontalForward(
-								ComputeBoneModelMatrix(poseYawCheck, parentIndices, boneCount, m_rootBoneIndex)
-							);
-							futFwd.x = worldFutFwd.Dot(frameRight);
-							futFwd.z = worldFutFwd.Dot(frameFwd);
-						}
-						feat[8 + k * 2 + 0] = futFwd.x;
-						feat[8 + k * 2 + 1] = futFwd.z;
+						const DirectX::SimpleMath::Vector3 futFwd = SampleTrajectoryFacingLocal(
+							animator, clipHandle, duration, entry.looping, hasTurningRoot,
+							t + kTrajTimes[k], frameRight, frameFwd
+						);
+						feat[12 + k * 2 + 0] = futFwd.x;
+						feat[12 + k * 2 + 1] = futFwd.z;
 					}
 
 					DirectX::SimpleMath::Vector3 pBack = DirectX::SimpleMath::Vector3::Zero;
@@ -409,26 +552,41 @@ namespace HEIN
 					SampleWrappedRootTranslation(animator, clipHandle, duration, entry.looping, t - dt, cycleDisp, pBack);
 					SampleWrappedRootTranslation(animator, clipHandle, duration, entry.looping, t + dt, cycleDisp, pAhead);
 					const DirectX::SimpleMath::Vector3 rootVel = ((pAhead - pBack) * actorScale) / (2.0f * dt);
-					feat[16] = rootVel.Dot(frameRight);
-					feat[17] = rootVel.y;
-					feat[18] = rootVel.Dot(frameFwd);
+					feat[20] = rootVel.Dot(frameRight);
+					feat[21] = rootVel.y;
+					feat[22] = rootVel.Dot(frameFwd);
 				}
 				else
 				{
 					const DirectX::SimpleMath::Vector3& fbVel = entry.fallbackLocalVelocity;
+					for (size_t k = 0; k < 2; ++k)
+					{
+						feat[k * 2 + 0] = fbVel.x * kPastTimes[k];
+						feat[k * 2 + 1] = fbVel.z * kPastTimes[k];
+						const DirectX::SimpleMath::Vector3 pastFacing = SampleTrajectoryFacingLocal(
+							animator, clipHandle, duration, entry.looping, hasTurningRoot,
+							t + kPastTimes[k], frameRight, frameFwd
+						);
+						feat[35 + k * 2 + 0] = pastFacing.x;
+						feat[35 + k * 2 + 1] = pastFacing.z;
+					}
 					for (size_t k = 0; k < 4; ++k)
 					{
-						feat[k * 2 + 0] = fbVel.x * kTrajTimes[k];
-						feat[k * 2 + 1] = fbVel.z * kTrajTimes[k];
-						feat[8 + k * 2 + 0] = 0.0f;
-						feat[8 + k * 2 + 1] = 1.0f;
+						feat[4 + k * 2 + 0] = fbVel.x * kTrajTimes[k];
+						feat[4 + k * 2 + 1] = fbVel.z * kTrajTimes[k];
+						const DirectX::SimpleMath::Vector3 futFwd = SampleTrajectoryFacingLocal(
+							animator, clipHandle, duration, entry.looping, hasTurningRoot,
+							t + kTrajTimes[k], frameRight, frameFwd
+						);
+						feat[12 + k * 2 + 0] = futFwd.x;
+						feat[12 + k * 2 + 1] = futFwd.z;
 					}
-					feat[16] = fbVel.x;
-					feat[17] = fbVel.y;
-					feat[18] = fbVel.z;
+					feat[20] = fbVel.x;
+					feat[21] = fbVel.y;
+					feat[22] = fbVel.z;
 				}
 
-				// Feature bone positions (19..24) and velocities (25..30) relative to root bone.
+				// Feature bone positions (23..28) and velocities (29..34) relative to root bone.
 				const DirectX::SimpleMath::Vector3 posACurr = (m_featureBoneA >= 0)
 					? ComputeRootRelativeBonePosition(poseCurr, parentIndices, boneCount, m_featureBoneA, m_rootBoneIndex, actorScale)
 					: DirectX::SimpleMath::Vector3::Zero;
@@ -453,18 +611,18 @@ namespace HEIN
 				const DirectX::SimpleMath::Vector3 velA = (posANext - posAPrev) / std::max(0.001f, boneVelSpan);
 				const DirectX::SimpleMath::Vector3 velB = (posBNext - posBPrev) / std::max(0.001f, boneVelSpan);
 
-				feat[19] = posACurr.x;
-				feat[20] = posACurr.y;
-				feat[21] = posACurr.z;
-				feat[22] = posBCurr.x;
-				feat[23] = posBCurr.y;
-				feat[24] = posBCurr.z;
-				feat[25] = velA.x;
-				feat[26] = velA.y;
-				feat[27] = velA.z;
-				feat[28] = velB.x;
-				feat[29] = velB.y;
-				feat[30] = velB.z;
+				feat[23] = posACurr.x;
+				feat[24] = posACurr.y;
+				feat[25] = posACurr.z;
+				feat[26] = posBCurr.x;
+				feat[27] = posBCurr.y;
+				feat[28] = posBCurr.z;
+				feat[29] = velA.x;
+				feat[30] = velA.y;
+				feat[31] = velA.z;
+				feat[32] = velB.x;
+				feat[33] = velB.y;
+				feat[34] = velB.z;
 
 				MotionPoseMetadata meta;
 				meta.clip = clipHandle;
@@ -475,6 +633,22 @@ namespace HEIN
 				meta.costBias = entry.costBias;
 				m_frames.push_back(meta);
 				rawFeatures.insert(rawFeatures.end(), feat, feat + MOTION_FEATURE_DIM);
+			}
+
+			if (m_frames.size() > clipRangeStart && clipHandle.IsValid())
+			{
+				if (clipHandle.index >= m_clipRanges.size())
+				{
+					m_clipRanges.resize(static_cast<size_t>(clipHandle.index) + 1u);
+				}
+				if (m_clipRanges[clipHandle.index].frameCount == 0)
+				{
+					m_clipRanges[clipHandle.index] = ClipFrameRange{
+						clipRangeStart,
+						static_cast<uint32_t>(m_frames.size() - clipRangeStart),
+						duration
+					};
+				}
 			}
 		}
 
@@ -497,23 +671,29 @@ namespace HEIN
 		}
 
 		// Standardize using isotropic group std-dev so XYZ/XZ axes keep true physical proportions.
-		const float stdTrajPos = ComputeGroupStdDev(rawFeatures, frameCount, 0, 8, m_featureMean);
-		const float stdTrajFacing = ComputeGroupStdDev(rawFeatures, frameCount, 8, 8, m_featureMean);
-		const float stdRootVel = ComputeGroupStdDev(rawFeatures, frameCount, 16, 3, m_featureMean);
-		const float stdBonePos = ComputeGroupStdDev(rawFeatures, frameCount, 19, 6, m_featureMean);
-		const float stdBoneVel = ComputeGroupStdDev(rawFeatures, frameCount, 25, 6, m_featureMean);
+		const float stdPastPos = ComputeGroupStdDev(rawFeatures, frameCount, 0, 4, m_featureMean);
+		const float stdTrajPos = ComputeGroupStdDev(rawFeatures, frameCount, 4, 8, m_featureMean);
+		const float stdTrajFacing = ComputeGroupStdDev(rawFeatures, frameCount, 12, 8, m_featureMean);
+		const float stdRootVel = ComputeGroupStdDev(rawFeatures, frameCount, 20, 3, m_featureMean);
+		const float stdBonePos = ComputeGroupStdDev(rawFeatures, frameCount, 23, 6, m_featureMean);
+		const float stdBoneVel = ComputeGroupStdDev(rawFeatures, frameCount, 29, 6, m_featureMean);
+		const float stdPastFacing = ComputeGroupStdDev(rawFeatures, frameCount, 35, 4, m_featureMean);
 
+		const float sPastPos = config.pastTrajectoryPositionWeight / stdPastPos;
 		const float sTrajPos = config.trajectoryPositionWeight / stdTrajPos;
 		const float sTrajFacing = config.trajectoryFacingWeight / stdTrajFacing;
 		const float sRootVel = config.rootVelocityWeight / stdRootVel;
 		const float sBonePos = config.bonePositionWeight / stdBonePos;
 		const float sBoneVel = config.boneVelocityWeight / stdBoneVel;
+		const float sPastFacing = config.pastTrajectoryFacingWeight / stdPastFacing;
 
-		for (size_t d = 0; d < 8; ++d) m_featureScale[d] = sTrajPos;
-		for (size_t d = 8; d < 16; ++d) m_featureScale[d] = sTrajFacing;
-		for (size_t d = 16; d < 19; ++d) m_featureScale[d] = sRootVel;
-		for (size_t d = 19; d < 25; ++d) m_featureScale[d] = sBonePos;
-		for (size_t d = 25; d < 31; ++d) m_featureScale[d] = sBoneVel;
+		for (size_t d = 0; d < 4; ++d) m_featureScale[d] = sPastPos;
+		for (size_t d = 4; d < 12; ++d) m_featureScale[d] = sTrajPos;
+		for (size_t d = 12; d < 20; ++d) m_featureScale[d] = sTrajFacing;
+		for (size_t d = 20; d < 23; ++d) m_featureScale[d] = sRootVel;
+		for (size_t d = 23; d < 29; ++d) m_featureScale[d] = sBonePos;
+		for (size_t d = 29; d < 35; ++d) m_featureScale[d] = sBoneVel;
+		for (size_t d = 35; d < 39; ++d) m_featureScale[d] = sPastFacing;
 
 		m_normalizedFeatures.resize(frameCount * MOTION_FEATURE_DIM);
 		for (size_t f = 0; f < frameCount; ++f)
@@ -524,6 +704,44 @@ namespace HEIN
 			{
 				dst[d] = (src[d] - m_featureMean[d]) * m_featureScale[d];
 			}
+		}
+
+		// Build 16-frame AABB bounds so QueryBestMatch prunes uncompetitive pose chunks exactly.
+		m_chunks.clear();
+		const size_t chunkCount = (frameCount + MOTION_CHUNK_SIZE - 1) / MOTION_CHUNK_SIZE;
+		m_chunks.reserve(chunkCount);
+		for (size_t start = 0; start < frameCount; start += MOTION_CHUNK_SIZE)
+		{
+			const size_t end = std::min(frameCount, start + MOTION_CHUNK_SIZE);
+			MotionChunkBounds chunk;
+			chunk.startFrame = static_cast<uint32_t>(start);
+			chunk.frameCount = static_cast<uint32_t>(end - start);
+			chunk.minCostBias = FLT_MAX;
+			chunk.minClipIndex = 0xFFFFFFFFu;
+			chunk.maxClipIndex = 0u;
+			for (size_t d = 0; d < MOTION_FEATURE_DIM; ++d)
+			{
+				chunk.minBound[d] = FLT_MAX;
+				chunk.maxBound[d] = -FLT_MAX;
+			}
+			for (size_t f = start; f < end; ++f)
+			{
+				const MotionPoseMetadata& meta = m_frames[f];
+				chunk.tagUnion = chunk.tagUnion | meta.tags;
+				chunk.minCostBias = std::min(chunk.minCostBias, meta.costBias);
+				if (meta.clip.IsValid())
+				{
+					chunk.minClipIndex = std::min<uint32_t>(chunk.minClipIndex, meta.clip.index);
+					chunk.maxClipIndex = std::max<uint32_t>(chunk.maxClipIndex, meta.clip.index);
+				}
+				const float* feat = &m_normalizedFeatures[f * MOTION_FEATURE_DIM];
+				for (size_t d = 0; d < MOTION_FEATURE_DIM; ++d)
+				{
+					chunk.minBound[d] = std::min(chunk.minBound[d], feat[d]);
+					chunk.maxBound[d] = std::max(chunk.maxBound[d], feat[d]);
+				}
+			}
+			m_chunks.push_back(chunk);
 		}
 	}
 
@@ -554,66 +772,96 @@ namespace HEIN
 		// Ignore requested tags absent from every indexed clip so e.g. unused "Strafe" never drops "Sprint".
 		const TagBitset effectiveRequired = requiredTags & m_databaseTagUnion;
 
-		float bestCost = FLT_MAX;
-		uint32_t bestIndex = 0;
-		bool foundTagged = false;
-
-		for (size_t f = 0; f < frameCount; ++f)
+		auto searchChunks = [&](bool useTagFilter, float& bestCost, uint32_t& bestIndex) -> bool
 		{
-			const MotionPoseMetadata& meta = m_frames[f];
-			if (!meta.tags.Matches(effectiveRequired, forbiddenTags)) continue;
-
-			const float* feat = &m_normalizedFeatures[f * MOTION_FEATURE_DIM];
-			float cost = meta.costBias;
-			for (size_t d = 0; d < MOTION_FEATURE_DIM; ++d)
-			{
-				const float diff = feat[d] - queryNorm[d];
-				cost += diff * diff;
-			}
-
-			// Hysteresis bonus prevents tiny cost ties from triggering constant micro-cuts.
-			if (meta.clip == currentClip &&
-				ComputeClipTimeDelta(meta.time, currentTime, meta.clipDuration, meta.looping) <= minSameClipJumpDelta)
-			{
-				cost += continuingCostBias;
-			}
-
-			if (cost < bestCost)
-			{
-				bestCost = cost;
-				bestIndex = static_cast<uint32_t>(f);
-				foundTagged = true;
-			}
-		}
-
-		// Fallback to untagged search if a requested tag combination has zero clips in the database.
-		if (!foundTagged && (!effectiveRequired.IsEmpty() || !forbiddenTags.IsEmpty()))
-		{
-			for (size_t f = 0; f < frameCount; ++f)
+			bool foundAny = false;
+			auto evalFrame = [&](size_t f)
 			{
 				const MotionPoseMetadata& meta = m_frames[f];
-				const float* feat = &m_normalizedFeatures[f * MOTION_FEATURE_DIM];
+				if (useTagFilter && !meta.tags.Matches(effectiveRequired, forbiddenTags)) return;
+
 				float cost = meta.costBias;
-				for (size_t d = 0; d < MOTION_FEATURE_DIM; ++d)
-				{
-					const float diff = feat[d] - queryNorm[d];
-					cost += diff * diff;
-				}
 				if (meta.clip == currentClip &&
 					ComputeClipTimeDelta(meta.time, currentTime, meta.clipDuration, meta.looping) <= minSameClipJumpDelta)
 				{
 					cost += continuingCostBias;
 				}
-				if (cost < bestCost)
+				if (cost >= bestCost) return;
+
+				const float* feat = &m_normalizedFeatures[f * MOTION_FEATURE_DIM];
+				for (size_t d = 0; d < MOTION_FEATURE_DIM; ++d)
 				{
-					bestCost = cost;
-					bestIndex = static_cast<uint32_t>(f);
-					foundTagged = true;
+					const float diff = feat[d] - queryNorm[d];
+					cost += diff * diff;
+					if (cost >= bestCost) return;
+				}
+
+				bestCost = cost;
+				bestIndex = static_cast<uint32_t>(f);
+				foundAny = true;
+			};
+
+			// Warm-start bestCost near the currently playing clip phase so most chunks prune immediately.
+			if (currentClip.IsValid() && currentClip.index < m_clipRanges.size())
+			{
+				const ClipFrameRange& range = m_clipRanges[currentClip.index];
+				if (range.frameCount > 0 && range.duration > 0.0001f)
+				{
+					const float wrappedTime = std::clamp(std::fmod(std::max(0.0f, currentTime), range.duration), 0.0f, range.duration);
+					const uint32_t relIdx = std::min(
+						range.frameCount - 1u,
+						static_cast<uint32_t>((wrappedTime / range.duration) * static_cast<float>(range.frameCount))
+					);
+					evalFrame(static_cast<size_t>(range.startFrame + relIdx));
 				}
 			}
+
+			const float minContinuingBonus = std::min(0.0f, continuingCostBias);
+			for (const MotionChunkBounds& chunk : m_chunks)
+			{
+				if (useTagFilter && (chunk.tagUnion & effectiveRequired) != effectiveRequired)
+				{
+					continue;
+				}
+
+				const bool mayHoldCurrent = currentClip.IsValid()
+					&& currentClip.index >= chunk.minClipIndex
+					&& currentClip.index <= chunk.maxClipIndex;
+				float lb = chunk.minCostBias + (mayHoldCurrent ? minContinuingBonus : 0.0f);
+				if (lb >= bestCost) continue;
+
+				for (size_t d = 0; d < MOTION_FEATURE_DIM; ++d)
+				{
+					const float lo = chunk.minBound[d] - queryNorm[d];
+					const float hi = queryNorm[d] - chunk.maxBound[d];
+					const float delta = (lo > 0.0f) ? lo : ((hi > 0.0f) ? hi : 0.0f);
+					lb += delta * delta;
+					if (lb >= bestCost) break;
+				}
+				if (lb >= bestCost) continue;
+
+				const size_t end = static_cast<size_t>(chunk.startFrame) + chunk.frameCount;
+				for (size_t f = chunk.startFrame; f < end; ++f)
+				{
+					evalFrame(f);
+				}
+			}
+			return foundAny;
+		};
+
+		float bestCost = FLT_MAX;
+		uint32_t bestIndex = 0;
+		bool foundMatch = searchChunks(true, bestCost, bestIndex);
+
+		// Fallback to untagged search if a requested tag combination has zero clips in the database.
+		if (!foundMatch && (!effectiveRequired.IsEmpty() || !forbiddenTags.IsEmpty()))
+		{
+			bestCost = FLT_MAX;
+			bestIndex = 0;
+			foundMatch = searchChunks(false, bestCost, bestIndex);
 		}
 
-		if (foundTagged)
+		if (foundMatch)
 		{
 			const MotionPoseMetadata& winner = m_frames[bestIndex];
 			outResult.clip = winner.clip;

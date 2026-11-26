@@ -32,6 +32,8 @@ namespace HEIN
 		m_currBoneVelA = DirectX::SimpleMath::Vector3::Zero;
 		m_currBoneVelB = DirectX::SimpleMath::Vector3::Zero;
 		m_hasPrevBoneSample = false;
+		m_nearClipEndSearched = false;
+		m_lastClipForTailCheck = ClipHandle{};
 		m_lastQueryDesiredVel = DirectX::SimpleMath::Vector3::Zero;
 		m_lastQueryRequiredTags.Clear();
 		m_lastQueryForbiddenTags.Clear();
@@ -111,12 +113,26 @@ namespace HEIN
 		const bool nearClipEnd = (!context.currentClipLooping &&
 			context.currentClipDuration > 0.15f &&
 			context.currentAnimTime >= context.currentClipDuration - clipTailMargin);
+		if (context.currentClip != m_lastClipForTailCheck || !nearClipEnd)
+		{
+			m_nearClipEndSearched = false;
+			m_lastClipForTailCheck = context.currentClip;
+		}
+		const bool triggerTailSearch = nearClipEnd && !m_nearClipEndSearched;
+		const bool isStandstillLooping =
+			context.currentClipLooping &&
+			!nearClipEnd &&
+			intent.desiredVelocity.LengthSquared() < 0.01f &&
+			intent.currentVelocity.LengthSquared() < 0.01f;
+		const float effectiveSearchInterval = isStandstillLooping
+			? std::max(m_config.searchInterval, 0.25f)
+			: m_config.searchInterval;
 
 		const bool needsSearch =
 			!m_lastResult.found ||
 			!context.currentClip.IsValid() ||
-			nearClipEnd ||
-			m_searchTimer >= m_config.searchInterval ||
+			triggerTailSearch ||
+			m_searchTimer >= effectiveSearchInterval ||
 			intent.requiredTags != m_lastQueryRequiredTags ||
 			intent.forbiddenTags != m_lastQueryForbiddenTags ||
 			desiredVelDeltaSq >= triggerSq;
@@ -124,31 +140,53 @@ namespace HEIN
 		if (!needsSearch) return;
 
 		m_searchTimer = 0.0f;
+		if (nearClipEnd)
+		{
+			m_nearClipEndSearched = true;
+		}
 		m_lastQueryDesiredVel = intent.desiredVelocity;
 		m_lastQueryRequiredTags = intent.requiredTags;
 		m_lastQueryForbiddenTags = intent.forbiddenTags;
 
 		float rawQuery[MOTION_FEATURE_DIM] = {};
 
-		// Copy predicted actor-local future trajectory samples (0..15).
+		// Copy past trajectory samples (-0.30s, -0.15s) into slots (0..3 pos, 35..38 facing).
+		for (uint8_t k = 0; k < LocomotionIntent::MAX_PAST_TRAJECTORY_SAMPLES; ++k)
+		{
+			if (k < intent.pastTrajectoryCount)
+			{
+				const TrajectorySample& sample = intent.pastTrajectory[k];
+				rawQuery[k * 2 + 0] = sample.position.x;
+				rawQuery[k * 2 + 1] = sample.position.z;
+				rawQuery[35 + k * 2 + 0] = sample.facing.x;
+				rawQuery[35 + k * 2 + 1] = sample.facing.z;
+			}
+			else
+			{
+				rawQuery[35 + k * 2 + 0] = 0.0f;
+				rawQuery[35 + k * 2 + 1] = 1.0f;
+			}
+		}
+
+		// Copy predicted actor-local future trajectory samples (4..11 pos, 12..19 facing).
 		for (uint8_t k = 0; k < LocomotionIntent::MAX_TRAJECTORY_SAMPLES; ++k)
 		{
 			if (k < intent.trajectoryCount)
 			{
 				const TrajectorySample& sample = intent.futureTrajectory[k];
-				rawQuery[k * 2 + 0] = sample.position.x;
-				rawQuery[k * 2 + 1] = sample.position.z;
-				rawQuery[8 + k * 2 + 0] = sample.facing.x;
-				rawQuery[8 + k * 2 + 1] = sample.facing.z;
+				rawQuery[4 + k * 2 + 0] = sample.position.x;
+				rawQuery[4 + k * 2 + 1] = sample.position.z;
+				rawQuery[12 + k * 2 + 0] = sample.facing.x;
+				rawQuery[12 + k * 2 + 1] = sample.facing.z;
 			}
 			else
 			{
-				rawQuery[8 + k * 2 + 0] = 0.0f;
-				rawQuery[8 + k * 2 + 1] = 1.0f;
+				rawQuery[12 + k * 2 + 0] = 0.0f;
+				rawQuery[12 + k * 2 + 1] = 1.0f;
 			}
 		}
 
-		// Project current world velocity into actor-local coordinates (16..18).
+		// Project current world velocity into actor-local coordinates (20..22).
 		DirectX::SimpleMath::Vector3 fwd(actorForward.x, 0.0f, actorForward.z);
 		if (fwd.LengthSquared() > 0.0001f) fwd.Normalize();
 		else fwd = DirectX::SimpleMath::Vector3::Forward;
@@ -157,27 +195,25 @@ namespace HEIN
 		if (right.LengthSquared() > 0.0001f) right.Normalize();
 		else right = DirectX::SimpleMath::Vector3::Right;
 
-		const DirectX::SimpleMath::Vector3 velSrc =
-			(intent.currentVelocity.LengthSquared() > 0.0001f)
-			? intent.currentVelocity
-			: intent.desiredVelocity;
-		rawQuery[16] = velSrc.Dot(right);
-		rawQuery[17] = velSrc.y;
-		rawQuery[18] = velSrc.Dot(fwd);
+		// Always query actual live velocity (0 at standstill) so Start clips beat mid-stride loops and stops.
+		const DirectX::SimpleMath::Vector3 velSrc = intent.currentVelocity;
+		rawQuery[20] = velSrc.Dot(right);
+		rawQuery[21] = velSrc.y;
+		rawQuery[22] = velSrc.Dot(fwd);
 
-		// Write live root-relative bone positions and velocities (19..30).
-		rawQuery[19] = bonePosA.x;
-		rawQuery[20] = bonePosA.y;
-		rawQuery[21] = bonePosA.z;
-		rawQuery[22] = bonePosB.x;
-		rawQuery[23] = bonePosB.y;
-		rawQuery[24] = bonePosB.z;
-		rawQuery[25] = m_currBoneVelA.x;
-		rawQuery[26] = m_currBoneVelA.y;
-		rawQuery[27] = m_currBoneVelA.z;
-		rawQuery[28] = m_currBoneVelB.x;
-		rawQuery[29] = m_currBoneVelB.y;
-		rawQuery[30] = m_currBoneVelB.z;
+		// Write live root-relative bone positions and velocities (23..34).
+		rawQuery[23] = bonePosA.x;
+		rawQuery[24] = bonePosA.y;
+		rawQuery[25] = bonePosA.z;
+		rawQuery[26] = bonePosB.x;
+		rawQuery[27] = bonePosB.y;
+		rawQuery[28] = bonePosB.z;
+		rawQuery[29] = m_currBoneVelA.x;
+		rawQuery[30] = m_currBoneVelA.y;
+		rawQuery[31] = m_currBoneVelA.z;
+		rawQuery[32] = m_currBoneVelB.x;
+		rawQuery[33] = m_currBoneVelB.y;
+		rawQuery[34] = m_currBoneVelB.z;
 
 		// Force fresh transition when approaching end of a long non-looping mocap clip so playback never freezes.
 		m_database.QueryBestMatch(
@@ -211,6 +247,7 @@ namespace HEIN
 		outCommand.blendDuration = m_config.blendDuration;
 		outCommand.seekTime = m_lastResult.time;
 		outCommand.forceRestart = false;
+		outCommand.looping = m_database.GetFrameLooping(m_lastResult.frameIndex);
 		outCommand.hasCommand = true;
 	}
 }

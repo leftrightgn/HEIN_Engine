@@ -3,6 +3,7 @@
 #include "../Animation/Inertializer.h"
 #include "../Animation/IPoseSource.h"
 #include "../Animation/PoseBlender.h"
+#include "../Animation/SkeletonRetargeter.h"
 #include "../Animation/StancePoseProfile.h"
 #include "../Common/SkeletonProfile.h"
 #include "../DirectXTK_Utilities/Animation.h"
@@ -84,12 +85,24 @@ namespace HEIN
 		float m_trajectoryResponsiveness = 12.0f;
 		float m_defaultBlendDuration = 0.14f;
 		uint8_t m_sprintTagBit = TagBitset::INVALID_BIT;
+		struct TrajectoryHistorySample
+		{
+			float time = 0.0f;
+			DirectX::SimpleMath::Vector3 position = DirectX::SimpleMath::Vector3::Zero;
+			DirectX::SimpleMath::Vector3 forward = DirectX::SimpleMath::Vector3::Forward;
+		};
+		static constexpr size_t TRAJECTORY_HISTORY_CAPACITY = 32;
+		TrajectoryHistorySample m_trajectoryHistory[TRAJECTORY_HISTORY_CAPACITY];
+		size_t m_trajectoryHistoryHead = 0;
+		size_t m_trajectoryHistoryCount = 0;
+		float m_trajectoryHistoryClock = 0.0f;
 
 		// Loaded clips and AnimSet configuration.
 		std::map<std::string, std::unique_ptr<DX::AnimationSDKMESH>> m_animations;
 		std::unordered_map<std::string, std::wstring> m_animationPaths;
 		std::unordered_map<std::string, std::wstring> m_baseAnimationPaths;
 		std::string m_baseAnimSetPath;
+		std::shared_ptr<const SkeletonBindPose> m_baseAnimSetSourceSkeleton;
 		std::string m_animPrefix;
 		DX::TranslationRetargetMode m_translationRetargetMode = DX::TranslationRetargetMode::Animation;
 		std::string m_lastError;
@@ -241,6 +254,12 @@ namespace HEIN
 			const DirectX::SimpleMath::Vector3& actorForward,
 			const DirectX::SimpleMath::Vector3& actorRight
 		);
+		void RecordAndBuildPastTrajectory(
+			float deltaTime,
+			const DirectX::SimpleMath::Vector3& actorPos,
+			const DirectX::SimpleMath::Vector3& actorForward,
+			const DirectX::SimpleMath::Vector3& actorRight
+		);
 		void DrivePoseSource(float deltaTime);
 		const StanceClipRule* FindMatchingStanceRule(const StancePoseProfile& profile, const std::string& activeClipName) const;
 		void UpdateStanceLayer(float deltaTime, bool snapImmediate);
@@ -261,7 +280,7 @@ namespace HEIN
 			double& inOutPrevTime,
 			bool& inOutHasPrev
 		);
-		void LockRootBoneTRS(AnimationPose& pose, int rootIdx, const DirectX::SimpleMath::Vector3& initialPos);
+		void LockRootBoneTRS(AnimationPose& pose, int rootIdx, const DX::AnimationSDKMESH* anim);
 		void ApplyRootMotionDeltaToWorld(const DirectX::SimpleMath::Vector3& localDelta, float deltaTime);
 
 	public:
@@ -336,6 +355,7 @@ namespace HEIN
 		float GetClipDuration(ClipHandle handle) const;
 		bool SampleClipLocalTRS(ClipHandle handle, double time, bool looping, AnimationPose& outPose) const;
 		bool GetClipRootTranslationAtTime(ClipHandle handle, double time, DirectX::SimpleMath::Vector3& outPos) const;
+		bool GetClipRootRotationAtTime(ClipHandle handle, double time, DirectX::SimpleMath::Quaternion& outRot) const;
 
 		// Bone masks, inertialization, transient overlay, additive, and persistent pose layers.
 		MaskHandle RegisterBoneMask(const std::string& name, const BoneMaskAsset& mask);

@@ -382,6 +382,9 @@
     <ClInclude Include="Animation\PoseBlender.h">
       <Filter>Animation</Filter>
     </ClInclude>
+    <ClInclude Include="Animation\SkeletonRetargeter.h">
+      <Filter>Animation</Filter>
+    </ClInclude>
     <ClInclude Include="Animation\StancePoseProfile.h">
       <Filter>Animation</Filter>
     </ClInclude>
@@ -601,6 +604,9 @@
       <Filter>Animation</Filter>
     </ClCompile>
     <ClCompile Include="Animation\PoseBlender.cpp">
+      <Filter>Animation</Filter>
+    </ClCompile>
+    <ClCompile Include="Animation\SkeletonRetargeter.cpp">
       <Filter>Animation</Filter>
     </ClCompile>
     <ClCompile Include="BehaviourTree\BTSelector.cpp">

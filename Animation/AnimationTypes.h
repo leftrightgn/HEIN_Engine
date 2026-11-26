@@ -167,13 +167,16 @@ namespace HEIN
 	struct LocomotionIntent
 	{
 		static constexpr uint32_t MAX_TRAJECTORY_SAMPLES = 4;
+		static constexpr uint32_t MAX_PAST_TRAJECTORY_SAMPLES = 2;
 
 		DirectX::SimpleMath::Vector3 desiredVelocity = DirectX::SimpleMath::Vector3::Zero;
 		DirectX::SimpleMath::Vector3 currentVelocity = DirectX::SimpleMath::Vector3::Zero;
 		DirectX::SimpleMath::Vector3 desiredFacing = DirectX::SimpleMath::Vector3::Forward;
 		TagBitset requiredTags;
 		TagBitset forbiddenTags;
+		TrajectorySample pastTrajectory[MAX_PAST_TRAJECTORY_SAMPLES];
 		TrajectorySample futureTrajectory[MAX_TRAJECTORY_SAMPLES];
+		uint8_t pastTrajectoryCount = 0;
 		uint8_t trajectoryCount = 0;
 		bool isGrounded = true;
 		bool orientToMovement = true;

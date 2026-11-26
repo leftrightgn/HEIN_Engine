@@ -1,8 +1,17 @@
 #pragma once
+#include <cwctype>
 #include <string>
+#include <vector>
 
 namespace HEIN
 {
+	enum class SkeletonPreset
+	{
+		Auto = 0,
+		Mixamo = 1,
+		UnrealMannequin = 2,
+		Custom = 3
+	};
 	enum class HumanoidBone
 	{
 		Hips,
@@ -128,6 +137,123 @@ namespace HEIN
 			s_unreal.rightFoot = L"foot_r";
 			s_unreal.rightToe = L"ball_r";
 			return s_unreal;
+		}
+
+		static bool EqualsIgnoreCaseW(const std::wstring& a, const wchar_t* b)
+		{
+			if (!b) return false;
+			size_t i = 0;
+			while (b[i] != L'\0' && i < a.size())
+			{
+				if (std::towlower(a[i]) != std::towlower(b[i])) return false;
+				++i;
+			}
+			return b[i] == L'\0' && i == a.size();
+		}
+
+		static bool ContainsBoneIgnoreCase(const std::vector<std::wstring>& boneNames, const wchar_t* target)
+		{
+			for (const std::wstring& name : boneNames)
+			{
+				if (EqualsIgnoreCaseW(name, target)) return true;
+			}
+			return false;
+		}
+
+		static const char* SkeletonPresetToString(SkeletonPreset preset)
+		{
+			switch (preset)
+			{
+			case SkeletonPreset::Mixamo:          return "Mixamo";
+			case SkeletonPreset::UnrealMannequin: return "UnrealMannequin";
+			case SkeletonPreset::Custom:          return "Custom";
+			case SkeletonPreset::Auto:
+			default:                              return "Auto";
+			}
+		}
+
+		static bool TryParseSkeletonPreset(const std::string& name, SkeletonPreset& outPreset)
+		{
+			if (_stricmp(name.c_str(), "Auto") == 0)
+			{
+				outPreset = SkeletonPreset::Auto;
+				return true;
+			}
+			if (_stricmp(name.c_str(), "Mixamo") == 0)
+			{
+				outPreset = SkeletonPreset::Mixamo;
+				return true;
+			}
+			if (_stricmp(name.c_str(), "UnrealMannequin") == 0)
+			{
+				outPreset = SkeletonPreset::UnrealMannequin;
+				return true;
+			}
+			if (_stricmp(name.c_str(), "Custom") == 0)
+			{
+				outPreset = SkeletonPreset::Custom;
+				return true;
+			}
+			return false;
+		}
+
+		// Detect Unreal or prefix-free humanoid hierarchies directly from loaded model bone names.
+		static SkeletonProfile AutoDetectFromBoneNames(const std::vector<std::wstring>& boneNames)
+		{
+			if (ContainsBoneIgnoreCase(boneNames, L"pelvis") &&
+				(ContainsBoneIgnoreCase(boneNames, L"spine_01") ||
+				 ContainsBoneIgnoreCase(boneNames, L"foot_l") ||
+				 ContainsBoneIgnoreCase(boneNames, L"upperarm_l") ||
+				 ContainsBoneIgnoreCase(boneNames, L"thigh_l")))
+			{
+				SkeletonProfile prof = UnrealMannequin();
+				if (ContainsBoneIgnoreCase(boneNames, L"spine_05"))
+				{
+					prof.spine = L"spine_01";
+					prof.spine1 = L"spine_03";
+					prof.spine2 = L"spine_05";
+				}
+				if (!ContainsBoneIgnoreCase(boneNames, L"ball_l"))
+				{
+					prof.leftToe = L"foot_l";
+				}
+				if (!ContainsBoneIgnoreCase(boneNames, L"ball_r"))
+				{
+					prof.rightToe = L"foot_r";
+				}
+				return prof;
+			}
+
+			if (ContainsBoneIgnoreCase(boneNames, L"Hips") && !ContainsBoneIgnoreCase(boneNames, L"mixamorig:Hips"))
+			{
+				SkeletonProfile prof;
+				prof.hips = L"Hips";
+				prof.spine = L"Spine";
+				prof.spine1 = L"Spine1";
+				prof.spine2 = L"Spine2";
+				prof.neck = L"Neck";
+				prof.head = L"Head";
+				prof.headTop = ContainsBoneIgnoreCase(boneNames, L"HeadTop_End") ? L"HeadTop_End" : L"Head";
+				prof.leftShoulder = L"LeftShoulder";
+				prof.leftArm = L"LeftArm";
+				prof.leftForeArm = L"LeftForeArm";
+				prof.leftHand = L"LeftHand";
+				prof.rightShoulder = L"RightShoulder";
+				prof.rightArm = L"RightArm";
+				prof.rightForeArm = L"RightForeArm";
+				prof.rightHand = L"RightHand";
+				prof.leftUpLeg = L"LeftUpLeg";
+				prof.leftLeg = L"LeftLeg";
+				prof.leftFoot = L"LeftFoot";
+				prof.leftToe = ContainsBoneIgnoreCase(boneNames, L"LeftToe_End") ? L"LeftToe_End" : L"LeftFoot";
+				prof.rightUpLeg = L"RightUpLeg";
+				prof.rightLeg = L"RightLeg";
+				prof.rightFoot = L"RightFoot";
+				prof.rightToe = ContainsBoneIgnoreCase(boneNames, L"RightToe_End") ? L"RightToe_End" : L"RightFoot";
+				return prof;
+			}
+
+			return DefaultMixamo();
 		}
 
 		struct BoneNameEntry

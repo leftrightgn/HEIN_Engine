@@ -12,6 +12,7 @@ namespace HEIN
 		float blendDuration = 0.14f;
 		float seekTime = -1.0f;
 		bool forceRestart = false;
+		bool looping = true;
 		bool hasCommand = false;
 	};
 

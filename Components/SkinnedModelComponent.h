@@ -47,6 +47,7 @@ namespace HEIN
 	{
 	private:
 		SkeletonProfile m_skeletonProfile;
+		SkeletonPreset m_skeletonPreset = SkeletonPreset::Auto;
 
 		DirectX::ModelBone::TransformArray m_drawBones;
 		DirectX::ModelBone::TransformArray m_skinBones;
@@ -80,19 +81,33 @@ namespace HEIN
 
 		LegacySkinnedAnimationImport m_legacyAnimImport;
 
-		struct SkinnedPartComputeResources
+		struct SkinnedComputeStream
 		{
+			const DirectX::ModelMesh* mesh = nullptr;
+			ID3D11Buffer* sourceVB = nullptr;
 			Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> bindPoseSRV;
 			Microsoft::WRL::ComPtr<ID3D11Buffer> outputVB;
 			Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> outputUAV;
 			uint32_t vertexCount = 0;
 		};
 
+		struct CachedMeshPartBinding
+		{
+			const DirectX::ModelMesh* mesh = nullptr;
+			DirectX::ModelMeshPart* part = nullptr;
+			int computeStreamIndex = -1;
+			bool isSkinned = false;
+			Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> diffuseSRV;
+			Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> normalSRV;
+			Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> specularSRV;
+		};
+
 		Microsoft::WRL::ComPtr<ID3D11VertexShader> m_vertexShader;
 		Microsoft::WRL::ComPtr<ID3D11PixelShader> m_pixelShader;
 		Microsoft::WRL::ComPtr<ID3D11InputLayout> m_inputLayout;
 		std::map<void*, Microsoft::WRL::ComPtr<ID3D11InputLayout>> m_staticInputLayouts;
-		std::map<void*, SkinnedPartComputeResources> m_skinnedPartResources;
+		std::vector<SkinnedComputeStream> m_computeStreams;
+		std::vector<CachedMeshPartBinding> m_cachedPartBindings;
 		Microsoft::WRL::ComPtr<ID3D11Buffer> m_cbMatrices;
 		Microsoft::WRL::ComPtr<ID3D11Buffer> m_cbLighting;
 		Microsoft::WRL::ComPtr<ID3D11Buffer> m_cbSkinning;
@@ -104,9 +119,9 @@ namespace HEIN
 		DirectX::BoundingSphere m_localBounds{ DirectX::SimpleMath::Vector3::Zero, 3.0f };
 
 		void InitializeComputeSkinningResources(ID3D11Device* device, ID3D11DeviceContext* context);
+		void BuildCachedPartBindings(ID3D11Device* device);
 		void PopulateMeshBonePalette(const DirectX::ModelMesh& mesh, DirectX::XMMATRIX* outBones) const;
-		const SkinnedPartComputeResources* FindComputePartResources(const DirectX::ModelMeshPart& part) const;
-		void BindPreSkinnedOutputBuffer(ID3D11DeviceContext* context, const SkinnedPartComputeResources& res, const DirectX::ModelMeshPart& part) const;
+		void BindPreSkinnedOutputBuffer(ID3D11DeviceContext* context, const SkinnedComputeStream& stream, const DirectX::ModelMeshPart& part) const;
 
 	public:
 		static void PruneModelCache();
@@ -177,6 +192,9 @@ namespace HEIN
 			m_skeletonProfile = profile;
 			++m_modelVersion;
 		}
+		SkeletonPreset GetSkeletonPreset() const noexcept { return m_skeletonPreset; }
+		void SetSkeletonPreset(SkeletonPreset preset);
+		void RefreshSkeletonProfileFromModel();
 
 		std::string GetComponentName() const override { return "SkinnedModelComponent"; }
 		nlohmann::json Serialize() override;

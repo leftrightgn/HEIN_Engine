@@ -12,6 +12,7 @@
 #include "Model.h"
 #include "SimpleMath.h"
 #include "../Animation/AnimationTypes.h"
+#include "../Animation/SkeletonRetargeter.h"
 #include <DirectXMath.h>
 #include <memory>
 #include <utility>
@@ -55,18 +56,32 @@ namespace DX
         DirectX::XMMATRIX* GetLocalBones() { return m_animBones.get(); }
 
         // Root Motion extraction helpers
+        bool HasSeparateGroundRoot() const noexcept
+        {
+            return (m_pelvisBoneIndex >= 0 && m_pelvisBoneIndex != m_rootBoneIndex)
+                || (m_retargeter != nullptr && m_retargeter->HasSeparateSourceGroundRoot());
+        }
+        bool IsRetargetedFromSeparateGroundRoot() const noexcept
+        {
+            return m_retargeter != nullptr && m_retargeter->StripsSourceGroundRoot();
+        }
+        DirectX::SimpleMath::Vector3 GetBindTranslation(int boneIndex) const;
+        DirectX::SimpleMath::Quaternion GetBindRotation(int boneIndex) const;
         DirectX::SimpleMath::Vector3 GetRootTranslationAtKey(int boneIndex, uint32_t key) const;
         DirectX::SimpleMath::Vector3 GetRootTranslationAtTime(int boneIndex, double time) const;
+        DirectX::SimpleMath::Quaternion GetRootRotationAtTime(int boneIndex, double time) const;
         uint32_t GetNumAnimationKeys() const;
         uint32_t GetAnimationFPS() const;
         float GetScaledRootNetHorizDisplacement() const noexcept
         {
-            const float scale = (m_retargetMode == TranslationRetargetMode::SkeletonScaledRoot) ? m_rootTranslationScale : 1.0f;
+            const bool useScale = (m_retargetMode == TranslationRetargetMode::SkeletonScaledRoot || m_retargeter != nullptr);
+            const float scale = useScale ? m_rootTranslationScale : 1.0f;
             return m_rootNetHorizDisplacement * scale;
         }
         float GetScaledRootHorizSpan() const noexcept
         {
-            const float scale = (m_retargetMode == TranslationRetargetMode::SkeletonScaledRoot) ? m_rootTranslationScale : 1.0f;
+            const bool useScale = (m_retargetMode == TranslationRetargetMode::SkeletonScaledRoot || m_retargeter != nullptr);
+            const float scale = useScale ? m_rootTranslationScale : 1.0f;
             return m_rootHorizSpan * scale;
         }
 
@@ -90,7 +105,8 @@ namespace DX
         bool Bind(
             const DirectX::Model& model,
             TranslationRetargetMode retargetMode = TranslationRetargetMode::Animation,
-            int rootBoneIndex = -1
+            int rootBoneIndex = -1,
+            std::shared_ptr<const HEIN::SkeletonBindPose> sourceSkeleton = nullptr
         );
         TranslationRetargetMode GetTranslationRetargetMode() const noexcept { return m_retargetMode; }
         void SetTranslationRetargetMode(TranslationRetargetMode mode) noexcept { m_retargetMode = mode; }
@@ -140,12 +156,16 @@ namespace DX
         bool m_isLooping = true;
         TranslationRetargetMode m_retargetMode = TranslationRetargetMode::Animation;
         int m_rootBoneIndex = -1;
+        int m_pelvisBoneIndex = -1;
         float m_rootTranslationScale = 1.0f;
         float m_rootNetHorizDisplacement = 0.0f;
         float m_rootHorizSpan = 0.0f;
         std::vector<DirectX::XMFLOAT3> m_bindTranslations;
         std::vector<DirectX::XMFLOAT4> m_bindRotations;
         std::vector<DirectX::XMFLOAT3> m_bindScales;
+        std::unique_ptr<HEIN::SkeletonRetargeter> m_retargeter;
+        std::vector<uint32_t> m_sourceBoneToTrack;
+        uint32_t m_sourceRootTrack = DirectX::ModelBone::c_Invalid;
     };
 
     class AnimationCMO

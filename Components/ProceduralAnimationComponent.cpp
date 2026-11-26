@@ -72,6 +72,7 @@ namespace HEIN
                 m_ikChains.push_back(chain);
             }
         }
+        m_boneCacheDirty = true;
     }
 #if HEIN_WITH_EDITOR
 
@@ -90,14 +91,17 @@ namespace HEIN
                 ImGui::PushID((int)i);
                 auto& chain = m_ikChains[i];
 
-                auto drawStr = [](const char* label, std::wstring& ws) {
+                auto drawStr = [this](const char* label, std::wstring& ws)
+                {
                     std::string s = StringUtils::ToString(ws);
                     char buf[256];
                     strcpy_s(buf, s.c_str());
-                    if (ImGui::InputText(label, buf, 256)) {
+                    if (ImGui::InputText(label, buf, 256))
+                    {
                         ws = StringUtils::ToWString(buf);
+                        m_boneCacheDirty = true;
                     }
-                    };
+                };
 
                 drawStr("Effector", chain.effectorBoneName);
                 drawStr("Mid", chain.midBoneName);
@@ -110,6 +114,7 @@ namespace HEIN
                 if (ImGui::Button("Remove Chain"))
                 {
                     m_ikChains.erase(m_ikChains.begin() + i);
+                    m_boneCacheDirty = true;
                     ImGui::PopID();
                     break;
                 }
@@ -120,6 +125,7 @@ namespace HEIN
             if (ImGui::Button("Add IK Chain"))
             {
                 m_ikChains.push_back({ L"NewEffector", L"NewMid", L"NewRoot", L"NewToe", 1.0f, 0.0f, false });
+                m_boneCacheDirty = true;
             }
             if (m_terrain || !m_meshColliders.empty() || !m_environmentAABBs.empty())
                 ImGui::TextColored(ImVec4(0, 1, 0, 1), "Terrain/Mesh Linked");
@@ -134,6 +140,7 @@ void ProceduralAnimationComponent::OnInspectorGUI(GameContext& /*gameContext*/) 
 void ProceduralAnimationComponent::Start()
 {
     m_skinnedModel = m_owner->GetComponent<SkinnedModelComponent>();
+    m_boneCacheDirty = true;
 }
 
 void ProceduralAnimationComponent::Update(float /*deltaTime*/) {}
@@ -155,6 +162,124 @@ void ProceduralAnimationComponent::Draw(GameContext& gameContext, const DirectX:
             gameContext.debugCollisionRenderer->QueueLine(line.start, line.end, line.color);
         }
     }
+}
+
+void ProceduralAnimationComponent::RefreshBoneIndexCache()
+{
+    if (!m_skinnedModel) return;
+    m_cachedHipsIdx = -1;
+    m_cachedSpineIdx = m_skinnedModel->GetBoneIndex(m_skinnedModel->GetSkeletonProfile().spine);
+    for (auto& chain : m_ikChains)
+    {
+        chain.cachedEffectorIdx = m_skinnedModel->GetBoneIndex(chain.effectorBoneName);
+        chain.cachedMidIdx = m_skinnedModel->GetBoneIndex(chain.midBoneName);
+        chain.cachedRootIdx = m_skinnedModel->GetBoneIndex(chain.rootBoneName);
+        chain.cachedToeIdx = chain.toeBoneName.empty() ? -1 : m_skinnedModel->GetBoneIndex(chain.toeBoneName);
+        if (chain.isFoot && m_cachedHipsIdx < 0 && chain.cachedRootIdx >= 0)
+        {
+            m_cachedHipsIdx = m_skinnedModel->GetParentBoneIndex(chain.cachedRootIdx);
+        }
+    }
+    m_cachedModelVersion = m_skinnedModel->GetModelVersion();
+    m_boneCacheDirty = false;
+}
+
+bool ProceduralAnimationComponent::QueryGroundHeight(
+    const DirectX::SimpleMath::Vector3& pos,
+    float& outHeight,
+    DirectX::SimpleMath::Vector3* outNormal
+) const
+{
+    bool hitAny = false;
+    float bestHeight = -FLT_MAX;
+    DirectX::SimpleMath::Vector3 bestNorm = DirectX::SimpleMath::Vector3::Up;
+
+    // Query Terrain Heightmap
+    if (m_terrain)
+    {
+        DirectX::SimpleMath::Vector3 n;
+        float h = 0.0f;
+        if (m_terrain->GetHeightAtPosition(pos.x, pos.z, h, n))
+        {
+            bestHeight = h;
+            bestNorm = n;
+            hitAny = true;
+        }
+    }
+
+    // Query Static Environment AABBs (e.g. Stage floor)
+    for (auto* aabbComp : m_environmentAABBs)
+    {
+        if (!aabbComp) continue;
+        const auto& aabb = aabbComp->GetWorldAABB();
+        const float minX = aabb.Center.x - aabb.Extents.x;
+        const float maxX = aabb.Center.x + aabb.Extents.x;
+        const float minZ = aabb.Center.z - aabb.Extents.z;
+        const float maxZ = aabb.Center.z + aabb.Extents.z;
+        const float topY = aabb.Center.y + aabb.Extents.y;
+        const float botY = aabb.Center.y - aabb.Extents.y;
+
+        if (pos.x >= minX && pos.x <= maxX && pos.z >= minZ && pos.z <= maxZ && pos.y >= (botY - 2.0f) && (pos.y <= (topY + 5.0f) || !hitAny))
+        {
+            if (!hitAny || topY > bestHeight)
+            {
+                bestHeight = topY;
+                bestNorm = DirectX::SimpleMath::Vector3::Up;
+                hitAny = true;
+            }
+        }
+    }
+
+    // Query Mesh Colliders
+    if (!m_meshColliders.empty())
+    {
+        const DirectX::SimpleMath::Vector3 rayOrigin(pos.x, pos.y + 10.0f, pos.z);
+        const DirectX::SimpleMath::Vector3 rayDir = DirectX::SimpleMath::Vector3::Down;
+        float closestDist = FLT_MAX;
+        bool hitMesh = false;
+        DirectX::SimpleMath::Vector3 meshNormal = DirectX::SimpleMath::Vector3::Up;
+        for (auto* mc : m_meshColliders)
+        {
+            if (!mc || mc->GetWorldTriangles().empty()) continue;
+            float boxDist = 0.0f;
+            if (!mc->GetWorldAABB().Intersects(rayOrigin, rayDir, boxDist) || boxDist >= closestDist)
+            {
+                continue;
+            }
+            for (const auto& tri : mc->GetWorldTriangles())
+            {
+                float dist = 0.0f;
+                DirectX::SimpleMath::Vector3 n;
+                if (CollisionMath::IntersectRayTriangle(rayOrigin, rayDir, tri, dist, n))
+                {
+                    if (dist >= 0.0f && dist < closestDist && n.y > 0.3f)
+                    {
+                        closestDist = dist;
+                        meshNormal = n;
+                        hitMesh = true;
+                    }
+                }
+            }
+        }
+        if (hitMesh)
+        {
+            const float h = rayOrigin.y - closestDist;
+            if (!hitAny || h > bestHeight)
+            {
+                bestHeight = h;
+                bestNorm = meshNormal;
+                hitAny = true;
+            }
+        }
+    }
+
+    if (hitAny)
+    {
+        outHeight = bestHeight;
+        if (outNormal) *outNormal = bestNorm;
+        return true;
+    }
+    return false;
 }
 
 void ProceduralAnimationComponent::SolveWholeBodyIK(float deltaTime)
@@ -221,15 +346,20 @@ void ProceduralAnimationComponent::SolveWholeBodyIK(float deltaTime)
     if (!transform)
         return;
 
-    std::vector<DirectX::SimpleMath::Matrix> modifiedBones(currentLocalBones, currentLocalBones + boneCount);
+    m_modifiedBones.assign(currentLocalBones, currentLocalBones + boneCount);
     const DirectX::SimpleMath::Matrix actorWorld = transform->GetWorldMatrix();
+
+    if (m_boneCacheDirty || m_cachedModelVersion != m_skinnedModel->GetModelVersion())
+    {
+        RefreshBoneIndexCache();
+    }
 
     auto ComputeBoneWorldMat = [&](int idx) -> DirectX::SimpleMath::Matrix
     {
-        DirectX::SimpleMath::Matrix m = modifiedBones[idx];
+        DirectX::SimpleMath::Matrix m = m_modifiedBones[idx];
         for (int p = m_skinnedModel->GetParentBoneIndex(idx); p >= 0; p = m_skinnedModel->GetParentBoneIndex(p))
         {
-            m = m * modifiedBones[p];
+            m = m * m_modifiedBones[p];
         }
         return m * actorWorld;
     };
@@ -240,28 +370,20 @@ void ProceduralAnimationComponent::SolveWholeBodyIK(float deltaTime)
         actorGrounded = rb->IsGrounded();
     }
 
-    int hipsIdx = -1;
-    for (const auto& chain : m_ikChains)
-    {
-        if (!chain.isFoot) continue;
-        const int rIdx = m_skinnedModel->GetBoneIndex(chain.rootBoneName);
-        if (rIdx >= 0)
-        {
-            hipsIdx = m_skinnedModel->GetParentBoneIndex(rIdx);
-            break;
-        }
-    }
-
-    // Check raw animated pelvis uprightness before IK so aerial/inverted animations (flips, rolls) never pin feet.
+    // Check raw animated pelvis uprightness before IK using hips->spine torso direction so any skeleton axis convention works.
     bool poseSupportsGroundIK = actorGrounded;
-    if (hipsIdx >= 0 && hipsIdx < static_cast<int>(boneCount))
+    if (m_cachedHipsIdx >= 0 && m_cachedHipsIdx < static_cast<int>(boneCount))
     {
-        const DirectX::SimpleMath::Matrix rawHipsWorld = ComputeBoneWorldMat(hipsIdx);
-        DirectX::SimpleMath::Vector3 hipsUp(rawHipsWorld._21, rawHipsWorld._22, rawHipsWorld._23);
-        if (hipsUp.LengthSquared() > 1e-6f)
+        const DirectX::SimpleMath::Matrix rawHipsWorld = ComputeBoneWorldMat(m_cachedHipsIdx);
+        DirectX::SimpleMath::Vector3 torsoUp(rawHipsWorld._21, rawHipsWorld._22, rawHipsWorld._23);
+        if (m_cachedSpineIdx >= 0 && m_cachedSpineIdx < static_cast<int>(boneCount) && m_cachedSpineIdx != m_cachedHipsIdx)
         {
-            hipsUp.Normalize();
-            if (hipsUp.y < 0.72f)
+            torsoUp = ComputeBoneWorldMat(m_cachedSpineIdx).Translation() - rawHipsWorld.Translation();
+        }
+        if (torsoUp.LengthSquared() > 1e-6f)
+        {
+            torsoUp.Normalize();
+            if (torsoUp.y < 0.72f)
             {
                 poseSupportsGroundIK = false;
             }
@@ -286,9 +408,9 @@ void ProceduralAnimationComponent::SolveWholeBodyIK(float deltaTime)
         const float w = std::clamp(chain.weight * m_globalIKWeight, 0.0f, 1.0f);
         if (w <= 0.001f) continue;
 
-        const int root = m_skinnedModel->GetBoneIndex(chain.rootBoneName);
-        const int mid = m_skinnedModel->GetBoneIndex(chain.midBoneName);
-        const int eff = m_skinnedModel->GetBoneIndex(chain.effectorBoneName);
+        const int root = chain.cachedRootIdx;
+        const int mid = chain.cachedMidIdx;
+        const int eff = chain.cachedEffectorIdx;
         if (root >= 0 && mid >= 0 && eff >= 0)
         {
             const float uLen = DirectX::SimpleMath::Vector3::Distance(ComputeBoneWorldMat(root).Translation(), ComputeBoneWorldMat(mid).Translation());
@@ -304,18 +426,22 @@ void ProceduralAnimationComponent::SolveWholeBodyIK(float deltaTime)
 
     const float pelvisLerp = std::clamp(1.0f - std::exp(-12.0f * deltaTime), 0.0f, 1.0f);
     m_pelvisOffset += (targetPelvisOffset - m_pelvisOffset) * pelvisLerp;
-    if (hipsIdx >= 0 && hipsIdx < static_cast<int>(boneCount) && std::abs(m_pelvisOffset) > 0.0005f)
+    if (m_cachedHipsIdx >= 0 && m_cachedHipsIdx < static_cast<int>(boneCount) && std::abs(m_pelvisOffset) > 0.0005f)
     {
         DirectX::SimpleMath::Matrix hipsParentModel = DirectX::SimpleMath::Matrix::Identity;
-        for (int p = m_skinnedModel->GetParentBoneIndex(hipsIdx); p >= 0; p = m_skinnedModel->GetParentBoneIndex(p))
+        for (int p = m_skinnedModel->GetParentBoneIndex(m_cachedHipsIdx); p >= 0; p = m_skinnedModel->GetParentBoneIndex(p))
         {
-            hipsParentModel = hipsParentModel * modifiedBones[p];
+            hipsParentModel = hipsParentModel * m_modifiedBones[p];
         }
         const DirectX::SimpleMath::Matrix hipsParentWorld = hipsParentModel * actorWorld;
-        DirectX::SimpleMath::Matrix hipsWorld = modifiedBones[hipsIdx] * hipsParentWorld;
+        DirectX::SimpleMath::Matrix hipsWorld = m_modifiedBones[m_cachedHipsIdx] * hipsParentWorld;
         hipsWorld._42 += m_pelvisOffset;
-        modifiedBones[hipsIdx] = hipsWorld * hipsParentWorld.Invert();
+        m_modifiedBones[m_cachedHipsIdx] = hipsWorld * hipsParentWorld.Invert();
     }
+
+    float actorGroundHeight = 0.0f;
+    const bool hasActorGround = (m_terrain || !m_meshColliders.empty() || !m_environmentAABBs.empty())
+        && QueryGroundHeight(actorWorld.Translation(), actorGroundHeight);
 
     for (auto& chain : m_ikChains)
     {
@@ -323,21 +449,30 @@ void ProceduralAnimationComponent::SolveWholeBodyIK(float deltaTime)
         if (weight <= 0.001f)
             continue;
 
-        const int effector = m_skinnedModel->GetBoneIndex(chain.effectorBoneName);
-        const int mid = m_skinnedModel->GetBoneIndex(chain.midBoneName);
-        const int root = m_skinnedModel->GetBoneIndex(chain.rootBoneName);
-        const int toe = chain.toeBoneName.empty() ? -1 : m_skinnedModel->GetBoneIndex(chain.toeBoneName);
-
-        if (root < 0 || mid < 0 || effector < 0)
+        if (chain.cachedRootIdx < 0 || chain.cachedMidIdx < 0 || chain.cachedEffectorIdx < 0)
         {
-            OutputDebugStringW((L"[IK] bone not found in chain: " + chain.effectorBoneName + L"\n").c_str());
             continue;
         }
 
-        SolveTwoBoneIK(modifiedBones.data(), root, mid, effector, toe, actorWorld, weight, chain.heightOffset, chain.isFoot, deltaTime, chain.currentOffset, chain.currentNormal, chain.lastHingeAxis);
+        SolveTwoBoneIK(
+            m_modifiedBones.data(),
+            chain.cachedRootIdx,
+            chain.cachedMidIdx,
+            chain.cachedEffectorIdx,
+            chain.cachedToeIdx,
+            actorWorld,
+            hasActorGround,
+            actorGroundHeight,
+            weight,
+            chain.heightOffset,
+            chain.isFoot,
+            deltaTime,
+            chain.currentOffset,
+            chain.currentNormal,
+            chain.lastHingeAxis);
     }
 
-    m_skinnedModel->OverrideBones(modifiedBones.data());
+    m_skinnedModel->OverrideBones(m_modifiedBones.data());
 }
 
 void ProceduralAnimationComponent::SolveTwoBoneIK(
@@ -347,6 +482,8 @@ void ProceduralAnimationComponent::SolveTwoBoneIK(
     int effectorIdx,
     int toeIdx,
     const DirectX::SimpleMath::Matrix& worldMatrix,
+    bool hasActorGround,
+    float actorGroundHeight,
     float weight,
     float heightOffset,
     bool alignToTerrain,
@@ -472,103 +609,7 @@ void ProceduralAnimationComponent::SolveTwoBoneIK(
 
         if (alignToTerrain && isGrounded && (m_terrain || !m_meshColliders.empty() || !m_environmentAABBs.empty()))
         {
-            const DirectX::SimpleMath::Vector3 actorPos = worldMatrix.Translation();
-            float groundAtActor = 0.0f;
-
-            // Multi-surface raycast: queries heightmap, static stage AABBs, and static mesh triangle BVH for highest contact
-            auto getGroundHeight = [&](const DirectX::SimpleMath::Vector3& pos, float& outHeight, DirectX::SimpleMath::Vector3* outNormal = nullptr) -> bool {
-                bool hitAny = false;
-                float bestHeight = -FLT_MAX;
-                DirectX::SimpleMath::Vector3 bestNorm = DirectX::SimpleMath::Vector3::Up;
-
-                // Query Terrain Heightmap
-                if (m_terrain)
-                {
-                    DirectX::SimpleMath::Vector3 n;
-                    float h;
-                    if (m_terrain->GetHeightAtPosition(pos.x, pos.z, h, n))
-                    {
-                        bestHeight = h;
-                        bestNorm = n;
-                        hitAny = true;
-                    }
-                }
-
-                // Query Static Environment AABBs (e.g. Stage floor)
-                for (auto* aabbComp : m_environmentAABBs)
-                {
-                    if (!aabbComp) continue;
-                    const auto& aabb = aabbComp->GetWorldAABB();
-                    float minX = aabb.Center.x - aabb.Extents.x;
-                    float maxX = aabb.Center.x + aabb.Extents.x;
-                    float minZ = aabb.Center.z - aabb.Extents.z;
-                    float maxZ = aabb.Center.z + aabb.Extents.z;
-                    float topY = aabb.Center.y + aabb.Extents.y;
-                    float botY = aabb.Center.y - aabb.Extents.y;
-
-                    // If position is horizontally inside the AABB and within vertical reach
-                    if (pos.x >= minX && pos.x <= maxX && pos.z >= minZ && pos.z <= maxZ && pos.y >= (botY - 2.0f) && (pos.y <= (topY + 5.0f) || !hitAny))
-                    {
-                        if (!hitAny || topY > bestHeight)
-                        {
-                            bestHeight = topY;
-                            bestNorm = DirectX::SimpleMath::Vector3::Up;
-                            hitAny = true;
-                        }
-                    }
-                }
-
-                // Query Mesh Colliders
-                if (!m_meshColliders.empty())
-                {
-                    DirectX::SimpleMath::Vector3 rayOrigin(pos.x, pos.y + 10.0f, pos.z);
-                    DirectX::SimpleMath::Vector3 rayDir = DirectX::SimpleMath::Vector3::Down;
-                    float closestDist = FLT_MAX;
-                    bool hitMesh = false;
-                    DirectX::SimpleMath::Vector3 meshNormal = DirectX::SimpleMath::Vector3::Up;
-                    for (auto* mc : m_meshColliders)
-                    {
-                        if (!mc || mc->GetWorldTriangles().empty()) continue;
-                        float boxDist = 0.0f;
-                        if (!mc->GetWorldAABB().Intersects(rayOrigin, rayDir, boxDist) || boxDist >= closestDist)
-                        {
-                            continue;
-                        }
-                        for (const auto& tri : mc->GetWorldTriangles())
-                        {
-                            float dist;
-                            DirectX::SimpleMath::Vector3 n;
-                            if (CollisionMath::IntersectRayTriangle(rayOrigin, rayDir, tri, dist, n))
-                            {
-                                if (dist >= 0.0f && dist < closestDist && n.y > 0.3f)
-                                {
-                                    closestDist = dist;
-                                    meshNormal = n;
-                                    hitMesh = true;
-                                }
-                            }
-                        }
-                    }
-                    if (hitMesh)
-                    {
-                        float h = rayOrigin.y - closestDist;
-                        if (!hitAny || h > bestHeight)
-                        {
-                            bestHeight = h;
-                            bestNorm = meshNormal;
-                            hitAny = true;
-                        }
-                    }
-                }
-
-                if (hitAny)
-                {
-                    outHeight = bestHeight;
-                    if (outNormal) *outNormal = bestNorm;
-                    return true;
-                }
-                return false;
-            };
+            float groundAtActor = actorGroundHeight;
 
             // Dual-Point Sampling: Toe, Ankle, and Heel offsets along horizontal foot direction
             DirectX::SimpleMath::Vector3 footDir = worldMatrix.Forward();
@@ -595,14 +636,13 @@ void ProceduralAnimationComponent::SolveTwoBoneIK(
             DirectX::SimpleMath::Vector3 terrainNormal = DirectX::SimpleMath::Vector3::Up;
             DirectX::SimpleMath::Vector3 ankleNormal = DirectX::SimpleMath::Vector3::Up;
 
-            bool hitActor = getGroundHeight(actorPos, groundAtActor);
-            bool hitToe = getGroundHeight(toePos, toeHeight, &terrainNormal);
-            bool hitHeel = getGroundHeight(heelPos, heelHeight);
-            bool hitAnkle = getGroundHeight(effPos, ankleHeight, &ankleNormal);
+            const bool hitToe = QueryGroundHeight(toePos, toeHeight, &terrainNormal);
+            const bool hitHeel = QueryGroundHeight(heelPos, heelHeight);
+            const bool hitAnkle = QueryGroundHeight(effPos, ankleHeight, &ankleNormal);
 
-            if (hitActor || hitToe || hitHeel || hitAnkle)
+            if (hasActorGround || hitToe || hitHeel || hitAnkle)
             {
-                if (!hitActor) groundAtActor = hitAnkle ? ankleHeight : (hitToe ? toeHeight : heelHeight);
+                if (!hasActorGround) groundAtActor = hitAnkle ? ankleHeight : (hitToe ? toeHeight : heelHeight);
                 if (!hitToe) toeHeight = groundAtActor;
                 if (!hitHeel) heelHeight = groundAtActor;
                 if (!hitAnkle) ankleHeight = groundAtActor;
@@ -664,15 +704,24 @@ void ProceduralAnimationComponent::SolveTwoBoneIK(
         DirectX::SimpleMath::Vector3 U = midPos - rootPos;  U.Normalize();
         DirectX::SimpleMath::Vector3 L = effPos - midPos;   L.Normalize();
 
-        // Anatomical reference hinge axis: project root bone lateral right axis perpendicular to thigh vector U
-        DirectX::SimpleMath::Vector3 referenceHinge = rootWorld.Right() - U * rootWorld.Right().Dot(U);
+        // Anatomical reference hinge axis: project actor world lateral right axis perpendicular to thigh vector U so local bone axes never flip knees.
+        DirectX::SimpleMath::Vector3 lateralAxis = worldMatrix.Right();
+        if (lateralAxis.LengthSquared() > 1e-6f)
+        {
+            lateralAxis.Normalize();
+        }
+        else
+        {
+            lateralAxis = DirectX::SimpleMath::Vector3::Right;
+        }
+        DirectX::SimpleMath::Vector3 referenceHinge = lateralAxis - U * lateralAxis.Dot(U);
         if (referenceHinge.LengthSquared() > 1e-4f)
         {
             referenceHinge.Normalize();
         }
         else
         {
-            referenceHinge = rootWorld.Right();
+            referenceHinge = lateralAxis;
         }
 
         // Natural hinge axis perpendicular to plane formed by thigh and calf vectors

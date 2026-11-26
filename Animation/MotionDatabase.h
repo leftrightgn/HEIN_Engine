@@ -8,8 +8,28 @@ namespace HEIN
 {
 	class AnimatorComponent;
 
-	// Fixed 31-float feature vector: 4x2 trajPos + 4x2 trajFacing + 3 rootVel + 2x3 bonePos + 2x3 boneVel.
-	static constexpr size_t MOTION_FEATURE_DIM = 31;
+	// Fixed 39-float feature vector: 2x2 pastPos + 4x2 futPos + 4x2 futFacing + 3 rootVel + 2x3 bonePos + 2x3 boneVel + 2x2 pastFacing.
+	static constexpr size_t MOTION_FEATURE_DIM = 39;
+	static constexpr size_t MOTION_CHUNK_SIZE = 16;
+
+	struct MotionChunkBounds
+	{
+		float minBound[MOTION_FEATURE_DIM] = {};
+		float maxBound[MOTION_FEATURE_DIM] = {};
+		float minCostBias = 0.0f;
+		TagBitset tagUnion;
+		uint32_t startFrame = 0;
+		uint32_t frameCount = 0;
+		uint32_t minClipIndex = 0xFFFFFFFFu;
+		uint32_t maxClipIndex = 0;
+	};
+
+	struct ClipFrameRange
+	{
+		uint32_t startFrame = 0;
+		uint32_t frameCount = 0;
+		float duration = 0.0f;
+	};
 
 	struct MotionClipEntry
 	{
@@ -24,6 +44,7 @@ namespace HEIN
 	struct MotionMatchingConfig
 	{
 		std::vector<MotionClipEntry> clipEntries;
+		std::string motionSetPath;
 		std::wstring featureBoneAName;
 		std::wstring featureBoneBName;
 		float sampleRateHz = 30.0f;
@@ -33,6 +54,8 @@ namespace HEIN
 		float minSameClipJumpDelta = 0.25f;
 		float defaultWalkSpeed = 30.0f;
 		float defaultRunSpeed = 55.0f;
+		float pastTrajectoryPositionWeight = 1.0f;
+		float pastTrajectoryFacingWeight = 0.5f;
 		float trajectoryPositionWeight = 1.5f;
 		float trajectoryFacingWeight = 0.75f;
 		float rootVelocityWeight = 1.0f;
@@ -66,6 +89,8 @@ namespace HEIN
 	private:
 		std::vector<MotionPoseMetadata> m_frames;
 		std::vector<float> m_normalizedFeatures;
+		std::vector<MotionChunkBounds> m_chunks;
+		std::vector<ClipFrameRange> m_clipRanges;
 		float m_featureMean[MOTION_FEATURE_DIM] = {};
 		float m_featureScale[MOTION_FEATURE_DIM] = {};
 		TagBitset m_databaseTagUnion;
@@ -118,5 +143,9 @@ namespace HEIN
 		int GetRootBoneIndex() const noexcept { return m_rootBoneIndex; }
 		int GetFeatureBoneAIndex() const noexcept { return m_featureBoneA; }
 		int GetFeatureBoneBIndex() const noexcept { return m_featureBoneB; }
+		bool GetFrameLooping(uint32_t frameIndex) const noexcept
+		{
+			return (frameIndex < m_frames.size()) ? m_frames[frameIndex].looping : true;
+		}
 	};
 }

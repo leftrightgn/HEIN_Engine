@@ -17,6 +17,8 @@ namespace HEIN
 		DirectX::SimpleMath::Vector3 m_currBoneVelA = DirectX::SimpleMath::Vector3::Zero;
 		DirectX::SimpleMath::Vector3 m_currBoneVelB = DirectX::SimpleMath::Vector3::Zero;
 		bool m_hasPrevBoneSample = false;
+		bool m_nearClipEndSearched = false;
+		ClipHandle m_lastClipForTailCheck;
 		DirectX::SimpleMath::Vector3 m_lastQueryDesiredVel = DirectX::SimpleMath::Vector3::Zero;
 		TagBitset m_lastQueryRequiredTags;
 		TagBitset m_lastQueryForbiddenTags;
