@@ -1,6 +1,7 @@
 #pragma once
 #include "pch.h"
 #include "Model.h"
+#include "Common/IBonePoseProvider.h"
 #include "Components/IComponent.h"
 #include "Framework/GameContext.h"
 
@@ -22,7 +23,7 @@ namespace HEIN
 
 	void PruneSharedTextureCache();
 
-	class StaticModelComponent : public IComponent
+	class StaticModelComponent : public IComponent, public IBonePoseProvider
 	{
 	private:
 		DirectX::ModelBone::TransformArray m_drawBones;
@@ -105,6 +106,27 @@ namespace HEIN
 
 		int GetBoneIndex(const std::wstring boneName);
 
+		bool IsPoseProviderActive() const noexcept override
+		{
+			return m_isVisible && (m_model != nullptr) && !m_model->bones.empty();
+		}
+		uint32_t GetPoseModelVersion() const noexcept override { return m_modelVersion; }
+		size_t GetPoseBoneCount() const override { return m_model ? m_model->bones.size() : 0; }
+		std::string GetPoseBoneName(int index) const override;
+		int FindPoseBoneIndex(const std::wstring& boneName) const override;
+		const SkeletonProfile& GetPoseSkeletonProfile() const noexcept override
+		{
+			return SkeletonProfile::DefaultMixamo();
+		}
+		DirectX::SimpleMath::Vector3 GetPoseBoneWorldPosition(
+			int boneIndex,
+			const DirectX::SimpleMath::Matrix& actorWorld
+		) const override;
+		DirectX::SimpleMath::Matrix GetPoseBoneWorldMatrix(
+			int boneIndex,
+			const DirectX::SimpleMath::Matrix& actorWorld
+		) const override;
+
 		DirectX::BoundingBox GetBoundingBox() const;
 		DirectX::BoundingSphere GetBoundingSphere() const;
 		const DirectX::BoundingSphere& GetLocalBoundingSphere() const noexcept { return m_localBounds; }
@@ -137,6 +159,7 @@ namespace HEIN
 		float m_ghostRimPower = 3.0f;
 		float m_ghostRimIntensity = 2.0f;
 		float m_ghostTime = 0.0f;
+		uint32_t m_modelVersion = 0;
 		DirectX::BoundingSphere m_localBounds{ DirectX::SimpleMath::Vector3::Zero, 1.0f };
 	};
 }

@@ -1,5 +1,5 @@
 #pragma once
-
+#include "System/ColliderPrimitives.h"
 #include <DirectXCollision.h>
 
 namespace HEIN
@@ -30,6 +30,17 @@ namespace HEIN
 	class CollisionMath
 	{
 	public:
+		// Pure primitive intersection tests decoupled from component hierarchy
+		static CollisionManifold CheckCapsuleVsOBB(const CapsulePrimitive& capsule, const OBBPrimitive& obb);
+		static CollisionManifold CheckOBBvsOBB(const OBBPrimitive& obbA, const OBBPrimitive& obbB);
+		static CollisionManifold CheckCapsuleVsAABB(const CapsulePrimitive& capsule, const AABBPrimitive& aabb);
+		static CollisionManifold CheckCapsuleVsCapsule(const CapsulePrimitive& capsuleA, const CapsulePrimitive& capsuleB);
+		static CollisionManifold CheckSphereVsSphere(const SpherePrimitive& sphereA, const SpherePrimitive& sphereB);
+		static CollisionManifold CheckSphereVsCapsule(const SpherePrimitive& sphere, const CapsulePrimitive& capsule);
+		static CollisionManifold CheckSphereVsOBB(const SpherePrimitive& sphere, const OBBPrimitive& obb);
+		static CollisionManifold CheckSphereVsAABB(const SpherePrimitive& sphere, const AABBPrimitive& aabb);
+		static CollisionManifold CheckCapsuleVsMesh(const CapsulePrimitive& capsule, MeshColliderComponent* mesh);
+		static CollisionManifold CheckCapsuleVsTerrain(const CapsulePrimitive& capsule, TerrainColliderComponent* terrain);
 
 		static HEIN::CollisionManifold CheckCapsuleVsOBB(HEIN::CapsuleColliderComponent* capsule, HEIN::OBBColliderComponent* obb);
 

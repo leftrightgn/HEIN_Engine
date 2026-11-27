@@ -347,7 +347,7 @@ namespace HEIN
 	void MotionDatabase::Clear()
 	{
 		m_frames.clear();
-		m_normalizedFeatures.clear();
+		m_quantizedFeatures.clear();
 		m_chunks.clear();
 		m_clipRanges.clear();
 		std::fill(std::begin(m_featureMean), std::end(m_featureMean), 0.0f);
@@ -695,14 +695,20 @@ namespace HEIN
 		for (size_t d = 29; d < 35; ++d) m_featureScale[d] = sBoneVel;
 		for (size_t d = 35; d < 39; ++d) m_featureScale[d] = sPastFacing;
 
-		m_normalizedFeatures.resize(frameCount * MOTION_FEATURE_DIM);
+		// Pack normalized features into 16-bit signed ints to halve RAM while preserving chunk pruning bounds.
+		m_quantizedFeatures.resize(frameCount * MOTION_FEATURE_DIM);
 		for (size_t f = 0; f < frameCount; ++f)
 		{
 			const float* src = &rawFeatures[f * MOTION_FEATURE_DIM];
-			float* dst = &m_normalizedFeatures[f * MOTION_FEATURE_DIM];
+			int16_t* dst = &m_quantizedFeatures[f * MOTION_FEATURE_DIM];
 			for (size_t d = 0; d < MOTION_FEATURE_DIM; ++d)
 			{
-				dst[d] = (src[d] - m_featureMean[d]) * m_featureScale[d];
+				const float v = std::clamp(
+					(src[d] - m_featureMean[d]) * m_featureScale[d],
+					-MOTION_FEATURE_QUANT_RANGE,
+					MOTION_FEATURE_QUANT_RANGE
+				);
+				dst[d] = static_cast<int16_t>(std::lround(v * MOTION_FEATURE_QUANT_SCALE));
 			}
 		}
 
@@ -734,15 +740,21 @@ namespace HEIN
 					chunk.minClipIndex = std::min<uint32_t>(chunk.minClipIndex, meta.clip.index);
 					chunk.maxClipIndex = std::max<uint32_t>(chunk.maxClipIndex, meta.clip.index);
 				}
-				const float* feat = &m_normalizedFeatures[f * MOTION_FEATURE_DIM];
+				const int16_t* feat = &m_quantizedFeatures[f * MOTION_FEATURE_DIM];
 				for (size_t d = 0; d < MOTION_FEATURE_DIM; ++d)
 				{
-					chunk.minBound[d] = std::min(chunk.minBound[d], feat[d]);
-					chunk.maxBound[d] = std::max(chunk.maxBound[d], feat[d]);
+					const float fVal = static_cast<float>(feat[d]) * MOTION_FEATURE_DEQUANT_SCALE;
+					chunk.minBound[d] = std::min(chunk.minBound[d], fVal);
+					chunk.maxBound[d] = std::max(chunk.maxBound[d], fVal);
 				}
 			}
 			m_chunks.push_back(chunk);
 		}
+
+		m_frames.shrink_to_fit();
+		m_quantizedFeatures.shrink_to_fit();
+		m_chunks.shrink_to_fit();
+		m_clipRanges.shrink_to_fit();
 	}
 
 	void MotionDatabase::QueryBestMatch(
@@ -753,15 +765,18 @@ namespace HEIN
 		float currentTime,
 		float continuingCostBias,
 		float minSameClipJumpDelta,
-		MotionQueryResult& outResult
+		MotionQueryResult& outResult,
+		float excludeCurrentClipAfterTime,
+		float nonLoopingCostPenalty
 	) const noexcept
 	{
 		outResult = MotionQueryResult{};
 		const size_t frameCount = m_frames.size();
-		if (frameCount == 0 || m_normalizedFeatures.size() < frameCount * MOTION_FEATURE_DIM)
+		if (frameCount == 0 || m_quantizedFeatures.size() < frameCount * MOTION_FEATURE_DIM)
 		{
 			return;
 		}
+		const float safeNonLoopPenalty = std::max(0.0f, nonLoopingCostPenalty);
 
 		float queryNorm[MOTION_FEATURE_DIM];
 		for (size_t d = 0; d < MOTION_FEATURE_DIM; ++d)
@@ -779,8 +794,24 @@ namespace HEIN
 			{
 				const MotionPoseMetadata& meta = m_frames[f];
 				if (useTagFilter && !meta.tags.Matches(effectiveRequired, forbiddenTags)) return;
+				// Reject dying tail frames of non-looping clips so finished stops/idle-breaks always transition out
+				if (excludeCurrentClipAfterTime >= 0.0f &&
+					meta.clip == currentClip &&
+					meta.time >= excludeCurrentClipAfterTime)
+				{
+					return;
+				}
+				// Never enter another non-looping clip inside its dying tail so finished stops/turns transition to live clips.
+				if (!meta.looping && meta.clip != currentClip && meta.clipDuration > 0.15f)
+				{
+					const float otherTailMargin = std::min(0.45f, meta.clipDuration * 0.35f);
+					if (meta.time >= meta.clipDuration - otherTailMargin)
+					{
+						return;
+					}
+				}
 
-				float cost = meta.costBias;
+				float cost = meta.costBias + (!meta.looping ? safeNonLoopPenalty : 0.0f);
 				if (meta.clip == currentClip &&
 					ComputeClipTimeDelta(meta.time, currentTime, meta.clipDuration, meta.looping) <= minSameClipJumpDelta)
 				{
@@ -788,10 +819,10 @@ namespace HEIN
 				}
 				if (cost >= bestCost) return;
 
-				const float* feat = &m_normalizedFeatures[f * MOTION_FEATURE_DIM];
+				const int16_t* feat = &m_quantizedFeatures[f * MOTION_FEATURE_DIM];
 				for (size_t d = 0; d < MOTION_FEATURE_DIM; ++d)
 				{
-					const float diff = feat[d] - queryNorm[d];
+					const float diff = static_cast<float>(feat[d]) * MOTION_FEATURE_DEQUANT_SCALE - queryNorm[d];
 					cost += diff * diff;
 					if (cost >= bestCost) return;
 				}

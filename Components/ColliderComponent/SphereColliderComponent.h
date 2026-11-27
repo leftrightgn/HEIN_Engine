@@ -46,6 +46,13 @@ namespace HEIN
 		}
 
 		bool IntersectsFrustum(const DirectX::BoundingFrustum& frustum) const override;
+
+	protected:
+		void PopulateShapeView(CollisionShapeView& outView) const override
+		{
+			outView.sphere.center = m_worldSphere.Center;
+			outView.sphere.radius = m_worldSphere.Radius;
+		}
 	};
 
 

@@ -8,6 +8,7 @@
 #include "WICTextureLoader.h"
 #include "Camera/CameraController.h"
 #include "Common/ShaderStructures.h"
+#include "Common/StringUtils.h"
 #include "System/ShadowSystem.h"
 #include "System/PostProcessSystem.h"
 #include "DebugingTools/EditorUtils.h"
@@ -726,6 +727,7 @@ void HEIN::StaticModelComponent::Initialize(
     if (m_model == nullptr)
     {
         m_localBounds = DirectX::BoundingSphere(DirectX::SimpleMath::Vector3::Zero, 1.0f);
+        ++m_modelVersion;
         return;
     }
 
@@ -738,6 +740,7 @@ void HEIN::StaticModelComponent::Initialize(
     {
         m_drawBones.reset();
     }
+    ++m_modelVersion;
 
     bool hasValidSphere = false;
     DirectX::BoundingSphere mergedSphere(DirectX::SimpleMath::Vector3::Zero, 1.0f);
@@ -1244,7 +1247,28 @@ DirectX::SimpleMath::Matrix HEIN::StaticModelComponent::GetBoneWorldMatrix(
 
 int HEIN::StaticModelComponent::GetBoneIndex(const std::wstring boneName)
 {
-    if (!m_model) return -1;
+    return FindPoseBoneIndex(boneName);
+}
+
+std::string HEIN::StaticModelComponent::GetPoseBoneName(int index) const
+{
+    if (!m_model || index < 0 || static_cast<size_t>(index) >= m_model->bones.size())
+    {
+        return "Unknown";
+    }
+    return StringUtils::ToString(m_model->bones[index].name);
+}
+
+int HEIN::StaticModelComponent::FindPoseBoneIndex(const std::wstring& boneName) const
+{
+    if (!m_model || boneName.empty()) return -1;
+    for (size_t i = 0; i < m_model->bones.size(); i++)
+    {
+        if (_wcsicmp(m_model->bones[i].name.c_str(), boneName.c_str()) == 0)
+        {
+            return static_cast<int>(i);
+        }
+    }
     for (size_t i = 0; i < m_model->bones.size(); i++)
     {
         if (m_model->bones[i].name.find(boneName) != std::wstring::npos)
@@ -1253,6 +1277,35 @@ int HEIN::StaticModelComponent::GetBoneIndex(const std::wstring boneName)
         }
     }
     return -1;
+}
+
+DirectX::SimpleMath::Vector3 HEIN::StaticModelComponent::GetPoseBoneWorldPosition(
+    int boneIndex,
+    const DirectX::SimpleMath::Matrix& actorWorld
+) const
+{
+    if (!m_model || m_model->bones.empty() || !m_drawBones) return DirectX::SimpleMath::Vector3::Zero;
+    if (boneIndex < 0 || static_cast<size_t>(boneIndex) >= m_model->bones.size())
+    {
+        return DirectX::SimpleMath::Vector3::Zero;
+    }
+    const DirectX::SimpleMath::Matrix boneMatrix = m_drawBones[boneIndex];
+    const DirectX::SimpleMath::Matrix finalWorldMatrix = boneMatrix * actorWorld;
+    return finalWorldMatrix.Translation();
+}
+
+DirectX::SimpleMath::Matrix HEIN::StaticModelComponent::GetPoseBoneWorldMatrix(
+    int boneIndex,
+    const DirectX::SimpleMath::Matrix& actorWorld
+) const
+{
+    if (!m_model || m_model->bones.empty() || !m_drawBones) return DirectX::SimpleMath::Matrix::Identity;
+    if (boneIndex < 0 || static_cast<size_t>(boneIndex) >= m_model->bones.size())
+    {
+        return DirectX::SimpleMath::Matrix::Identity;
+    }
+    const DirectX::SimpleMath::Matrix boneMatrix = m_drawBones[boneIndex];
+    return boneMatrix * actorWorld;
 }
 
 DirectX::BoundingBox HEIN::StaticModelComponent::GetBoundingBox() const

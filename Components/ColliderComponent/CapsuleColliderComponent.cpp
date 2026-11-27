@@ -56,9 +56,10 @@ void HEIN::CapsuleColliderComponent::SyncColliderState()
 		m_worldforwardDir /= forwardLen;
 	}
 
-	m_worldTopCenter = center + (m_worldupDir * (m_height * 0.5f));
+	const float effectiveHeight = GetEffectiveHeight();
+	m_worldTopCenter = center + (m_worldupDir * (effectiveHeight * 0.5f));
 
-	m_worldBottomCenter = center - (m_worldupDir * (m_height * 0.5f));
+	m_worldBottomCenter = center - (m_worldupDir * (effectiveHeight * 0.5f));
 }
 
 void HEIN::CapsuleColliderComponent::Draw(
@@ -72,7 +73,10 @@ void HEIN::CapsuleColliderComponent::Draw(
 
 	SyncColliderState();
 
-	DirectX::SimpleMath::Color debugColor = m_isEnabled
+	const float effectiveRadius = GetEffectiveRadius();
+	const float effectiveHeight = GetEffectiveHeight();
+	const bool effectiveEnabled = m_isEnabled && (!m_runtimeModifier.hasOverride || m_runtimeModifier.enabled);
+	DirectX::SimpleMath::Color debugColor = effectiveEnabled
 		? DirectX::SimpleMath::Color(DirectX::Colors::Red)
 		: DirectX::SimpleMath::Color(DirectX::Colors::Gray);
 	if (m_isCollidingThisFrame)
@@ -81,23 +85,23 @@ void HEIN::CapsuleColliderComponent::Draw(
 	}
 
 	gameContext.debugCollisionRenderer->QueueLine(
-		m_worldTopCenter + (m_worldrightDir * m_radius),
-		m_worldBottomCenter + (m_worldrightDir * m_radius), 
+		m_worldTopCenter + (m_worldrightDir * effectiveRadius),
+		m_worldBottomCenter + (m_worldrightDir * effectiveRadius),
 		debugColor
 	);
 	gameContext.debugCollisionRenderer->QueueLine(
-		m_worldTopCenter - (m_worldrightDir * m_radius), 
-		m_worldBottomCenter - (m_worldrightDir * m_radius),
+		m_worldTopCenter - (m_worldrightDir * effectiveRadius),
+		m_worldBottomCenter - (m_worldrightDir * effectiveRadius),
 		debugColor
 	);
 	gameContext.debugCollisionRenderer->QueueLine(
-		m_worldTopCenter + (m_worldforwardDir * m_radius),
-		m_worldBottomCenter + (m_worldforwardDir * m_radius), 
+		m_worldTopCenter + (m_worldforwardDir * effectiveRadius),
+		m_worldBottomCenter + (m_worldforwardDir * effectiveRadius),
 		debugColor
 	);
 	gameContext.debugCollisionRenderer->QueueLine(
-		m_worldTopCenter - (m_worldforwardDir * m_radius), 
-		m_worldBottomCenter - (m_worldforwardDir * m_radius), 
+		m_worldTopCenter - (m_worldforwardDir * effectiveRadius),
+		m_worldBottomCenter - (m_worldforwardDir * effectiveRadius),
 		debugColor
 	);
 
@@ -105,14 +109,14 @@ void HEIN::CapsuleColliderComponent::Draw(
 	const int segments = 16;
 
 	// Starting points for the arcs
-	DirectX::SimpleMath::Vector3 prevTopRight = m_worldTopCenter + (m_worldrightDir * m_radius);
-	DirectX::SimpleMath::Vector3 prevTopForward = m_worldTopCenter + (m_worldforwardDir * m_radius);
+	DirectX::SimpleMath::Vector3 prevTopRight = m_worldTopCenter + (m_worldrightDir * effectiveRadius);
+	DirectX::SimpleMath::Vector3 prevTopForward = m_worldTopCenter + (m_worldforwardDir * effectiveRadius);
 
-	DirectX::SimpleMath::Vector3 prevBottomRight = m_worldBottomCenter + (m_worldrightDir * m_radius);
-	DirectX::SimpleMath::Vector3 prevBottomForward = m_worldBottomCenter + (m_worldforwardDir * m_radius);
+	DirectX::SimpleMath::Vector3 prevBottomRight = m_worldBottomCenter + (m_worldrightDir * effectiveRadius);
+	DirectX::SimpleMath::Vector3 prevBottomForward = m_worldBottomCenter + (m_worldforwardDir * effectiveRadius);
 
-	DirectX::SimpleMath::Vector3 prevTopRing = m_worldTopCenter + (m_worldrightDir * m_radius);
-	DirectX::SimpleMath::Vector3 prevBottomRing = m_worldBottomCenter + (m_worldrightDir * m_radius);
+	DirectX::SimpleMath::Vector3 prevTopRing = m_worldTopCenter + (m_worldrightDir * effectiveRadius);
+	DirectX::SimpleMath::Vector3 prevBottomRing = m_worldBottomCenter + (m_worldrightDir * effectiveRadius);
 
 	for (int i = 1; i <= segments; i++)
 	{
@@ -128,46 +132,46 @@ void HEIN::CapsuleColliderComponent::Draw(
 
 		// TOP DOME (Uses +upDir)
 		DirectX::SimpleMath::Vector3 nextTopRight =
-			m_worldTopCenter + (m_worldrightDir * cosArc * m_radius) + (m_worldupDir * sinArc * m_radius);
+			m_worldTopCenter + (m_worldrightDir * cosArc * effectiveRadius) + (m_worldupDir * sinArc * effectiveRadius);
 		gameContext.debugCollisionRenderer->QueueLine(prevTopRight, nextTopRight, debugColor);
 		prevTopRight = nextTopRight;
 
-		DirectX::SimpleMath::Vector3 nextTopForward = 
-			m_worldTopCenter + (m_worldforwardDir * cosArc * m_radius) + (m_worldupDir * sinArc * m_radius);
+		DirectX::SimpleMath::Vector3 nextTopForward =
+			m_worldTopCenter + (m_worldforwardDir * cosArc * effectiveRadius) + (m_worldupDir * sinArc * effectiveRadius);
 		gameContext.debugCollisionRenderer->QueueLine(prevTopForward, nextTopForward, debugColor);
 		prevTopForward = nextTopForward;
 
 		// BOTTOM BOWL (Uses -upDir) 
-		DirectX::SimpleMath::Vector3 nextBottomRight = 
-			m_worldBottomCenter + (m_worldrightDir * cosArc * m_radius) - (m_worldupDir * sinArc * m_radius);
+		DirectX::SimpleMath::Vector3 nextBottomRight =
+			m_worldBottomCenter + (m_worldrightDir * cosArc * effectiveRadius) - (m_worldupDir * sinArc * effectiveRadius);
 		gameContext.debugCollisionRenderer->QueueLine(prevBottomRight, nextBottomRight, debugColor);
 		prevBottomRight = nextBottomRight;
 
 		DirectX::SimpleMath::Vector3 nextBottomForward =
-			m_worldBottomCenter + (m_worldforwardDir * cosArc * m_radius) - (m_worldupDir * sinArc * m_radius);
+			m_worldBottomCenter + (m_worldforwardDir * cosArc * effectiveRadius) - (m_worldupDir * sinArc * effectiveRadius);
 		gameContext.debugCollisionRenderer->QueueLine(prevBottomForward, nextBottomForward, debugColor);
 		prevBottomForward = nextBottomForward;
 
 		// HORIZONTAL RINGS (The "Seams" connecting the domes to the cylinder)
-		DirectX::SimpleMath::Vector3 nextTopRing = 
-			m_worldTopCenter + (m_worldrightDir * cosRing * m_radius) + (m_worldforwardDir * sinRing * m_radius);
+		DirectX::SimpleMath::Vector3 nextTopRing =
+			m_worldTopCenter + (m_worldrightDir * cosRing * effectiveRadius) + (m_worldforwardDir * sinRing * effectiveRadius);
 		gameContext.debugCollisionRenderer->QueueLine(prevTopRing, nextTopRing, debugColor);
 		prevTopRing = nextTopRing;
 
 		DirectX::SimpleMath::Vector3 nextBottomRing =
-			m_worldBottomCenter + (m_worldrightDir * cosRing * m_radius) + (m_worldforwardDir * sinRing * m_radius);
+			m_worldBottomCenter + (m_worldrightDir * cosRing * effectiveRadius) + (m_worldforwardDir * sinRing * effectiveRadius);
 		gameContext.debugCollisionRenderer->QueueLine(prevBottomRing, nextBottomRing, debugColor);
 		prevBottomRing = nextBottomRing;
 	}
 
 	float ringSpacing = 2.0f;
 
-	int numExtraRings = static_cast<int>(m_height / ringSpacing);
+	int numExtraRings = static_cast<int>(effectiveHeight / ringSpacing);
 
 	if (numExtraRings > 0)
 	{
 		// Calculate the exact distance between rings
-		float stepSize = m_height / (numExtraRings + 1);
+		float stepSize = effectiveHeight / (numExtraRings + 1);
 
 		for (int r = 1; r <= numExtraRings; r++)
 		{
@@ -175,7 +179,7 @@ void HEIN::CapsuleColliderComponent::Draw(
 				m_worldBottomCenter + (m_worldupDir * (stepSize * r));
 
 			DirectX::SimpleMath::Vector3 prevRingPoint =
-				ringCenter + (m_worldrightDir * m_radius);
+				ringCenter + (m_worldrightDir * effectiveRadius);
 
 			for (int seg = 1; seg <= segments; seg++)
 			{
@@ -185,8 +189,8 @@ void HEIN::CapsuleColliderComponent::Draw(
 				float sinRing = sin(ringAngle);
 
 				DirectX::SimpleMath::Vector3 nextRingPoint = ringCenter +
-					(m_worldrightDir * cosRing * m_radius) +
-					(m_worldforwardDir * sinRing * m_radius);
+					(m_worldrightDir * cosRing * effectiveRadius) +
+					(m_worldforwardDir * sinRing * effectiveRadius);
 
 				gameContext.debugCollisionRenderer->QueueLine(prevRingPoint, nextRingPoint, debugColor);
 				prevRingPoint = nextRingPoint;
@@ -226,8 +230,9 @@ void HEIN::CapsuleColliderComponent::OnInspectorGUI(GameContext& /*gameContext*/
 
 bool HEIN::CapsuleColliderComponent::IntersectsFrustum(const DirectX::BoundingFrustum& frustum) const
 {
-    DirectX::SimpleMath::Vector3 minPt = DirectX::SimpleMath::Vector3::Min(m_worldTopCenter, m_worldBottomCenter) - DirectX::SimpleMath::Vector3(m_radius, m_radius, m_radius);
-    DirectX::SimpleMath::Vector3 maxPt = DirectX::SimpleMath::Vector3::Max(m_worldTopCenter, m_worldBottomCenter) + DirectX::SimpleMath::Vector3(m_radius, m_radius, m_radius);
+    const float effectiveRadius = GetEffectiveRadius();
+    DirectX::SimpleMath::Vector3 minPt = DirectX::SimpleMath::Vector3::Min(m_worldTopCenter, m_worldBottomCenter) - DirectX::SimpleMath::Vector3(effectiveRadius, effectiveRadius, effectiveRadius);
+    DirectX::SimpleMath::Vector3 maxPt = DirectX::SimpleMath::Vector3::Max(m_worldTopCenter, m_worldBottomCenter) + DirectX::SimpleMath::Vector3(effectiveRadius, effectiveRadius, effectiveRadius);
     DirectX::BoundingBox box;
     box.Center = (minPt + maxPt) * 0.5f;
     box.Extents = (maxPt - minPt) * 0.5f;

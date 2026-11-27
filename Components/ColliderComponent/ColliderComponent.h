@@ -1,21 +1,12 @@
 #pragma once
 #include "Components/IComponent.h"
 #include "DebugingTools/IGizmoEditable.h"
+#include "System/ColliderPrimitives.h"
 #include <cstdint>
 #include <string>
 
 namespace HEIN
 {
-	enum class ColliderShape
-	{
-		Sphere,
-		AABB,
-		OBB,
-		Capsule,
-		Mesh,
-		Terrain
-	};
-
 	// Collision Filtering Layers(using BitWise Shifts)
 	namespace CollisionLayer 
 	{
@@ -35,7 +26,7 @@ namespace HEIN
 
 	class TransformComponent;
 
-	class ColliderComponent : public IComponent, public IGizmoEditable
+	class ColliderComponent : public IComponent, public ICollisionShapeProvider, public IGizmoEditable
 	{
 	protected:
 		
@@ -57,11 +48,8 @@ namespace HEIN
 		uint32_t m_layer = CollisionLayer::Layer_Default;
 		uint32_t m_mask = CollisionLayer::Layer_All;
 
-		std::string m_contactSoundCue = "";
-		uint32_t m_contactSoundLayerMask = CollisionLayer::Layer_None;
-		float m_contactSoundCooldown = 0.18f;
-		float m_contactSoundTimer = 0.0f;
-		bool m_requireOwnerMovementForContactSound = false;
+		ContactAudioState m_contactAudio;
+		ColliderRuntimeModifier m_runtimeModifier;
 
 	public:
 		std::string GetComponentName() const override { return "ColliderComponent"; }
@@ -128,28 +116,21 @@ namespace HEIN
 		void SetCollisionMask(uint32_t mask) { m_mask = mask; }
 		uint32_t GetCollisionMask() const { return m_mask; }
 
-		void SetContactSoundCue(const std::string& cue) { m_contactSoundCue = cue; }
-		const std::string& GetContactSoundCue() const { return m_contactSoundCue; }
+		void SetContactSoundCue(const std::string& cue) { m_contactAudio.cue = cue; }
+		const std::string& GetContactSoundCue() const { return m_contactAudio.cue; }
 
-		void SetContactSoundLayerMask(uint32_t mask) { m_contactSoundLayerMask = mask; }
-		uint32_t GetContactSoundLayerMask() const { return m_contactSoundLayerMask; }
+		void SetContactSoundLayerMask(uint32_t mask) { m_contactAudio.layerMask = mask; }
+		uint32_t GetContactSoundLayerMask() const { return m_contactAudio.layerMask; }
 
-		void SetContactSoundCooldown(float cooldown) { m_contactSoundCooldown = cooldown; }
-		float GetContactSoundCooldown() const { return m_contactSoundCooldown; }
+		void SetContactSoundCooldown(float cooldown) { m_contactAudio.cooldown = cooldown; }
+		float GetContactSoundCooldown() const { return m_contactAudio.cooldown; }
 
-		void SetRequireOwnerMovementForContactSound(bool requireMove) { m_requireOwnerMovementForContactSound = requireMove; }
-		bool RequiresOwnerMovementForContactSound() const { return m_requireOwnerMovementForContactSound; }
+		void SetRequireOwnerMovementForContactSound(bool requireMove) { m_contactAudio.requireOwnerMovement = requireMove; }
+		bool RequiresOwnerMovementForContactSound() const { return m_contactAudio.requireOwnerMovement; }
 
-		void TickContactSoundTimer(float deltaTime)
-		{
-			if (m_contactSoundTimer > 0.0f)
-			{
-				m_contactSoundTimer -= deltaTime;
-				if (m_contactSoundTimer < 0.0f) m_contactSoundTimer = 0.0f;
-			}
-		}
-		bool IsContactSoundReady() const { return m_contactSoundTimer <= 0.0f; }
-		void ResetContactSoundTimer() { m_contactSoundTimer = m_contactSoundCooldown; }
+		void TickContactSoundTimer(float deltaTime) { m_contactAudio.Tick(deltaTime); }
+		bool IsContactSoundReady() const { return m_contactAudio.IsReady(); }
+		void ResetContactSoundTimer() { m_contactAudio.ResetTimer(); }
 
 		bool IsGround() const
 		{
@@ -170,8 +151,35 @@ namespace HEIN
 		virtual bool IntersectsFrustum(const DirectX::BoundingFrustum& /*frustum*/) const { return true; }
 		virtual void ReleaseDebugResources() {}
 
-	protected:
+		void FillCollisionShapeView(CollisionShapeView& outView) const
+		{
+			outView.shape = m_shape;
+			outView.colliderTag = &m_colliderTag;
+			PopulateShapeView(outView);
+		}
 
+		// ICollisionShapeProvider
+		void ResetFrameCollisionFlags() override { m_isCollidingThisFrame = false; }
+		void CollectCollisionShapes(
+			bool isStaticActorBase,
+			float deltaTime,
+			std::vector<CollisionShapeView>& outShapes
+		) override;
+		bool IntersectsAnyFrustum(const DirectX::BoundingFrustum& frustum) const override { return IntersectsFrustum(frustum); }
+		void CollectColliderTags(std::vector<std::string>& outTags) const override;
+		bool TryGetBaseCapsuleMetrics(
+			const std::wstring& /*tag*/,
+			float& /*outHeight*/,
+			float& /*outRadius*/
+		) const override
+		{
+			return false;
+		}
+		bool ApplyRuntimeModifierByTag(const std::wstring& tag, const ColliderRuntimeModifier& mod) override;
+		void ClearRuntimeModifiers() override { m_runtimeModifier = {}; }
+
+	protected:
+		virtual void PopulateShapeView(CollisionShapeView& /*outView*/) const {}
 		DirectX::SimpleMath::Matrix CalculateWorldMatrix();
 	};
 }

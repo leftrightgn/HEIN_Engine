@@ -5,9 +5,134 @@
 #include "../Entities/Actor.h"
 #include <algorithm>
 #include <cmath>
+#include <cstring>
+#include <string>
+#include <unordered_map>
 
 namespace HEIN
 {
+	static std::unordered_map<std::string, std::weak_ptr<MotionDatabase>> s_motionDbCache;
+
+	static void HashBytesFnv1a(uint64_t& h, const void* data, size_t size) noexcept
+	{
+		const uint8_t* bytes = static_cast<const uint8_t*>(data);
+		for (size_t i = 0; i < size; ++i)
+		{
+			h ^= bytes[i];
+			h *= 1099511628211ull;
+		}
+	}
+
+	static void HashFloatFnv1a(uint64_t& h, float v) noexcept
+	{
+		const int32_t q = static_cast<int32_t>(std::lround(v * 1000.0f));
+		HashBytesFnv1a(h, &q, sizeof(q));
+	}
+
+	static std::string BuildMotionDbCacheKey(
+		const AnimatorComponent& animator,
+		const MotionMatchingConfig& config,
+		const DirectX::SimpleMath::Vector3& actorScale
+	)
+	{
+		uint64_t h = 14695981039346656037ull;
+		const size_t boneCount = animator.GetBoneCount();
+		const int rootIdx = animator.GetRootBoneIndex();
+		const SkeletonProfile& profile = animator.GetSkeletonProfile();
+		const std::wstring& boneNameA = config.featureBoneAName.empty() ? profile.leftFoot : config.featureBoneAName;
+		const std::wstring& boneNameB = config.featureBoneBName.empty() ? profile.rightFoot : config.featureBoneBName;
+		const int boneIdxA = animator.GetBoneIndexConst(boneNameA);
+		const int boneIdxB = animator.GetBoneIndexConst(boneNameB);
+
+		HashBytesFnv1a(h, &boneCount, sizeof(boneCount));
+		HashBytesFnv1a(h, &rootIdx, sizeof(rootIdx));
+		HashBytesFnv1a(h, &boneIdxA, sizeof(boneIdxA));
+		HashBytesFnv1a(h, &boneIdxB, sizeof(boneIdxB));
+		HashFloatFnv1a(h, actorScale.x);
+		HashFloatFnv1a(h, actorScale.y);
+		HashFloatFnv1a(h, actorScale.z);
+		HashFloatFnv1a(h, config.sampleRateHz);
+		HashFloatFnv1a(h, config.pastTrajectoryPositionWeight);
+		HashFloatFnv1a(h, config.pastTrajectoryFacingWeight);
+		HashFloatFnv1a(h, config.trajectoryPositionWeight);
+		HashFloatFnv1a(h, config.trajectoryFacingWeight);
+		HashFloatFnv1a(h, config.rootVelocityWeight);
+		HashFloatFnv1a(h, config.bonePositionWeight);
+		HashFloatFnv1a(h, config.boneVelocityWeight);
+
+		const std::string& basePath = animator.GetBaseAnimSetPath();
+		HashBytesFnv1a(h, basePath.data(), basePath.size());
+
+		if (!config.clipEntries.empty())
+		{
+			for (const MotionClipEntry& entry : config.clipEntries)
+			{
+				HashBytesFnv1a(h, entry.clipName.data(), entry.clipName.size());
+				const ClipHandle handle = animator.GetClipHandle(entry.clipName);
+				const float dur = handle.IsValid() ? animator.GetClipDuration(handle) : 0.0f;
+				HashBytesFnv1a(h, &handle.index, sizeof(handle.index));
+				HashFloatFnv1a(h, dur);
+				const uint8_t lp = entry.looping ? 1u : 0u;
+				HashBytesFnv1a(h, &lp, sizeof(lp));
+				HashFloatFnv1a(h, entry.costBias);
+				for (const std::string& t : entry.tags)
+				{
+					HashBytesFnv1a(h, t.data(), t.size());
+				}
+			}
+		}
+		else
+		{
+			// Include current slot mapping hash so overridden or custom per-actor clips never collide.
+			const std::vector<std::string> slotNames = animator.GetClipNames();
+			for (size_t i = 0; i < slotNames.size(); ++i)
+			{
+				HashBytesFnv1a(h, &i, sizeof(i));
+				HashBytesFnv1a(h, slotNames[i].data(), slotNames[i].size());
+				const ClipHandle slotHandle = animator.GetClipHandle(slotNames[i]);
+				const float dur = slotHandle.IsValid() ? animator.GetClipDuration(slotHandle) : 0.0f;
+				HashFloatFnv1a(h, dur);
+			}
+		}
+
+		// Hash sampled pose of Idle (or first valid clip) so different retarget scales or skeletons stay isolated.
+		const ClipHandle sampleClip = animator.GetClipHandle("Idle");
+		if (sampleClip.IsValid() && boneCount > 0)
+		{
+			AnimationPose probePose;
+			probePose.Resize(boneCount);
+			if (animator.SampleClipLocalTRS(sampleClip, 0.0, true, probePose) && probePose.BoneCount() >= boneCount)
+			{
+				const std::vector<int>& parents = animator.GetParentBoneIndices();
+				const int* parentPtr = (parents.size() == boneCount) ? parents.data() : nullptr;
+				if (boneIdxA >= 0)
+				{
+					const DirectX::SimpleMath::Vector3 pA = MotionDatabase::ComputeRootRelativeBonePosition(
+						probePose, parentPtr, boneCount, boneIdxA, rootIdx, actorScale
+					);
+					HashFloatFnv1a(h, pA.x); HashFloatFnv1a(h, pA.y); HashFloatFnv1a(h, pA.z);
+				}
+				if (boneIdxB >= 0)
+				{
+					const DirectX::SimpleMath::Vector3 pB = MotionDatabase::ComputeRootRelativeBonePosition(
+						probePose, parentPtr, boneCount, boneIdxB, rootIdx, actorScale
+					);
+					HashFloatFnv1a(h, pB.x); HashFloatFnv1a(h, pB.y); HashFloatFnv1a(h, pB.z);
+				}
+			}
+		}
+
+		char buf[32] = {};
+		std::snprintf(buf, sizeof(buf), "|%016llx", static_cast<unsigned long long>(h));
+		return config.motionSetPath + "|" + basePath + buf;
+	}
+
+	const MotionDatabase& MotionMatchingPoseSource::EmptyDatabase() noexcept
+	{
+		static const MotionDatabase s_emptyDb;
+		return s_emptyDb;
+	}
+
 	void MotionMatchingPoseSource::SetConfig(const MotionMatchingConfig& config)
 	{
 		m_config = config;
@@ -25,7 +150,26 @@ namespace HEIN
 			}
 		}
 
-		m_database.Build(animator, m_config, m_builtActorScale);
+		const std::string cacheKey = BuildMotionDbCacheKey(animator, m_config, m_builtActorScale);
+		std::shared_ptr<MotionDatabase> resolvedDb;
+		auto cacheIt = s_motionDbCache.find(cacheKey);
+		if (cacheIt != s_motionDbCache.end())
+		{
+			resolvedDb = cacheIt->second.lock();
+		}
+		if (!resolvedDb)
+		{
+			for (auto it = s_motionDbCache.begin(); it != s_motionDbCache.end(); )
+			{
+				if (it->second.expired()) it = s_motionDbCache.erase(it);
+				else ++it;
+			}
+			resolvedDb = std::make_shared<MotionDatabase>();
+			resolvedDb->Build(animator, m_config, m_builtActorScale);
+			s_motionDbCache[cacheKey] = resolvedDb;
+		}
+		m_database = resolvedDb;
+
 		m_searchTimer = m_config.searchInterval;
 		m_prevBonePosA = DirectX::SimpleMath::Vector3::Zero;
 		m_prevBonePosB = DirectX::SimpleMath::Vector3::Zero;
@@ -51,13 +195,13 @@ namespace HEIN
 	)
 	{
 		outCommand = PoseSourceCommand{};
-		if (m_database.IsEmpty()) return;
+		if (!m_database || m_database->IsEmpty()) return;
 
 		DirectX::SimpleMath::Vector3 bonePosA = DirectX::SimpleMath::Vector3::Zero;
 		DirectX::SimpleMath::Vector3 bonePosB = DirectX::SimpleMath::Vector3::Zero;
-		const int boneIdxA = m_database.GetFeatureBoneAIndex();
-		const int boneIdxB = m_database.GetFeatureBoneBIndex();
-		const int rootIdx = m_database.GetRootBoneIndex();
+		const int boneIdxA = m_database->GetFeatureBoneAIndex();
+		const int boneIdxB = m_database->GetFeatureBoneBIndex();
+		const int rootIdx = m_database->GetRootBoneIndex();
 
 		if (context.currentPose && !context.currentPose->IsEmpty() && context.boneCount > 0)
 		{
@@ -113,6 +257,10 @@ namespace HEIN
 		const bool nearClipEnd = (!context.currentClipLooping &&
 			context.currentClipDuration > 0.15f &&
 			context.currentAnimTime >= context.currentClipDuration - clipTailMargin);
+		// Detect when a non-looping clip has reached its final clamped keyframe so searches can never stall
+		const bool atClipEnd = (!context.currentClipLooping &&
+			context.currentClipDuration > 0.15f &&
+			context.currentAnimTime >= context.currentClipDuration - 0.04f);
 		if (context.currentClip != m_lastClipForTailCheck || !nearClipEnd)
 		{
 			m_nearClipEndSearched = false;
@@ -132,6 +280,7 @@ namespace HEIN
 			!m_lastResult.found ||
 			!context.currentClip.IsValid() ||
 			triggerTailSearch ||
+			atClipEnd ||
 			m_searchTimer >= effectiveSearchInterval ||
 			intent.requiredTags != m_lastQueryRequiredTags ||
 			intent.forbiddenTags != m_lastQueryForbiddenTags ||
@@ -215,8 +364,23 @@ namespace HEIN
 		rawQuery[33] = m_currBoneVelB.y;
 		rawQuery[34] = m_currBoneVelB.z;
 
-		// Force fresh transition when approaching end of a long non-looping mocap clip so playback never freezes.
-		m_database.QueryBestMatch(
+		// Exclude dying non-looping clip tails so motion matching always exits cleanly into a live looping clip.
+		const float excludeTailTime = nearClipEnd ? std::max(0.0f, context.currentClipDuration - clipTailMargin) : -1.0f;
+		// Prefer looping idle clips at true standstill with aligned facing so stop/turn clips never ping-pong.
+		const bool atRestVelocity =
+			intent.desiredVelocity.LengthSquared() < 0.01f &&
+			intent.currentVelocity.LengthSquared() < 0.01f;
+		bool facingAligned = true;
+		for (uint8_t k = 0; k < intent.trajectoryCount; ++k)
+		{
+			if (intent.futureTrajectory[k].facing.z < 0.96f)
+			{
+				facingAligned = false;
+				break;
+			}
+		}
+		const float nonLoopingPenalty = (atRestVelocity && facingAligned) ? 0.25f : 0.0f;
+		m_database->QueryBestMatch(
 			rawQuery,
 			intent.requiredTags,
 			intent.forbiddenTags,
@@ -224,7 +388,9 @@ namespace HEIN
 			context.currentAnimTime,
 			nearClipEnd ? 0.0f : m_config.continuingPoseCostBias,
 			nearClipEnd ? 0.0f : m_config.minSameClipJumpDelta,
-			m_lastResult
+			m_lastResult,
+			excludeTailTime,
+			nonLoopingPenalty
 		);
 
 		if (!m_lastResult.found) return;
@@ -247,7 +413,7 @@ namespace HEIN
 		outCommand.blendDuration = m_config.blendDuration;
 		outCommand.seekTime = m_lastResult.time;
 		outCommand.forceRestart = false;
-		outCommand.looping = m_database.GetFrameLooping(m_lastResult.frameIndex);
+		outCommand.looping = m_database->GetFrameLooping(m_lastResult.frameIndex);
 		outCommand.hasCommand = true;
 	}
 }

@@ -20,6 +20,9 @@
 
 namespace DX
 {
+    struct CompactAnimData;
+    struct ModelBindPose;
+
     enum class TranslationRetargetMode
     {
         Animation = 0,          // Raw clip translation on all bones (legacy default)
@@ -45,8 +48,9 @@ namespace DX
         bool IsLooping() const { return m_isLooping; }
         void SetLooping(bool isLooping) { m_isLooping = isLooping; }
 
-        // Get AnimData
-        uint8_t* GetAnimData() { return m_animData.get(); }
+        // Query whether compacted animation data is loaded and its in-memory size
+        bool HasAnimData() const noexcept { return m_animData != nullptr; }
+        size_t GetCompactByteSize() const noexcept { return m_animSize; }
         // Get specified BoneToTrack
         uint32_t GetBoneToTrack(const int& index) { return m_boneToTrack[index]; }
         // Get bone transforms
@@ -106,7 +110,13 @@ namespace DX
             const DirectX::Model& model,
             TranslationRetargetMode retargetMode = TranslationRetargetMode::Animation,
             int rootBoneIndex = -1,
-            std::shared_ptr<const HEIN::SkeletonBindPose> sourceSkeleton = nullptr
+            std::shared_ptr<const HEIN::SkeletonBindPose> sourceSkeleton = nullptr,
+            std::shared_ptr<const HEIN::SkeletonRetargeter> sharedRetargeter = nullptr,
+            bool allowAutoRetarget = true
+        );
+        static std::shared_ptr<const HEIN::SkeletonRetargeter> CreateSharedRetargeter(
+            const DirectX::Model& model,
+            const std::shared_ptr<const HEIN::SkeletonBindPose>& sourceSkeleton
         );
         TranslationRetargetMode GetTranslationRetargetMode() const noexcept { return m_retargetMode; }
         void SetTranslationRetargetMode(TranslationRetargetMode mode) noexcept { m_retargetMode = mode; }
@@ -138,14 +148,15 @@ namespace DX
         double m_endTime;
         // Animation time
         double m_animTime;
-        // Animation data buffer (shared across instances using the same .sdkmesh_anim clip)
-        std::shared_ptr<uint8_t[]> m_animData;
-        // Animation size
+        // Compacted animation data buffer (shared across instances using the same .sdkmesh_anim clip)
+        std::shared_ptr<const CompactAnimData> m_animData;
+        // Compacted animation size in bytes
         size_t  m_animSize;
         // Bone to track conversion array
         std::vector<uint32_t> m_boneToTrack;
-        // Animation bones
-        DirectX::ModelBone::TransformArray  m_animBones;
+        // Lazily allocated scratch transforms (only allocated when legacy Apply() matrix path is invoked)
+        mutable DirectX::ModelBone::TransformArray  m_animBones;
+        mutable size_t m_animBoneCount = 0;
         // Bone number
         int m_boneNumber;
         // Bone transform matrix
@@ -160,10 +171,9 @@ namespace DX
         float m_rootTranslationScale = 1.0f;
         float m_rootNetHorizDisplacement = 0.0f;
         float m_rootHorizSpan = 0.0f;
-        std::vector<DirectX::XMFLOAT3> m_bindTranslations;
-        std::vector<DirectX::XMFLOAT4> m_bindRotations;
-        std::vector<DirectX::XMFLOAT3> m_bindScales;
-        std::unique_ptr<HEIN::SkeletonRetargeter> m_retargeter;
+        // Shared per-model bind pose TRS arrays (avoids duplicating bind transforms per clip)
+        std::shared_ptr<const ModelBindPose> m_bindPose;
+        std::shared_ptr<const HEIN::SkeletonRetargeter> m_retargeter;
         std::vector<uint32_t> m_sourceBoneToTrack;
         uint32_t m_sourceRootTrack = DirectX::ModelBone::c_Invalid;
     };

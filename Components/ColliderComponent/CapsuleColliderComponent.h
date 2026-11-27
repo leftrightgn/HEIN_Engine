@@ -44,6 +44,14 @@ namespace HEIN
 
 		float GetRadius() const { return m_radius; }
 		float GetHeight() const { return m_height; }
+		float GetEffectiveRadius() const noexcept
+		{
+			return m_runtimeModifier.hasOverride ? (m_radius * m_runtimeModifier.radiusScale) : m_radius;
+		}
+		float GetEffectiveHeight() const noexcept
+		{
+			return m_runtimeModifier.hasOverride ? (m_height * m_runtimeModifier.heightScale) : m_height;
+		}
 
 		void SetRadius(float radius) { m_radius = radius; }
 		void SetHeight(float height) { m_height = height; }
@@ -53,15 +61,36 @@ namespace HEIN
 		bool TryGetWorldBounds(DirectX::BoundingBox& outBox) const override
 		{
 			// Include downward ray-ring lookahead pad (0.6m) so CheckCapsuleVsMesh step-snapping is preserved
-			const DirectX::SimpleMath::Vector3 padXZ(m_radius, m_radius, m_radius);
+			const float effectiveRadius = GetEffectiveRadius();
+			const DirectX::SimpleMath::Vector3 padXZ(effectiveRadius, effectiveRadius, effectiveRadius);
 			const DirectX::SimpleMath::Vector3 capMin = DirectX::SimpleMath::Vector3::Min(m_worldTopCenter, m_worldBottomCenter)
-				- DirectX::SimpleMath::Vector3(m_radius, m_radius * 2.0f + 0.6f, m_radius);
+				- DirectX::SimpleMath::Vector3(effectiveRadius, effectiveRadius * 2.0f + 0.6f, effectiveRadius);
 			const DirectX::SimpleMath::Vector3 capMax = DirectX::SimpleMath::Vector3::Max(m_worldTopCenter, m_worldBottomCenter) + padXZ;
 			DirectX::BoundingBox::CreateFromPoints(outBox, capMin, capMax);
 			return true;
 		}
 
+		bool TryGetBaseCapsuleMetrics(
+			const std::wstring& tag,
+			float& outHeight,
+			float& outRadius
+		) const override
+		{
+			if (tag.empty() || m_colliderTag != tag) return false;
+			outHeight = m_height;
+			outRadius = m_radius;
+			return true;
+		}
+
 		bool IntersectsFrustum(const DirectX::BoundingFrustum& frustum) const override;
+
+	protected:
+		void PopulateShapeView(CollisionShapeView& outView) const override
+		{
+			outView.capsule.top = m_worldTopCenter;
+			outView.capsule.bottom = m_worldBottomCenter;
+			outView.capsule.radius = GetEffectiveRadius();
+		}
 	};
 
 

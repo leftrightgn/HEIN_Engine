@@ -68,9 +68,12 @@ namespace HEIN
 			m_boundPoseSourceAnimVersion = 0;
 			m_cachedStanceMaskBoneCount = 0;
 			m_cachedStanceRuleBoneCount = 0;
+			m_cachedStanceFeatherSpine = false;
+			m_cachedStanceRuleFeatherSpine = false;
 			m_hasSmoothedStanceMask = false;
 #if HEIN_WITH_EDITOR
 			m_studio.cachedMaskBoneCount = 0;
+			m_studio.cachedFeatherSpine = false;
 #endif
 
 			const size_t boneCount = targetModel->GetBoneCount();
@@ -546,9 +549,13 @@ namespace HEIN
 		const StancePoseProfile* prof = m_activeStanceProfileId.empty()
 			? nullptr
 			: FindStanceProfile(m_activeStanceProfileId);
-		if (!prof || m_stanceSuppressed)
+		// Yield stance layer during non-locomotion actions unless the profile opts in (e.g. armed carry while jumping).
+		const bool keepStanceForAction = m_keepStanceInAction && prof && prof->applyDuringJump;
+		const bool combatOverlayOrAction = (m_stancePreviewMode == StancePreviewMode::Auto) &&
+			((!m_locomotionDriven && !keepStanceForAction) || m_overlayActive || m_overlayWeight > 0.001f);
+		if (!prof || m_stanceSuppressed || combatOverlayOrAction)
 		{
-			ClearPoseLayer("WeaponStance", snapImmediate ? 0.0f : (m_stanceSuppressed ? 0.10f : 0.16f));
+			ClearPoseLayer("WeaponStance", snapImmediate ? 0.0f : ((m_stanceSuppressed || combatOverlayOrAction) ? 0.10f : 0.16f));
 			return;
 		}
 
@@ -563,6 +570,13 @@ namespace HEIN
 		{
 			targetWalk = 1.0f;
 			targetRun = 1.0f;
+		}
+		else if (m_stancePreviewMode == StancePreviewMode::Auto && keepStanceForAction)
+		{
+			// Hold the feathered Run carry pose (or Idle fallback) while airborne so weapons stay clear of jump arms.
+			const bool hasRunCarry = !prof->run.clipName.empty() && prof->run.weight > 0.001f;
+			targetWalk = hasRunCarry ? 1.0f : 0.0f;
+			targetRun = hasRunCarry ? 1.0f : 0.0f;
 		}
 		else if (m_stancePreviewMode == StancePreviewMode::Auto && m_intent.isGrounded)
 		{
@@ -581,34 +595,68 @@ namespace HEIN
 				hasMoveIntent;
 
 			targetWalk = (hasMoveIntent || horizSpeed > 1.0f) ? std::clamp(horizSpeed / walkRef, 0.0f, 1.0f) : 0.0f;
+			// Leave a walk deadzone above walkRef so steady walking never creeps into the run band.
+			const float runStart = walkRef + (runThresh - walkRef) * 0.45f;
 			targetRun = activeSprint
 				? 1.0f
-				: (hasMoveIntent ? std::clamp((horizSpeed - walkRef) / (runThresh - walkRef), 0.0f, 1.0f) : 0.0f);
+				: (hasMoveIntent ? std::clamp((horizSpeed - runStart) / std::max(0.5f, runThresh - runStart), 0.0f, 1.0f) : 0.0f);
 		}
 
 		if (snapImmediate || deltaTime <= 0.0f || m_stancePreviewMode != StancePreviewMode::Auto)
 		{
 			m_smoothedWalkAlpha = targetWalk;
 			m_smoothedRunAlpha = targetRun;
+			m_stanceBand = (m_smoothedRunAlpha >= 0.5f) ? 2 : ((m_smoothedWalkAlpha >= 0.5f) ? 1 : 0);
 		}
 		else
 		{
 			const float smoothAlpha = 1.0f - std::exp(-10.0f * deltaTime);
 			m_smoothedWalkAlpha += (targetWalk - m_smoothedWalkAlpha) * smoothAlpha;
 			m_smoothedRunAlpha += (targetRun - m_smoothedRunAlpha) * smoothAlpha;
+			// Schmitt-trigger hysteresis prevents rapid Idle <-> Walk <-> Run chatter near speed boundaries.
+			if (m_stanceBand == 2)
+			{
+				if (m_smoothedRunAlpha < 0.40f)
+				{
+					m_stanceBand = (m_smoothedWalkAlpha >= 0.40f) ? 1 : 0;
+				}
+			}
+			else if (m_stanceBand == 1)
+			{
+				if (m_smoothedRunAlpha >= 0.60f)
+				{
+					m_stanceBand = 2;
+				}
+				else if (m_smoothedWalkAlpha < 0.35f)
+				{
+					m_stanceBand = 0;
+				}
+			}
+			else
+			{
+				if (m_smoothedRunAlpha >= 0.60f)
+				{
+					m_stanceBand = 2;
+				}
+				else if (m_smoothedWalkAlpha >= 0.55f)
+				{
+					m_stanceBand = 1;
+				}
+			}
 		}
 
 		// Select active clip, weight, and interpolated bone angle tweaks for current speed band.
 		const std::string& idleClip = prof->idle.clipName;
 		const std::string& walkClip = (!prof->walk.clipName.empty() && HasAnimation(prof->walk.clipName))
 			? prof->walk.clipName
-			: idleClip;
+			: ((prof->walk.weight > 0.001f) ? idleClip : prof->walk.clipName);
+		const std::string& runFallback = !walkClip.empty() ? walkClip : idleClip;
 		const std::string& runClip = (!prof->run.clipName.empty() && HasAnimation(prof->run.clipName))
 			? prof->run.clipName
-			: walkClip;
-		const std::string& selectedClip = (m_smoothedRunAlpha >= 0.5f)
+			: ((prof->run.weight > 0.001f) ? runFallback : prof->run.clipName);
+		const std::string& selectedClip = (m_stanceBand == 2)
 			? runClip
-			: ((m_smoothedWalkAlpha >= 0.5f) ? walkClip : idleClip);
+			: ((m_stanceBand == 1) ? walkClip : idleClip);
 
 		const StanceClipRule* matchedRule = FindMatchingStanceRule(*prof, GetCurrentAnimationName());
 
@@ -621,7 +669,7 @@ namespace HEIN
 
 		if (selectedClip.empty() || !HasAnimation(selectedClip) || desiredWeight <= 0.001f)
 		{
-			ClearPoseLayer("WeaponStance", snapImmediate ? 0.0f : 0.15f);
+			ClearPoseLayer("WeaponStance", snapImmediate ? 0.0f : 0.18f);
 			return;
 		}
 
@@ -650,9 +698,9 @@ namespace HEIN
 			m_smoothedMeshSpaceWeight += (targetMeshSpaceWeight - m_smoothedMeshSpaceWeight) * msAlpha;
 		}
 
-		const StancePoseState& activeState = (m_smoothedRunAlpha >= 0.5f)
+		const StancePoseState& activeState = (m_stanceBand == 2)
 			? prof->run
-			: ((m_smoothedWalkAlpha >= 0.5f) ? prof->walk : prof->idle);
+			: ((m_stanceBand == 1) ? prof->walk : prof->idle);
 		const bool activeFreeze = (matchedRule && matchedRule->overrideFreeze)
 			? matchedRule->freezeClip
 			: activeState.freezeClip;
@@ -685,7 +733,8 @@ namespace HEIN
 
 		const bool ruleHasSplit = (matchedRule && matchedRule->overrideSplitBone);
 		const bool singleStaticSplit = (idleBone == walkBone && walkBone == runBone && !ruleHasSplit);
-		if (singleStaticSplit && (snapImmediate || !m_hasSmoothedStanceMask))
+		const bool canUseUnfeatheredSubtree = singleStaticSplit && !prof->featherSpine;
+		if (canUseUnfeatheredSubtree && (snapImmediate || !m_hasSmoothedStanceMask))
 		{
 			ClearPoseLayerCustomMask("WeaponStance");
 			m_hasSmoothedStanceMask = false;
@@ -698,22 +747,27 @@ namespace HEIN
 				if (m_cachedStanceMaskBoneCount != boneCount ||
 					m_cachedStanceIdleBone != idleBone ||
 					m_cachedStanceWalkBone != walkBone ||
-					m_cachedStanceRunBone != runBone)
+					m_cachedStanceRunBone != runBone ||
+					m_cachedStanceFeatherSpine != prof->featherSpine)
 				{
-					BuildSubtreeMaskAsset(idleBone, "WeaponStance_IdleMask", m_stanceIdleMask);
-					BuildSubtreeMaskAsset(walkBone, "WeaponStance_WalkMask", m_stanceWalkMask);
-					BuildSubtreeMaskAsset(runBone, "WeaponStance_RunMask", m_stanceRunMask);
+					BuildStanceMaskAsset(idleBone, prof->featherSpine, "WeaponStance_IdleMask", m_stanceIdleMask);
+					BuildStanceMaskAsset(walkBone, prof->featherSpine, "WeaponStance_WalkMask", m_stanceWalkMask);
+					BuildStanceMaskAsset(runBone, prof->featherSpine, "WeaponStance_RunMask", m_stanceRunMask);
 					m_cachedStanceIdleBone = idleBone;
 					m_cachedStanceWalkBone = walkBone;
 					m_cachedStanceRunBone = runBone;
 					m_cachedStanceMaskBoneCount = boneCount;
+					m_cachedStanceFeatherSpine = prof->featherSpine;
 				}
 				if (ruleHasSplit &&
-					(m_cachedStanceRuleBoneCount != boneCount || m_cachedStanceRuleBone != matchedRule->splitBone))
+					(m_cachedStanceRuleBoneCount != boneCount ||
+					m_cachedStanceRuleBone != matchedRule->splitBone ||
+					m_cachedStanceRuleFeatherSpine != prof->featherSpine))
 				{
-					BuildSubtreeMaskAsset(matchedRule->splitBone, "WeaponStance_RuleMask", m_stanceRuleMask);
+					BuildStanceMaskAsset(matchedRule->splitBone, prof->featherSpine, "WeaponStance_RuleMask", m_stanceRuleMask);
 					m_cachedStanceRuleBone = matchedRule->splitBone;
 					m_cachedStanceRuleBoneCount = boneCount;
+					m_cachedStanceRuleFeatherSpine = prof->featherSpine;
 				}
 
 				if (m_stanceIdleMask.boneWeights.size() == boneCount &&
@@ -759,7 +813,7 @@ namespace HEIN
 						}
 					}
 
-					if (singleStaticSplit && maxMaskDiff <= 0.005f)
+					if (canUseUnfeatheredSubtree && maxMaskDiff <= 0.005f)
 					{
 						ClearPoseLayerCustomMask("WeaponStance");
 						m_hasSmoothedStanceMask = false;
@@ -1072,6 +1126,9 @@ namespace HEIN
 				PoseLayer& layer = m_poseLayers[li];
 				if (layer.clip == nullptr)
 				{
+					layer.prevClip = nullptr;
+					layer.clipBlendTimer = 0.0f;
+					layer.clipBlendDuration = 0.0f;
 					layer.currentWeight = 0.0f;
 					layer.targetWeight = 0.0f;
 					continue;
@@ -1135,6 +1192,49 @@ namespace HEIN
 					: layer.playbackTime;
 				const bool sampleLoop = layer.freezePlayback ? false : layer.looping;
 				layer.clip->SampleLocalTRSAtTime(*rawModel, sampleTime, sampleLoop, boneCount, m_poseLayerSamplePose.localBones.data());
+				// Crossfade smoothly from outgoing clip inside the layer so stance switches never snap.
+				if (layer.prevClip != nullptr && layer.clipBlendDuration > 0.0001f)
+				{
+					layer.clipBlendTimer += std::max(0.0f, deltaTime);
+					const float rawT = std::clamp(layer.clipBlendTimer / layer.clipBlendDuration, 0.0f, 1.0f);
+					if (rawT >= 1.0f)
+					{
+						layer.prevClip = nullptr;
+						layer.clipBlendTimer = 0.0f;
+						layer.clipBlendDuration = 0.0f;
+					}
+					else
+					{
+						const double prevEnd = layer.prevClip->GetEndTime();
+						if (!layer.prevFreezePlayback && deltaTime > 0.0f && prevEnd > 0.0001)
+						{
+							layer.prevPlaybackTime += static_cast<double>(deltaTime);
+							if (layer.prevLooping)
+							{
+								layer.prevPlaybackTime = std::fmod(layer.prevPlaybackTime, prevEnd);
+								if (layer.prevPlaybackTime < 0.0)
+								{
+									layer.prevPlaybackTime += prevEnd;
+								}
+							}
+							else if (layer.prevPlaybackTime > prevEnd)
+							{
+								layer.prevPlaybackTime = prevEnd;
+							}
+						}
+						const double prevSampleTime = layer.prevFreezePlayback
+							? std::clamp(layer.prevFrozenTime, 0.0, std::max(0.0, prevEnd))
+							: layer.prevPlaybackTime;
+						const bool prevSampleLoop = layer.prevFreezePlayback ? false : layer.prevLooping;
+						if (m_poseLayerPrevPose.BoneCount() != boneCount)
+						{
+							m_poseLayerPrevPose.Resize(boneCount);
+						}
+						layer.prevClip->SampleLocalTRSAtTime(*rawModel, prevSampleTime, prevSampleLoop, boneCount, m_poseLayerPrevPose.localBones.data());
+						const float smoothT = rawT * rawT * (3.0f - 2.0f * rawT);
+						PoseBlender::BlendPose(m_poseLayerPrevPose, m_poseLayerSamplePose, smoothT, m_poseLayerSamplePose);
+					}
+				}
 				if (layer.isAdditive)
 				{
 					layer.clip->SampleLocalTRSAtTime(*rawModel, 0.0, false, boneCount, m_poseLayerRefPose.localBones.data());
@@ -1569,6 +1669,7 @@ namespace HEIN
 		m_additiveRefPose.Resize(boneCount);
 		m_additiveDeltaPose.Resize(boneCount);
 		m_poseLayerSamplePose.Resize(boneCount);
+		m_poseLayerPrevPose.Resize(boneCount);
 		m_poseLayerRefPose.Resize(boneCount);
 		m_poseLayerDeltaPose.Resize(boneCount);
 		m_finalPose.Resize(boneCount);
@@ -1604,7 +1705,14 @@ namespace HEIN
 		}
 	}
 
-	void AnimatorComponent::LoadAnimationInternal(const std::string& name, const wchar_t* animPath, bool isBaseSetClip)
+	void AnimatorComponent::LoadAnimationInternal(
+		const std::string& name,
+		const wchar_t* animPath,
+		bool isBaseSetClip,
+		bool deferSlotRebuild,
+		const std::shared_ptr<const SkeletonRetargeter>& sharedRetargeter,
+		bool allowAutoRetarget
+	)
 	{
 		if (!animPath || animPath[0] == L'\0') return;
 
@@ -1630,7 +1738,9 @@ namespace HEIN
 				*rawModel,
 				m_translationRetargetMode,
 				GetRootBoneIndex(),
-				isBaseSetClip ? m_baseAnimSetSourceSkeleton : nullptr
+				isBaseSetClip ? m_baseAnimSetSourceSkeleton : nullptr,
+				isBaseSetClip ? sharedRetargeter : nullptr,
+				allowAutoRetarget
 			);
 
 			const bool wasCurrent = (m_currentAnimation != nullptr && m_animations.find(name) != m_animations.end() && m_currentAnimation == m_animations[name].get());
@@ -1660,7 +1770,10 @@ namespace HEIN
 			{
 				m_additiveAnimation = m_animations[name].get();
 			}
-			RebuildClipSlots();
+			if (!deferSlotRebuild)
+			{
+				RebuildClipSlots();
+			}
 		}
 		catch (const std::exception& e)
 		{
@@ -1719,6 +1832,14 @@ namespace HEIN
 					StringUtils::ToWString(srcSkeletonPath)
 				);
 			}
+			// Build shared cross-skeleton retargeter once per AnimSet rather than rebuilding 250+ times per actor
+			std::shared_ptr<const SkeletonRetargeter> sharedRetargeter;
+			bool allowAutoRetarget = true;
+			if (m_baseAnimSetSourceSkeleton != nullptr)
+			{
+				sharedRetargeter = DX::AnimationSDKMESH::CreateSharedRetargeter(*targetModel->GetModel(), m_baseAnimSetSourceSkeleton);
+				allowAutoRetarget = false;
+			}
 			const char* arrayKey = setData.contains("animations") ? "animations" : (setData.contains("Animations") ? "Animations" : nullptr);
 			if (arrayKey && setData[arrayKey].is_array())
 			{
@@ -1729,10 +1850,11 @@ namespace HEIN
 					const std::string animRelPath = entry.value("Path", entry.value("path", std::string()));
 					if (!animName.empty() && !animRelPath.empty())
 					{
-						LoadAnimationInternal(animName, StringUtils::ToWString(animRelPath).c_str(), true);
+						LoadAnimationInternal(animName, StringUtils::ToWString(animRelPath).c_str(), true, true, sharedRetargeter, allowAutoRetarget);
 					}
 				}
 			}
+			RebuildClipSlots();
 		}
 		catch (const std::exception& e)
 		{
@@ -1775,6 +1897,12 @@ namespace HEIN
 					{
 						layer.clip = nullptr;
 					}
+					if (layer.prevClip == animIt->second.get())
+					{
+						layer.prevClip = nullptr;
+						layer.clipBlendTimer = 0.0f;
+						layer.clipBlendDuration = 0.0f;
+					}
 				}
 				m_animations.erase(animIt);
 			}
@@ -1795,7 +1923,7 @@ namespace HEIN
 		}
 		for (const auto& pair : m_animationPaths)
 		{
-			LoadAnimationInternal(pair.first, pair.second.c_str(), false);
+			LoadAnimationInternal(pair.first, pair.second.c_str(), false, true);
 		}
 
 		if (m_currentAnimation == nullptr)
@@ -1814,6 +1942,9 @@ namespace HEIN
 		for (auto& layer : m_poseLayers)
 		{
 			layer.clip = FindAnimationWithPrefix(layer.clipName);
+			layer.prevClip = nullptr;
+			layer.clipBlendTimer = 0.0f;
+			layer.clipBlendDuration = 0.0f;
 			layer.maskDirty = true;
 		}
 		m_inertializer.Reset();
@@ -1887,6 +2018,12 @@ namespace HEIN
 				{
 					layer.clip = nullptr;
 					layer.targetWeight = 0.0f;
+				}
+				if (layer.prevClip == it->second.get())
+				{
+					layer.prevClip = nullptr;
+					layer.clipBlendTimer = 0.0f;
+					layer.clipBlendDuration = 0.0f;
 				}
 			}
 			m_animations.erase(it);
@@ -2405,6 +2542,65 @@ namespace HEIN
 		);
 	}
 
+	void AnimatorComponent::BuildStanceMaskAsset(
+		HumanoidBone splitBone,
+		bool featherSpine,
+		const std::string& maskAssetName,
+		BoneMaskAsset& outMask
+	) const
+	{
+		BuildSubtreeMaskAsset(splitBone, maskAssetName, outMask);
+		if (!featherSpine || splitBone != HumanoidBone::Spine || outMask.boneWeights.empty())
+		{
+			return;
+		}
+		const SkinnedModelComponent* targetModel = ResolveTargetModel();
+		const DirectX::Model* rawModel = targetModel ? targetModel->GetModel() : nullptr;
+		if (!rawModel || rawModel->bones.empty())
+		{
+			return;
+		}
+		const size_t boneCount = std::min(rawModel->bones.size(), outMask.boneWeights.size());
+		const SkeletonProfile& skel = targetModel->GetSkeletonProfile();
+		auto setBoneWeight = [&](HumanoidBone bone, float weight)
+		{
+			const int idx = targetModel->GetBoneIndexConst(skel.GetBone(bone));
+			if (idx >= 0 && static_cast<size_t>(idx) < boneCount)
+			{
+				outMask.boneWeights[static_cast<size_t>(idx)] = weight;
+			}
+		};
+		// Taper influence up the spine so base locomotion keeps natural torso lean while shoulders and arms lock 100%.
+		setBoneWeight(HumanoidBone::Spine, 0.15f);
+		setBoneWeight(HumanoidBone::Spine1, 0.35f);
+		setBoneWeight(HumanoidBone::Spine2, 0.60f);
+
+		// Keep neck, head, and head descendants mostly following base locomotion turn and bounce.
+		int headRootIdx = targetModel->GetBoneIndexConst(skel.GetBone(HumanoidBone::Neck));
+		if (headRootIdx < 0)
+		{
+			headRootIdx = targetModel->GetBoneIndexConst(skel.GetBone(HumanoidBone::Head));
+		}
+		if (headRootIdx >= 0 && static_cast<size_t>(headRootIdx) < boneCount)
+		{
+			const std::vector<int>& parents = targetModel->GetParentBoneIndices();
+			const bool useCachedParents = (parents.size() == rawModel->bones.size());
+			for (size_t i = 0; i < boneCount; ++i)
+			{
+				int curr = static_cast<int>(i);
+				while (curr >= 0 && static_cast<size_t>(curr) < rawModel->bones.size())
+				{
+					if (curr == headRootIdx)
+					{
+						outMask.boneWeights[i] = 0.15f;
+						break;
+					}
+					curr = useCachedParents ? parents[static_cast<size_t>(curr)] : rawModel->bones[static_cast<size_t>(curr)].parentIndex;
+				}
+			}
+		}
+	}
+
 	void AnimatorComponent::RebuildOverlayMask(HumanoidBone splitBone)
 	{
 		m_overlaySplitBone = splitBone;
@@ -2601,6 +2797,9 @@ namespace HEIN
 		for (auto& layer : m_poseLayers)
 		{
 			layer.clip = FindAnimationWithPrefix(layer.clipName);
+			layer.prevClip = nullptr;
+			layer.clipBlendTimer = 0.0f;
+			layer.clipBlendDuration = 0.0f;
 		}
 	}
 
@@ -2636,6 +2835,26 @@ namespace HEIN
 			{
 				const bool clipChanged = (existing.clip != resolvedClip);
 				const bool maskChanged = (existing.splitBone != splitBone) || (existing.maskName != maskName);
+				if (clipChanged)
+				{
+					// Snapshot outgoing clip so the layer smoothly crossfades instead of snapping on switch.
+					if (blendDuration > 0.0001f && existing.clip != nullptr && existing.currentWeight > 0.001f)
+					{
+						existing.prevClip = existing.clip;
+						existing.prevPlaybackTime = existing.playbackTime;
+						existing.prevLooping = existing.looping;
+						existing.prevFreezePlayback = existing.freezePlayback;
+						existing.prevFrozenTime = existing.frozenTime;
+						existing.clipBlendTimer = 0.0f;
+						existing.clipBlendDuration = blendDuration;
+					}
+					else
+					{
+						existing.prevClip = nullptr;
+						existing.clipBlendTimer = 0.0f;
+						existing.clipBlendDuration = 0.0f;
+					}
+				}
 				existing.clipName = clipName;
 				existing.clip = resolvedClip;
 				existing.looping = looping;
@@ -2656,6 +2875,12 @@ namespace HEIN
 				if (clipChanged || forceRestart)
 				{
 					existing.playbackTime = 0.0;
+					if (forceRestart && !clipChanged)
+					{
+						existing.prevClip = nullptr;
+						existing.clipBlendTimer = 0.0f;
+						existing.clipBlendDuration = 0.0f;
+					}
 				}
 				if (existing.priority != priority)
 				{
@@ -3713,6 +3938,8 @@ namespace HEIN
 						poseEdited = true;
 					}
 					if (ImGui::Checkbox("Is Additive", &prof.isAdditive)) poseEdited = true;
+					if (ImGui::Checkbox("Feather Spine", &prof.featherSpine)) poseEdited = true;
+					if (ImGui::Checkbox("Apply During Jump", &prof.applyDuringJump)) poseEdited = true;
 					if (ImGui::DragFloat("Walk Ref Speed", &prof.walkRefSpeed, 0.25f, 0.5f, 60.0f)) poseEdited = true;
 					if (ImGui::DragFloat("Run Speed Threshold", &prof.runSpeedThreshold, 0.5f, 0.5f, 100.0f)) poseEdited = true;
 					if (ImGui::SliderFloat("Auto-Release Angle", &prof.meshSpaceMaxTwistDeg, 0.0f, 180.0f, "%.0f deg")) poseEdited = true;
@@ -4093,11 +4320,14 @@ namespace HEIN
 				? matchedRule->splitBone
 				: ResolveEffectiveSplitBone(*activeProfile, effectiveState);
 
-			if (m_studio.cachedMaskBone != effSplitBone || m_studio.cachedMaskBoneCount != boneCount)
+			if (m_studio.cachedMaskBone != effSplitBone ||
+				m_studio.cachedMaskBoneCount != boneCount ||
+				m_studio.cachedFeatherSpine != activeProfile->featherSpine)
 			{
-				BuildSubtreeMaskAsset(effSplitBone, "StudioStanceMask", m_studio.stanceMask);
+				BuildStanceMaskAsset(effSplitBone, activeProfile->featherSpine, "StudioStanceMask", m_studio.stanceMask);
 				m_studio.cachedMaskBone = effSplitBone;
 				m_studio.cachedMaskBoneCount = boneCount;
+				m_studio.cachedFeatherSpine = activeProfile->featherSpine;
 			}
 			hasPreviewMask = (m_studio.stanceMask.boneWeights.size() == boneCount);
 
@@ -4685,6 +4915,11 @@ namespace HEIN
 					}
 				}
 				ImGui::Checkbox("Is Additive", &prof->isAdditive);
+				if (ImGui::Checkbox("Feather Spine", &prof->featherSpine))
+				{
+					m_studio.cachedMaskBoneCount = 0;
+				}
+				ImGui::Checkbox("Apply During Jump", &prof->applyDuringJump);
 				ImGui::DragFloat("Walk Ref Speed", &prof->walkRefSpeed, 0.25f, 0.5f, 60.0f);
 				ImGui::DragFloat("Run Speed Threshold", &prof->runSpeedThreshold, 0.5f, 0.5f, 100.0f);
 				ImGui::SliderFloat("Auto-Release Angle", &prof->meshSpaceMaxTwistDeg, 0.0f, 180.0f, "%.0f deg");

@@ -29,5 +29,11 @@ namespace HEIN
 
 		bool GetHeightAtPosition(float worldX, float worldZ, float& outHeight, DirectX::SimpleMath::Vector3& outNormal);
 		bool GetCellAtPosition(float worldX, float worldZ, int& outCol, int& outRow);
+
+	protected:
+		void PopulateShapeView(CollisionShapeView& outView) const override
+		{
+			outView.terrainCollider = const_cast<TerrainColliderComponent*>(this);
+		}
 	};
 }

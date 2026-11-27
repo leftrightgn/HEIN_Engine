@@ -44,9 +44,15 @@ DirectX::SimpleMath::Matrix HEIN::ColliderComponent::CalculateWorldMatrix()
 		m_transform = GetOwner()->GetComponent<TransformComponent>();
 	}
 
+	DirectX::SimpleMath::Vector3 effectiveOffset = m_offset;
+	if (m_runtimeModifier.hasOverride)
+	{
+		effectiveOffset += m_runtimeModifier.offsetDelta;
+	}
+
 	DirectX::SimpleMath::Matrix localOffset =
 		DirectX::SimpleMath::Matrix::CreateFromQuaternion(m_rotationOffset) * 
-		DirectX::SimpleMath::Matrix::CreateTranslation(m_offset);
+		DirectX::SimpleMath::Matrix::CreateTranslation(effectiveOffset);
 
 	if (m_useManualMatrix)
 	{
@@ -61,6 +67,55 @@ DirectX::SimpleMath::Matrix HEIN::ColliderComponent::CalculateWorldMatrix()
 	}
 
 	return finalMatrix;
+}
+
+void HEIN::ColliderComponent::CollectCollisionShapes(
+	bool isStaticActorBase,
+	float deltaTime,
+	std::vector<CollisionShapeView>& outShapes
+)
+{
+	const bool effectiveEnabled = m_isEnabled && (!m_runtimeModifier.hasOverride || m_runtimeModifier.enabled);
+	if (!effectiveEnabled) return;
+
+	TickContactSoundTimer(deltaTime);
+	SyncColliderState();
+
+	CollisionShapeView view;
+	view.owner = GetOwner();
+	view.sourceComponent = this;
+	view.contactAudio = &m_contactAudio;
+	view.colliderTag = &m_colliderTag;
+	view.shape = m_shape;
+	view.layer = m_layer;
+	view.mask = m_mask;
+	view.isTrigger = m_isTrigger;
+	view.isStaticNonTrigger = !m_isTrigger && isStaticActorBase;
+	view.collidingFlag = &m_isCollidingThisFrame;
+	view.hasFiniteBounds = TryGetWorldBounds(view.worldBounds);
+	if (view.hasFiniteBounds)
+	{
+		view.minX = view.worldBounds.Center.x - view.worldBounds.Extents.x;
+		view.maxX = view.worldBounds.Center.x + view.worldBounds.Extents.x;
+	}
+	PopulateShapeView(view);
+	outShapes.push_back(view);
+}
+
+void HEIN::ColliderComponent::CollectColliderTags(std::vector<std::string>& outTags) const
+{
+	if (!m_colliderTag.empty())
+	{
+		outTags.push_back(StringUtils::ToString(m_colliderTag));
+	}
+}
+
+bool HEIN::ColliderComponent::ApplyRuntimeModifierByTag(const std::wstring& tag, const ColliderRuntimeModifier& mod)
+{
+	if (tag.empty() || m_colliderTag != tag) return false;
+	m_runtimeModifier = mod;
+	m_runtimeModifier.hasOverride = true;
+	return true;
 }
 
 #if HEIN_WITH_EDITOR
@@ -189,21 +244,21 @@ void HEIN::ColliderComponent::OnInspectorGUI(GameContext& /*gameContext*/)
         if (ImGui::TreeNode("Contact Audio Settings"))
         {
             char cueBuffer[256];
-            strncpy_s(cueBuffer, m_contactSoundCue.c_str(), sizeof(cueBuffer));
+            strncpy_s(cueBuffer, m_contactAudio.cue.c_str(), sizeof(cueBuffer));
             if (ImGui::InputText("Contact Sound Cue", cueBuffer, sizeof(cueBuffer)))
             {
-                m_contactSoundCue = cueBuffer;
+                m_contactAudio.cue = cueBuffer;
             }
-            ImGui::DragFloat("Contact Cooldown (s)", &m_contactSoundCooldown, 0.01f, 0.0f, 5.0f);
-            ImGui::Checkbox("Require Owner Movement", &m_requireOwnerMovementForContactSound);
+            ImGui::DragFloat("Contact Cooldown (s)", &m_contactAudio.cooldown, 0.01f, 0.0f, 5.0f);
+            ImGui::Checkbox("Require Owner Movement", &m_contactAudio.requireOwnerMovement);
 
             auto DrawContactMaskBit = [&](const char* name, uint32_t bit)
             {
-                bool enabled = (m_contactSoundLayerMask & bit) != 0;
+                bool enabled = (m_contactAudio.layerMask & bit) != 0;
                 if (ImGui::Checkbox(name, &enabled))
                 {
-                    if (enabled) m_contactSoundLayerMask |= bit;
-                    else m_contactSoundLayerMask &= ~bit;
+                    if (enabled) m_contactAudio.layerMask |= bit;
+                    else m_contactAudio.layerMask &= ~bit;
                 }
             };
             DrawContactMaskBit("Sound on Default", CollisionLayer::Layer_Default);
@@ -326,12 +381,12 @@ nlohmann::json HEIN::ColliderComponent::Serialize()
     data["Enabled"] = m_isEnabled;
     data["Layer"] = m_layer;
     data["Mask"] = m_mask;
-    if (!m_contactSoundCue.empty())
+    if (!m_contactAudio.cue.empty())
     {
-        data["ContactSoundCue"] = m_contactSoundCue;
-        data["ContactSoundLayerMask"] = m_contactSoundLayerMask;
-        data["ContactSoundCooldown"] = m_contactSoundCooldown;
-        data["RequireMovementForContactSound"] = m_requireOwnerMovementForContactSound;
+        data["ContactSoundCue"] = m_contactAudio.cue;
+        data["ContactSoundLayerMask"] = m_contactAudio.layerMask;
+        data["ContactSoundCooldown"] = m_contactAudio.cooldown;
+        data["RequireMovementForContactSound"] = m_contactAudio.requireOwnerMovement;
     }
     return data;
 }
@@ -359,19 +414,19 @@ void HEIN::ColliderComponent::Deserialize(const nlohmann::json& data)
     if (data.contains("Mask")) m_mask = data["Mask"];
     if (data.contains("ContactSoundCue") && data["ContactSoundCue"].is_string())
     {
-        m_contactSoundCue = data["ContactSoundCue"].get<std::string>();
+        m_contactAudio.cue = data["ContactSoundCue"].get<std::string>();
     }
     if (data.contains("ContactSoundLayerMask") && data["ContactSoundLayerMask"].is_number_unsigned())
     {
-        m_contactSoundLayerMask = data["ContactSoundLayerMask"].get<uint32_t>();
+        m_contactAudio.layerMask = data["ContactSoundLayerMask"].get<uint32_t>();
     }
     if (data.contains("ContactSoundCooldown") && data["ContactSoundCooldown"].is_number())
     {
-        m_contactSoundCooldown = data["ContactSoundCooldown"].get<float>();
+        m_contactAudio.cooldown = data["ContactSoundCooldown"].get<float>();
     }
     if (data.contains("RequireMovementForContactSound") && data["RequireMovementForContactSound"].is_boolean())
     {
-        m_requireOwnerMovementForContactSound = data["RequireMovementForContactSound"].get<bool>();
+        m_contactAudio.requireOwnerMovement = data["RequireMovementForContactSound"].get<bool>();
     }
 }
 

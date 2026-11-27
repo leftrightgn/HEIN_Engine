@@ -62,6 +62,12 @@ namespace HEIN
 		}
 		bool IntersectsFrustum(const DirectX::BoundingFrustum& frustum) const override;
 		void ReleaseDebugResources() override;
+
+	protected:
+		void PopulateShapeView(CollisionShapeView& outView) const override
+		{
+			outView.meshCollider = const_cast<MeshColliderComponent*>(this);
+		}
 	};
 }
 

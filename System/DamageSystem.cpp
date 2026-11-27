@@ -19,8 +19,8 @@ namespace HEIN
 
 void HEIN::DamageSystem::HandlTriggerHit(const HEIN::TriggerEventPayLoad& payLoad, HEIN::ActorManager& actorManager)
 {
-	HEIN::Actor* actorA = payLoad.triggerA->GetOwner();
-	HEIN::Actor* actorB = payLoad.triggerB->GetOwner();
+	HEIN::Actor* actorA = payLoad.actorA ? payLoad.actorA : (payLoad.triggerA ? payLoad.triggerA->GetOwner() : nullptr);
+	HEIN::Actor* actorB = payLoad.actorB ? payLoad.actorB : (payLoad.triggerB ? payLoad.triggerB->GetOwner() : nullptr);
 
 	if (actorA == nullptr || actorB == nullptr) return;
 

@@ -10,13 +10,57 @@
 #include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <cstdint>
+#include <cwctype>
 #include <fstream>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 
 using namespace DX;
 using namespace DirectX;
+
+namespace DX
+{
+    struct QuantizedQuat48
+    {
+        // High bit of packed[0] and packed[1] encodes the 2-bit dropped largest-component index (0..3);
+        // lower 15 bits per word store signed values in [-1/sqrt(2), +1/sqrt(2)].
+        uint16_t packed[3] = {};
+    };
+    static_assert(sizeof(QuantizedQuat48) == 6, "Smallest-three packed quaternion must be 6 bytes");
+
+    struct CompactBoneTrack
+    {
+        DirectX::XMFLOAT3 constT = { 0.0f, 0.0f, 0.0f };
+        DirectX::XMFLOAT4 constQ = { 0.0f, 0.0f, 0.0f, 1.0f };
+        DirectX::XMFLOAT3 constS = { 1.0f, 1.0f, 1.0f };
+        uint32_t transOffset = UINT32_MAX; // UINT32_MAX => constant track (0 per-frame bytes)
+        uint32_t rotOffset = UINT32_MAX;   // UINT32_MAX => constant track (0 per-frame bytes)
+        uint32_t scaleOffset = UINT32_MAX; // UINT32_MAX => constant track (0 per-frame bytes)
+    };
+
+    struct CompactAnimData
+    {
+        uint32_t numFrames = 0;
+        uint32_t numKeys = 0;
+        uint32_t fps = 30;
+        size_t compactBytes = 0;
+        std::vector<std::string> frameNames;
+        std::vector<CompactBoneTrack> tracks;
+        std::vector<DirectX::XMFLOAT3> animTranslations;
+        std::vector<QuantizedQuat48> animRotations;
+        std::vector<DirectX::XMFLOAT3> animScales;
+    };
+
+    struct ModelBindPose
+    {
+        std::vector<DirectX::XMFLOAT3> translations;
+        std::vector<DirectX::XMFLOAT4> rotations;
+        std::vector<DirectX::XMFLOAT3> scales;
+    };
+}
 
 //--------------------------------------------------------------------------------------
 // DirectX SDK SDKMESH animation
@@ -65,22 +109,218 @@ namespace
 
 #pragma pack(pop)
 
-    struct CachedAnimData
+    static constexpr float kInvSqrt2 = 0.7071067811865475244f;
+    static constexpr float kQuat15Max = 32767.0f;
+
+    std::unordered_map<std::wstring, std::weak_ptr<DX::CompactAnimData>> s_animCache;
+
+    struct CachedBindPoseEntry
     {
-        std::unique_ptr<uint8_t[]> buffer;
-        size_t size = 0;
+        std::weak_ptr<DX::ModelBindPose> pose;
+        size_t boneCount = 0;
+        uint64_t hash = 0;
     };
 
-    std::unordered_map<std::wstring, std::weak_ptr<CachedAnimData>> s_animCache;
+    std::unordered_map<const DirectX::ModelBone*, CachedBindPoseEntry> s_bindPoseCache;
 
-    inline XMVECTOR SanitizeQuaternion(const XMFLOAT4& raw, const XMFLOAT4& fallback) noexcept
+    uint64_t ComputeModelBindPoseHash(const DirectX::Model& model) noexcept
+    {
+        uint64_t h = 14695981039346656037ull;
+        auto mixBytes = [&h](const void* data, size_t byteCount) noexcept
+        {
+            const uint8_t* ptr = static_cast<const uint8_t*>(data);
+            for (size_t i = 0; i < byteCount; ++i)
+            {
+                h ^= ptr[i];
+                h *= 1099511628211ull;
+            }
+        };
+        const size_t boneCount = model.bones.size();
+        mixBytes(&boneCount, sizeof(boneCount));
+        for (size_t i = 0; i < boneCount; ++i)
+        {
+            const std::wstring& name = model.bones[i].name;
+            mixBytes(name.data(), name.size() * sizeof(wchar_t));
+            DirectX::XMFLOAT4X4 matF;
+            XMStoreFloat4x4(&matF, model.boneMatrices[i]);
+            mixBytes(&matF, sizeof(matF));
+        }
+        return h;
+    }
+
+    std::shared_ptr<const DX::ModelBindPose> GetOrBuildModelBindPose(const DirectX::Model& model)
+    {
+        const DirectX::ModelBone* key = model.bones.data();
+        const size_t boneCount = model.bones.size();
+        const uint64_t hash = ComputeModelBindPoseHash(model);
+
+        auto it = s_bindPoseCache.find(key);
+        if (it != s_bindPoseCache.end())
+        {
+            if (auto locked = it->second.pose.lock())
+            {
+                if (it->second.boneCount == boneCount && it->second.hash == hash)
+                {
+                    return locked;
+                }
+            }
+        }
+
+        for (auto cleanIt = s_bindPoseCache.begin(); cleanIt != s_bindPoseCache.end(); )
+        {
+            if (cleanIt->second.pose.expired())
+            {
+                cleanIt = s_bindPoseCache.erase(cleanIt);
+            }
+            else
+            {
+                ++cleanIt;
+            }
+        }
+
+        auto pose = std::make_shared<DX::ModelBindPose>();
+        pose->scales.resize(boneCount, DirectX::XMFLOAT3(1.0f, 1.0f, 1.0f));
+        pose->rotations.resize(boneCount, DirectX::XMFLOAT4(0.0f, 0.0f, 0.0f, 1.0f));
+        pose->translations.resize(boneCount, DirectX::XMFLOAT3(0.0f, 0.0f, 0.0f));
+        for (size_t i = 0; i < boneCount; ++i)
+        {
+            XMVECTOR bindScale, bindRot, bindTrans;
+            if (XMMatrixDecompose(&bindScale, &bindRot, &bindTrans, model.boneMatrices[i]))
+            {
+                XMStoreFloat3(&pose->scales[i], bindScale);
+                XMStoreFloat4(&pose->rotations[i], XMQuaternionNormalize(bindRot));
+                XMStoreFloat3(&pose->translations[i], bindTrans);
+            }
+        }
+
+        s_bindPoseCache[key] = CachedBindPoseEntry{ pose, boneCount, hash };
+        return pose;
+    }
+
+    // Smallest-Three 48-bit quaternion packing: stores the 2-bit dominant axis index and three 15-bit components in [-1/sqrt(2), +1/sqrt(2)].
+    inline DX::QuantizedQuat48 EncodeQuat48(const XMFLOAT4& raw) noexcept
+    {
+        float q[4] = { raw.x, raw.y, raw.z, raw.w };
+        const float lenSq = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
+        if (lenSq > 1e-8f)
+        {
+            const float invLen = 1.0f / std::sqrt(lenSq);
+            q[0] *= invLen;
+            q[1] *= invLen;
+            q[2] *= invLen;
+            q[3] *= invLen;
+        }
+        else
+        {
+            q[0] = 0.0f; q[1] = 0.0f; q[2] = 0.0f; q[3] = 1.0f;
+        }
+
+        uint32_t maxIdx = 0;
+        float maxAbs = std::abs(q[0]);
+        for (uint32_t i = 1; i < 4; ++i)
+        {
+            const float a = std::abs(q[i]);
+            if (a > maxAbs)
+            {
+                maxAbs = a;
+                maxIdx = i;
+            }
+        }
+        if (q[maxIdx] < 0.0f)
+        {
+            q[0] = -q[0];
+            q[1] = -q[1];
+            q[2] = -q[2];
+            q[3] = -q[3];
+        }
+
+        uint16_t u[3] = {};
+        uint32_t outSlot = 0;
+        for (uint32_t i = 0; i < 4; ++i)
+        {
+            if (i == maxIdx) continue;
+            const float norm01 = std::clamp((q[i] / kInvSqrt2) * 0.5f + 0.5f, 0.0f, 1.0f);
+            const int qi = std::clamp(static_cast<int>(std::lround(norm01 * kQuat15Max)), 0, 32767);
+            u[outSlot++] = static_cast<uint16_t>(qi);
+        }
+
+        DX::QuantizedQuat48 result;
+        result.packed[0] = static_cast<uint16_t>(u[0] | ((maxIdx & 1u) << 15));
+        result.packed[1] = static_cast<uint16_t>(u[1] | (((maxIdx >> 1) & 1u) << 15));
+        result.packed[2] = u[2];
+        return result;
+    }
+
+    inline XMVECTOR DecodeQuat48(const DX::QuantizedQuat48& qq) noexcept
+    {
+        const uint32_t maxIdx = ((qq.packed[0] >> 15) & 1u) | (((qq.packed[1] >> 15) & 1u) << 1);
+        const float c[3] =
+        {
+            ((static_cast<float>(qq.packed[0] & 0x7FFFu) / kQuat15Max) * 2.0f - 1.0f) * kInvSqrt2,
+            ((static_cast<float>(qq.packed[1] & 0x7FFFu) / kQuat15Max) * 2.0f - 1.0f) * kInvSqrt2,
+            ((static_cast<float>(qq.packed[2] & 0x7FFFu) / kQuat15Max) * 2.0f - 1.0f) * kInvSqrt2
+        };
+        const float sumSq = c[0] * c[0] + c[1] * c[1] + c[2] * c[2];
+        const float missing = std::sqrt((std::max)(0.0f, 1.0f - sumSq));
+
+        float out[4] = {};
+        uint32_t srcSlot = 0;
+        for (uint32_t i = 0; i < 4; ++i)
+        {
+            out[i] = (i == maxIdx) ? missing : c[srcSlot++];
+        }
+        return XMVectorSet(out[0], out[1], out[2], out[3]);
+    }
+
+    inline XMFLOAT3 ExtractTrackTranslationFloat(const DX::CompactAnimData& anim, uint32_t trackIndex, uint32_t key) noexcept
+    {
+        const DX::CompactBoneTrack& tr = anim.tracks[trackIndex];
+        if (tr.transOffset == UINT32_MAX)
+        {
+            return tr.constT;
+        }
+        return anim.animTranslations[static_cast<size_t>(tr.transOffset) + key];
+    }
+
+    inline XMVECTOR SampleTrackTranslation(const DX::CompactAnimData& anim, uint32_t trackIndex, uint32_t key) noexcept
+    {
+        const DX::CompactBoneTrack& tr = anim.tracks[trackIndex];
+        if (tr.transOffset == UINT32_MAX)
+        {
+            return XMLoadFloat3(&tr.constT);
+        }
+        return XMLoadFloat3(&anim.animTranslations[static_cast<size_t>(tr.transOffset) + key]);
+    }
+
+    inline XMVECTOR SampleTrackRotation(const DX::CompactAnimData& anim, uint32_t trackIndex, uint32_t key) noexcept
+    {
+        const DX::CompactBoneTrack& tr = anim.tracks[trackIndex];
+        if (tr.rotOffset == UINT32_MAX)
+        {
+            return XMLoadFloat4(&tr.constQ);
+        }
+        return DecodeQuat48(anim.animRotations[static_cast<size_t>(tr.rotOffset) + key]);
+    }
+
+    inline XMVECTOR SampleTrackScale(const DX::CompactAnimData& anim, uint32_t trackIndex, uint32_t key) noexcept
+    {
+        const DX::CompactBoneTrack& tr = anim.tracks[trackIndex];
+        if (tr.scaleOffset == UINT32_MAX)
+        {
+            return XMLoadFloat3(&tr.constS);
+        }
+        return XMLoadFloat3(&anim.animScales[static_cast<size_t>(tr.scaleOffset) + key]);
+    }
+
+    inline XMFLOAT4 SanitizeQuaternionFloat(const XMFLOAT4& raw, const XMFLOAT4& fallback) noexcept
     {
         if (std::isfinite(raw.x) && std::isfinite(raw.y) && std::isfinite(raw.z) && std::isfinite(raw.w))
         {
             const float lenSq = raw.x * raw.x + raw.y * raw.y + raw.z * raw.z + raw.w * raw.w;
             if (lenSq > 1e-6f && lenSq < 1e4f)
             {
-                return XMQuaternionNormalize(XMLoadFloat4(&raw));
+                const float invLen = 1.0f / std::sqrt(lenSq);
+                return XMFLOAT4(raw.x * invLen, raw.y * invLen, raw.z * invLen, raw.w * invLen);
             }
         }
         if (std::isfinite(fallback.x) && std::isfinite(fallback.y) && std::isfinite(fallback.z) && std::isfinite(fallback.w))
@@ -88,24 +328,36 @@ namespace
             const float fbLenSq = fallback.x * fallback.x + fallback.y * fallback.y + fallback.z * fallback.z + fallback.w * fallback.w;
             if (fbLenSq > 1e-6f && fbLenSq < 1e4f)
             {
-                return XMQuaternionNormalize(XMLoadFloat4(&fallback));
+                const float invLen = 1.0f / std::sqrt(fbLenSq);
+                return XMFLOAT4(fallback.x * invLen, fallback.y * invLen, fallback.z * invLen, fallback.w * invLen);
             }
         }
-        return XMQuaternionIdentity();
+        return XMFLOAT4(0.0f, 0.0f, 0.0f, 1.0f);
     }
 
-    inline XMVECTOR SanitizeVector3(const XMFLOAT3& raw, const XMFLOAT3& fallback) noexcept
+    inline XMFLOAT3 SanitizeVector3Float(const XMFLOAT3& raw, const XMFLOAT3& fallback) noexcept
     {
         if (std::isfinite(raw.x) && std::isfinite(raw.y) && std::isfinite(raw.z) &&
             std::abs(raw.x) < 1e5f && std::abs(raw.y) < 1e5f && std::abs(raw.z) < 1e5f)
         {
-            return XMLoadFloat3(&raw);
+            return raw;
         }
         if (std::isfinite(fallback.x) && std::isfinite(fallback.y) && std::isfinite(fallback.z))
         {
-            return XMLoadFloat3(&fallback);
+            return fallback;
         }
-        return XMVectorZero();
+        return XMFLOAT3(0.0f, 0.0f, 0.0f);
+    }
+
+    std::wstring ToLowerWideAsciiOrLocale(const wchar_t* s)
+    {
+        if (!s) return std::wstring();
+        std::wstring out(s);
+        for (wchar_t& ch : out)
+        {
+            ch = std::towlower(ch);
+        }
+        return out;
     }
 
     // Detect whether same-name rigs (e.g. UE4 3-spine vs UE5 5-spine) differ in hierarchy or rest pose and still need model-space retargeting.
@@ -200,12 +452,18 @@ HRESULT AnimationSDKMESH::Load(_In_z_ const wchar_t* fileName)
         c = towlower(c);
     }
 
-    auto cachedEntry = s_animCache[cacheKey].lock();
-    if (cachedEntry && cachedEntry->buffer && cachedEntry->size > 0)
+    auto cacheIt = s_animCache.find(cacheKey);
+    if (cacheIt != s_animCache.end())
     {
-        m_animData = std::shared_ptr<uint8_t[]>(cachedEntry, cachedEntry->buffer.get());
-        m_animSize = cachedEntry->size;
-        return S_OK;
+        if (auto cachedEntry = cacheIt->second.lock())
+        {
+            if (cachedEntry->numKeys > 0 && cachedEntry->numFrames > 0)
+            {
+                m_animData = cachedEntry;
+                m_animSize = cachedEntry->compactBytes;
+                return S_OK;
+            }
+        }
     }
 
     // Declare file stream
@@ -224,7 +482,7 @@ HRESULT AnimationSDKMESH::Load(_In_z_ const wchar_t* fileName)
     if (length > UINT32_MAX)
         return HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE);
 
-    // Allocate memory area to read file
+    // Allocate temporary file read buffer (freed immediately after compact packing)
     std::unique_ptr<uint8_t[]> blob(new (std::nothrow) uint8_t[size_t(length)]);
     if (!blob)
         return E_OUTOFMEMORY;
@@ -258,26 +516,192 @@ HRESULT AnimationSDKMESH::Load(_In_z_ const wchar_t* fileName)
     if (dataSize > uint64_t(length))
         return HRESULT_FROM_WIN32(ERROR_HANDLE_EOF);
 
-    // Resolve frame data pointers once on load so the buffer can be safely shared across instances
-    SDKANIMATION_FRAME_DATA* frameData = reinterpret_cast<SDKANIMATION_FRAME_DATA*>(blob.get() + header->AnimationDataOffset);
-    for (size_t j = 0; j < header->NumFrames; ++j)
+    const uint32_t numFrames = header->NumFrames;
+    const uint32_t numKeys = header->NumAnimationKeys;
+    const SDKANIMATION_FRAME_DATA* frameData = reinterpret_cast<const SDKANIMATION_FRAME_DATA*>(blob.get() + header->AnimationDataOffset);
+
+    auto compact = std::make_shared<DX::CompactAnimData>();
+    compact->numFrames = numFrames;
+    compact->numKeys = numKeys;
+    compact->fps = header->AnimationFPS;
+    compact->frameNames.resize(numFrames);
+    compact->tracks.resize(numFrames);
+
+    std::vector<XMFLOAT3> tmpT(numKeys);
+    std::vector<XMFLOAT4> tmpQ(numKeys);
+    std::vector<XMFLOAT3> tmpS(numKeys);
+    const XMFLOAT3 zeroT(0.0f, 0.0f, 0.0f);
+    const XMFLOAT4 idQ(0.0f, 0.0f, 0.0f, 1.0f);
+    const XMFLOAT3 oneS(1.0f, 1.0f, 1.0f);
+
+    static constexpr float kConstPosEps = 1e-3f;
+    static constexpr float kConstScaleEps = 1e-3f;
+    static constexpr float kConstRotMinDot = 0.999999f;
+
+    for (uint32_t j = 0; j < numFrames; ++j)
     {
         uint64_t offset = sizeof(SDKANIMATION_FILE_HEADER) + frameData[j].DataOffset;
-        uint64_t end = offset + sizeof(SDKANIMATION_DATA) * uint64_t(header->NumAnimationKeys);
+        uint64_t end = offset + sizeof(SDKANIMATION_DATA) * uint64_t(numKeys);
         if (end > UINT32_MAX || end > uint64_t(length))
             return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
 
-        frameData[j].pAnimationData = reinterpret_cast<SDKANIMATION_DATA*>(blob.get() + offset);
+        const SDKANIMATION_DATA* srcKeys = reinterpret_cast<const SDKANIMATION_DATA*>(blob.get() + offset);
+        const char* rawName = frameData[j].FrameName;
+        size_t nameLen = 0;
+        while (nameLen < MAX_FRAME_NAME && rawName[nameLen] != '\0')
+        {
+            ++nameLen;
+        }
+        compact->frameNames[j].assign(rawName, nameLen);
+
+        tmpT[0] = SanitizeVector3Float(srcKeys[0].Translation, zeroT);
+        tmpQ[0] = SanitizeQuaternionFloat(srcKeys[0].Orientation, idQ);
+        tmpS[0] = SanitizeVector3Float(srcKeys[0].Scaling, oneS);
+
+        bool tConst = true;
+        bool rConst = true;
+        bool sConst = true;
+        for (uint32_t k = 1; k < numKeys; ++k)
+        {
+            const XMFLOAT3 tk = SanitizeVector3Float(srcKeys[k].Translation, tmpT[k - 1]);
+            const XMFLOAT4 qk = SanitizeQuaternionFloat(srcKeys[k].Orientation, tmpQ[k - 1]);
+            const XMFLOAT3 sk = SanitizeVector3Float(srcKeys[k].Scaling, tmpS[k - 1]);
+            tmpT[k] = tk;
+            tmpQ[k] = qk;
+            tmpS[k] = sk;
+
+            if (tConst && (
+                std::abs(tk.x - tmpT[0].x) > kConstPosEps ||
+                std::abs(tk.y - tmpT[0].y) > kConstPosEps ||
+                std::abs(tk.z - tmpT[0].z) > kConstPosEps))
+            {
+                tConst = false;
+            }
+            if (sConst && (
+                std::abs(sk.x - tmpS[0].x) > kConstScaleEps ||
+                std::abs(sk.y - tmpS[0].y) > kConstScaleEps ||
+                std::abs(sk.z - tmpS[0].z) > kConstScaleEps))
+            {
+                sConst = false;
+            }
+            if (rConst)
+            {
+                const float dot = std::abs(qk.x * tmpQ[0].x + qk.y * tmpQ[0].y + qk.z * tmpQ[0].z + qk.w * tmpQ[0].w);
+                if (dot < kConstRotMinDot)
+                {
+                    rConst = false;
+                }
+            }
+        }
+
+        DX::CompactBoneTrack& dstTrack = compact->tracks[j];
+        dstTrack.constT = tmpT[0];
+        dstTrack.constQ = tmpQ[0];
+        dstTrack.constS = tmpS[0];
+
+        if (!tConst)
+        {
+            dstTrack.transOffset = static_cast<uint32_t>(compact->animTranslations.size());
+            compact->animTranslations.insert(compact->animTranslations.end(), tmpT.begin(), tmpT.end());
+        }
+        if (!rConst)
+        {
+            dstTrack.rotOffset = static_cast<uint32_t>(compact->animRotations.size());
+            compact->animRotations.reserve(compact->animRotations.size() + numKeys);
+            for (uint32_t k = 0; k < numKeys; ++k)
+            {
+                compact->animRotations.push_back(EncodeQuat48(tmpQ[k]));
+            }
+        }
+        if (!sConst)
+        {
+            dstTrack.scaleOffset = static_cast<uint32_t>(compact->animScales.size());
+            compact->animScales.insert(compact->animScales.end(), tmpS.begin(), tmpS.end());
+        }
     }
 
-    auto newEntry = std::make_shared<CachedAnimData>();
-    newEntry->buffer = std::move(blob);
-    newEntry->size = static_cast<size_t>(length);
-    s_animCache[cacheKey] = newEntry;
+    compact->frameNames.shrink_to_fit();
+    compact->tracks.shrink_to_fit();
+    compact->animTranslations.shrink_to_fit();
+    compact->animRotations.shrink_to_fit();
+    compact->animScales.shrink_to_fit();
 
-    m_animData = std::shared_ptr<uint8_t[]>(newEntry, newEntry->buffer.get());
-    m_animSize = newEntry->size;
+    size_t bytes = sizeof(DX::CompactAnimData);
+    bytes += compact->frameNames.capacity() * sizeof(std::string);
+    for (const std::string& fn : compact->frameNames)
+    {
+        bytes += fn.capacity();
+    }
+    bytes += compact->tracks.capacity() * sizeof(DX::CompactBoneTrack);
+    bytes += compact->animTranslations.capacity() * sizeof(XMFLOAT3);
+    bytes += compact->animRotations.capacity() * sizeof(DX::QuantizedQuat48);
+    bytes += compact->animScales.capacity() * sizeof(XMFLOAT3);
+    compact->compactBytes = bytes;
+
+    for (auto cleanIt = s_animCache.begin(); cleanIt != s_animCache.end(); )
+    {
+        if (cleanIt->second.expired())
+        {
+            cleanIt = s_animCache.erase(cleanIt);
+        }
+        else
+        {
+            ++cleanIt;
+        }
+    }
+    s_animCache[cacheKey] = compact;
+
+    m_animData = compact;
+    m_animSize = compact->compactBytes;
     return S_OK;
+}
+
+std::shared_ptr<const HEIN::SkeletonRetargeter> AnimationSDKMESH::CreateSharedRetargeter(
+    const DirectX::Model& model,
+    const std::shared_ptr<const HEIN::SkeletonBindPose>& sourceSkeleton
+)
+{
+    if (model.bones.empty() || !sourceSkeleton || sourceSkeleton->boneNames.empty())
+    {
+        return nullptr;
+    }
+
+    std::unordered_set<std::wstring> sourceBoneSet;
+    sourceBoneSet.reserve(sourceSkeleton->boneNames.size());
+    for (const std::wstring& sname : sourceSkeleton->boneNames)
+    {
+        if (!sname.empty())
+        {
+            sourceBoneSet.insert(ToLowerWideAsciiOrLocale(sname.c_str()));
+        }
+    }
+
+    size_t directHumanoidMatches = 0;
+    for (const DirectX::ModelBone& bone : model.bones)
+    {
+        if (bone.name.empty() || _wcsicmp(bone.name.c_str(), L"RootNode") == 0) continue;
+        if (sourceBoneSet.find(ToLowerWideAsciiOrLocale(bone.name.c_str())) != sourceBoneSet.end())
+        {
+            ++directHumanoidMatches;
+        }
+    }
+
+    const HEIN::SkeletonBindPose targetBind = HEIN::SkeletonRetargeter::BuildBindPoseFromModel(model);
+    const HEIN::SkeletonProfile srcProfile = HEIN::SkeletonProfile::AutoDetectFromBoneNames(sourceSkeleton->boneNames);
+    const HEIN::SkeletonProfile dstProfile = HEIN::SkeletonProfile::AutoDetectFromBoneNames(targetBind.boneNames);
+    const bool shouldRetarget = (directHumanoidMatches < 6) ||
+        NeedsCrossSkeletonRetarget(*sourceSkeleton, targetBind, srcProfile, dstProfile);
+    if (!shouldRetarget)
+    {
+        return nullptr;
+    }
+
+    auto retargeter = std::make_shared<HEIN::SkeletonRetargeter>();
+    if (!retargeter->Build(*sourceSkeleton, targetBind, srcProfile, dstProfile))
+    {
+        return nullptr;
+    }
+    return retargeter;
 }
 
 // Bind model and bones
@@ -285,7 +709,9 @@ bool AnimationSDKMESH::Bind(
     const Model& model,
     TranslationRetargetMode retargetMode,
     int rootBoneIndex,
-    std::shared_ptr<const HEIN::SkeletonBindPose> sourceSkeleton
+    std::shared_ptr<const HEIN::SkeletonBindPose> sourceSkeleton,
+    std::shared_ptr<const HEIN::SkeletonRetargeter> sharedRetargeter,
+    bool allowAutoRetarget
 )
 {
     assert(m_animData && m_animSize > 0);
@@ -298,14 +724,13 @@ bool AnimationSDKMESH::Bind(
     m_sourceBoneToTrack.clear();
     m_sourceRootTrack = ModelBone::c_Invalid;
 
-    const SDKANIMATION_FILE_HEADER* header = reinterpret_cast<const SDKANIMATION_FILE_HEADER*>(m_animData.get());
-    assert(header->Version == SDKMESH_FILE_VERSION);
-    const SDKANIMATION_FRAME_DATA* frameData = reinterpret_cast<const SDKANIMATION_FRAME_DATA*>(m_animData.get() + header->AnimationDataOffset);
+    const DX::CompactAnimData* anim = m_animData.get();
+    assert(anim != nullptr);
 
-    if (header->NumAnimationKeys > 0 && header->AnimationFPS > 0)
+    if (anim->numKeys > 0 && anim->fps > 0)
     {
         // Calculate animation end time
-        m_endTime = static_cast<float>(header->NumAnimationKeys) / static_cast<float>(header->AnimationFPS);
+        m_endTime = static_cast<float>(anim->numKeys) / static_cast<float>(anim->fps);
     }
     else
     {
@@ -313,51 +738,35 @@ bool AnimationSDKMESH::Bind(
         m_endTime = 0.0f;
     }
 
-    m_boneToTrack.resize(model.bones.size());
-    for (uint32_t& it : m_boneToTrack)
+    m_boneToTrack.assign(model.bones.size(), ModelBone::c_Invalid);
+
+    // Hash frame track names once in lowercase so bone mapping across 250+ clips avoids O(F * B) string scans
+    std::unordered_map<std::wstring, uint32_t> frameNameToTrack;
+    frameNameToTrack.reserve(anim->numFrames);
+    for (size_t j = 0; j < anim->frameNames.size(); ++j)
     {
-        it = ModelBone::c_Invalid;
+        if (anim->frameNames[j].empty()) continue;
+        wchar_t frameName[MAX_FRAME_NAME] = {};
+        MultiByteToWideChar(CP_UTF8, 0, anim->frameNames[j].c_str(), -1, frameName, MAX_FRAME_NAME);
+        if (frameName[0] != L'\0')
+        {
+            frameNameToTrack[ToLowerWideAsciiOrLocale(frameName)] = static_cast<uint32_t>(j);
+        }
     }
 
     bool result = false;
-    size_t directHumanoidMatches = 0;
-
-    for (size_t j = 0; j < header->NumFrames; ++j)
+    for (size_t count = 0; count < model.bones.size(); ++count)
     {
-        wchar_t frameName[MAX_FRAME_NAME] = {};
-        MultiByteToWideChar(CP_UTF8, 0, frameData[j].FrameName, -1, frameName, MAX_FRAME_NAME);
-
-        size_t count = 0;
-        for (const DirectX::ModelBone& it : model.bones)
+        const auto it = frameNameToTrack.find(ToLowerWideAsciiOrLocale(model.bones[count].name.c_str()));
+        if (it != frameNameToTrack.end())
         {
-            if (_wcsicmp(frameName, it.name.c_str()) == 0)
-            {
-                m_boneToTrack[count] = static_cast<uint32_t>(j);
-                result = true;
-                if (frameName[0] != L'\0' && _wcsicmp(frameName, L"RootNode") != 0)
-                {
-                    ++directHumanoidMatches;
-                }
-                break;
-            }
-            count++;
+            m_boneToTrack[count] = it->second;
+            result = true;
         }
     }
 
-    // Cache each target bone's bind TRS so non-root bones keep the target skeleton's exact proportions
-    m_bindScales.resize(model.bones.size(), DirectX::XMFLOAT3(1.0f, 1.0f, 1.0f));
-    m_bindRotations.resize(model.bones.size(), DirectX::XMFLOAT4(0.0f, 0.0f, 0.0f, 1.0f));
-    m_bindTranslations.resize(model.bones.size(), DirectX::XMFLOAT3(0.0f, 0.0f, 0.0f));
-    for (size_t i = 0; i < model.bones.size(); ++i)
-    {
-        XMVECTOR bindScale, bindRot, bindTrans;
-        if (XMMatrixDecompose(&bindScale, &bindRot, &bindTrans, model.boneMatrices[i]))
-        {
-            XMStoreFloat3(&m_bindScales[i], bindScale);
-            XMStoreFloat4(&m_bindRotations[i], XMQuaternionNormalize(bindRot));
-            XMStoreFloat3(&m_bindTranslations[i], bindTrans);
-        }
-    }
+    // Share one ModelBindPose across every clip bound to this skeleton instead of cloning bind arrays per clip
+    m_bindPose = GetOrBuildModelBindPose(model);
 
     // Resolve the root/pelvis bone index used to scale whole-body vertical/root motion
     m_rootBoneIndex = -1;
@@ -436,17 +845,17 @@ bool AnimationSDKMESH::Bind(
     // Compare total bound child bone lengths between target bind pose and source clip so crouch/jump start poses never skew root scale
     double targetLenSum = 0.0;
     double sourceLenSum = 0.0;
-    if (header->NumAnimationKeys > 0)
+    if (anim->numKeys > 0 && m_bindPose)
     {
         for (size_t i = 0; i < model.bones.size(); ++i)
         {
             if (static_cast<int>(i) == m_rootBoneIndex) continue;
             if (model.bones[i].parentIndex == DirectX::ModelBone::c_Invalid) continue;
             const uint32_t track = m_boneToTrack[i];
-            if (track == DirectX::ModelBone::c_Invalid) continue;
+            if (track == DirectX::ModelBone::c_Invalid || track >= anim->tracks.size()) continue;
 
-            const XMFLOAT3& bt = m_bindTranslations[i];
-            const XMFLOAT3& st = frameData[track].pAnimationData[0].Translation;
+            const XMFLOAT3& bt = m_bindPose->translations[i];
+            const XMFLOAT3& st = anim->tracks[track].constT;
             const float targetLen = std::sqrt(bt.x * bt.x + bt.y * bt.y + bt.z * bt.z);
             const float sourceLen = std::sqrt(st.x * st.x + st.y * st.y + st.z * st.z);
             targetLenSum += static_cast<double>(targetLen);
@@ -462,43 +871,32 @@ bool AnimationSDKMESH::Bind(
         m_rootTranslationScale = 1.0f;
     }
 
-    // Activate generic runtime cross-skeleton retargeting when rigs differ in naming, spine topology, or rest-pose limb alignment.
-    if (sourceSkeleton != nullptr && !sourceSkeleton->boneNames.empty())
+    // Reuse prebuilt shared retargeter when provided, otherwise auto-build only when allowed.
+    std::shared_ptr<const HEIN::SkeletonRetargeter> resolvedRetargeter = sharedRetargeter;
+    if (resolvedRetargeter == nullptr && allowAutoRetarget && sourceSkeleton != nullptr && !sourceSkeleton->boneNames.empty())
     {
-        const HEIN::SkeletonBindPose targetBind = HEIN::SkeletonRetargeter::BuildBindPoseFromModel(model);
-        const HEIN::SkeletonProfile srcProfile = HEIN::SkeletonProfile::AutoDetectFromBoneNames(sourceSkeleton->boneNames);
-        const HEIN::SkeletonProfile dstProfile = HEIN::SkeletonProfile::AutoDetectFromBoneNames(targetBind.boneNames);
-        const bool shouldRetarget = (directHumanoidMatches < 6) ||
-            NeedsCrossSkeletonRetarget(*sourceSkeleton, targetBind, srcProfile, dstProfile);
-        if (shouldRetarget)
+        resolvedRetargeter = CreateSharedRetargeter(model, sourceSkeleton);
+    }
+    if (resolvedRetargeter != nullptr)
+    {
+        const HEIN::SkeletonBindPose& srcBind = resolvedRetargeter->GetSourceBindPose();
+        m_sourceBoneToTrack.assign(srcBind.boneNames.size(), ModelBone::c_Invalid);
+        for (size_t s = 0; s < srcBind.boneNames.size(); ++s)
         {
-            auto retargeter = std::make_unique<HEIN::SkeletonRetargeter>();
-            if (retargeter->Build(*sourceSkeleton, targetBind, srcProfile, dstProfile))
+            const auto it = frameNameToTrack.find(ToLowerWideAsciiOrLocale(srcBind.boneNames[s].c_str()));
+            if (it != frameNameToTrack.end())
             {
-                m_sourceBoneToTrack.assign(sourceSkeleton->boneNames.size(), ModelBone::c_Invalid);
-                for (size_t j = 0; j < header->NumFrames; ++j)
-                {
-                    wchar_t frameName[MAX_FRAME_NAME] = {};
-                    MultiByteToWideChar(CP_UTF8, 0, frameData[j].FrameName, -1, frameName, MAX_FRAME_NAME);
-                    for (size_t s = 0; s < sourceSkeleton->boneNames.size(); ++s)
-                    {
-                        if (_wcsicmp(frameName, sourceSkeleton->boneNames[s].c_str()) == 0)
-                        {
-                            m_sourceBoneToTrack[s] = static_cast<uint32_t>(j);
-                            break;
-                        }
-                    }
-                }
-                const int srcRootIdx = retargeter->GetSourceRootBoneIndex();
-                if (srcRootIdx >= 0 && static_cast<size_t>(srcRootIdx) < m_sourceBoneToTrack.size())
-                {
-                    m_sourceRootTrack = m_sourceBoneToTrack[static_cast<size_t>(srcRootIdx)];
-                }
-                m_rootTranslationScale = retargeter->GetHipHeightScale();
-                m_retargeter = std::move(retargeter);
-                result = true;
+                m_sourceBoneToTrack[s] = it->second;
             }
         }
+        const int srcRootIdx = resolvedRetargeter->GetSourceRootBoneIndex();
+        if (srcRootIdx >= 0 && static_cast<size_t>(srcRootIdx) < m_sourceBoneToTrack.size())
+        {
+            m_sourceRootTrack = m_sourceBoneToTrack[static_cast<size_t>(srcRootIdx)];
+        }
+        m_rootTranslationScale = resolvedRetargeter->GetHipHeightScale();
+        m_retargeter = std::move(resolvedRetargeter);
+        result = true;
     }
 
     // Measure raw horizontal root travel across the clip so stationary sway clips keep hips unlocked.
@@ -513,32 +911,31 @@ bool AnimationSDKMESH::Bind(
     {
         dispRootTrack = m_boneToTrack[static_cast<size_t>(m_rootBoneIndex)];
     }
-    if (dispRootTrack != DirectX::ModelBone::c_Invalid && header->NumAnimationKeys >= 2)
+    if (dispRootTrack != DirectX::ModelBone::c_Invalid && dispRootTrack < anim->tracks.size() && anim->numKeys >= 2)
     {
-        const SDKANIMATION_DATA* keys = frameData[dispRootTrack].pAnimationData;
-        float minX = keys[0].Translation.x;
+        const XMFLOAT3 tStart = ExtractTrackTranslationFloat(*anim, dispRootTrack, 0);
+        const XMFLOAT3 tEnd = ExtractTrackTranslationFloat(*anim, dispRootTrack, anim->numKeys - 1);
+        float minX = tStart.x;
         float maxX = minX;
-        float minZ = keys[0].Translation.z;
+        float minZ = tStart.z;
         float maxZ = minZ;
-        for (uint32_t k = 1; k < header->NumAnimationKeys; ++k)
+        for (uint32_t k = 1; k < anim->numKeys; ++k)
         {
-            minX = (std::min)(minX, keys[k].Translation.x);
-            maxX = (std::max)(maxX, keys[k].Translation.x);
-            minZ = (std::min)(minZ, keys[k].Translation.z);
-            maxZ = (std::max)(maxZ, keys[k].Translation.z);
+            const XMFLOAT3 tk = ExtractTrackTranslationFloat(*anim, dispRootTrack, k);
+            minX = (std::min)(minX, tk.x);
+            maxX = (std::max)(maxX, tk.x);
+            minZ = (std::min)(minZ, tk.z);
+            maxZ = (std::max)(maxZ, tk.z);
         }
-        const float dxNet = keys[header->NumAnimationKeys - 1].Translation.x - keys[0].Translation.x;
-        const float dzNet = keys[header->NumAnimationKeys - 1].Translation.z - keys[0].Translation.z;
+        const float dxNet = tEnd.x - tStart.x;
+        const float dzNet = tEnd.z - tStart.z;
         m_rootNetHorizDisplacement = std::sqrt(dxNet * dxNet + dzNet * dzNet);
         m_rootHorizSpan = std::sqrt((maxX - minX) * (maxX - minX) + (maxZ - minZ) * (maxZ - minZ));
     }
 
-    // Allocate bone array
-    m_animBones = ModelBone::MakeArray(model.bones.size());
-    for (size_t i = 0; i < model.bones.size(); ++i)
-    {
-        m_animBones[i] = DirectX::XMMatrixIdentity();
-    }
+    // Defer m_animBones allocation until Apply() so modern TRS-sampled clips keep zero matrix scratch memory.
+    m_animBones.reset();
+    m_animBoneCount = 0;
     return result;
 }
 
@@ -552,9 +949,19 @@ _Use_decl_annotations_
 void AnimationSDKMESH::Apply(const DirectX::Model& model, size_t nbones, XMMATRIX* boneTransforms) const
 {
     assert(m_animData && m_animSize > 0);
+    const DX::CompactAnimData* anim = m_animData.get();
+    if (!anim || anim->numKeys == 0) return;
 
-    const SDKANIMATION_FILE_HEADER* header = reinterpret_cast<const SDKANIMATION_FILE_HEADER*>(m_animData.get());
-    SDKANIMATION_FRAME_DATA* frameData = reinterpret_cast<SDKANIMATION_FRAME_DATA*>(m_animData.get() + header->AnimationDataOffset);
+    const size_t requiredBones = (std::max)(nbones, model.bones.size());
+    if (!m_animBones || m_animBoneCount != requiredBones)
+    {
+        m_animBoneCount = requiredBones;
+        m_animBones = ModelBone::MakeArray(m_animBoneCount);
+        for (size_t i = 0; i < m_animBoneCount; ++i)
+        {
+            m_animBones[i] = DirectX::XMMatrixIdentity();
+        }
+    }
 
     if (m_retargeter != nullptr)
     {
@@ -578,25 +985,25 @@ void AnimationSDKMESH::Apply(const DirectX::Model& model, size_t nbones, XMMATRI
     }
 
     // Calculate keyframe interpolation
-    float timeInTicks = static_cast<float>(header->AnimationFPS) * static_cast<float>(m_animTime);
+    float timeInTicks = static_cast<float>(anim->fps) * static_cast<float>(m_animTime);
     if (timeInTicks < 0.0f) timeInTicks = 0.0f;
 
     uint32_t tick1 = 0;
     uint32_t tick2 = 0;
     float lerpFactor = 0.0f;
 
-    if (!m_isLooping && header->NumAnimationKeys > 0 && timeInTicks >= static_cast<float>(header->NumAnimationKeys - 1))
+    if (!m_isLooping && anim->numKeys > 0 && timeInTicks >= static_cast<float>(anim->numKeys - 1))
     {
-        tick1 = header->NumAnimationKeys - 1;
+        tick1 = anim->numKeys - 1;
         tick2 = tick1;
         lerpFactor = 0.0f;
     }
     else
     {
-        tick1 = static_cast<uint32_t>(timeInTicks) % header->NumAnimationKeys;
+        tick1 = static_cast<uint32_t>(timeInTicks) % anim->numKeys;
 
         // Smooth interpolation when looping (if last frame, set next frame to 0)
-        tick2 = (tick1 + 1 < header->NumAnimationKeys) ? (tick1 + 1) : (m_isLooping ? 0 : tick1);
+        tick2 = (tick1 + 1 < anim->numKeys) ? (tick1 + 1) : (m_isLooping ? 0 : tick1);
 
         // Set interpolation factor
         lerpFactor = timeInTicks - std::floor(timeInTicks);
@@ -604,37 +1011,30 @@ void AnimationSDKMESH::Apply(const DirectX::Model& model, size_t nbones, XMMATRI
 
     for (size_t j = 0; j < nbones; ++j)
     {
-        if (m_boneToTrack[j] == ModelBone::c_Invalid)
+        const uint32_t trackIdx = (j < m_boneToTrack.size()) ? m_boneToTrack[j] : ModelBone::c_Invalid;
+        if (trackIdx == ModelBone::c_Invalid || trackIdx >= anim->tracks.size())
         {
             m_animBones[j] = model.boneMatrices[j];
         }
         else
         {
-            SDKANIMATION_FRAME_DATA* frame = &frameData[m_boneToTrack[j]];
-            const SDKANIMATION_DATA* data1 = &frame->pAnimationData[tick1];
-            const SDKANIMATION_DATA* data2 = &frame->pAnimationData[tick2];
-
-            const DirectX::XMFLOAT3 fallbackTrans = (j < m_bindTranslations.size()) ? m_bindTranslations[j] : XMFLOAT3(0.0f, 0.0f, 0.0f);
-            const DirectX::XMFLOAT4 fallbackRot = (j < m_bindRotations.size()) ? m_bindRotations[j] : XMFLOAT4(0.0f, 0.0f, 0.0f, 1.0f);
-            const DirectX::XMFLOAT3 fallbackScale = (j < m_bindScales.size()) ? m_bindScales[j] : XMFLOAT3(1.0f, 1.0f, 1.0f);
-
             // Linear interpolation of position (Lerp)
-            XMVECTOR position1 = SanitizeVector3(data1->Translation, fallbackTrans);
-            XMVECTOR position2 = SanitizeVector3(data2->Translation, fallbackTrans);
+            const XMVECTOR position1 = SampleTrackTranslation(*anim, trackIdx, tick1);
+            const XMVECTOR position2 = SampleTrackTranslation(*anim, trackIdx, tick2);
             XMVECTOR interpolatedPosition = XMVectorLerp(position1, position2, lerpFactor);
 
-            // Spherical linear interpolation of rotation (Slerp) with shortest-arc and NaN/zero guard
-            XMVECTOR q1 = SanitizeQuaternion(data1->Orientation, fallbackRot);
-            XMVECTOR q2 = SanitizeQuaternion(data2->Orientation, fallbackRot);
+            // Spherical linear interpolation of rotation (Slerp) with shortest-arc hemisphere check
+            const XMVECTOR q1 = SampleTrackRotation(*anim, trackIdx, tick1);
+            XMVECTOR q2 = SampleTrackRotation(*anim, trackIdx, tick2);
             if (XMVectorGetX(XMVector4Dot(q1, q2)) < 0.0f)
             {
                 q2 = XMVectorNegate(q2);
             }
-            XMVECTOR interpolatedRotation = XMQuaternionNormalize(XMQuaternionSlerp(q1, q2, lerpFactor));
+            const XMVECTOR interpolatedRotation = XMQuaternionNormalize(XMQuaternionSlerp(q1, q2, lerpFactor));
 
             // Linear interpolation of scale (Lerp)
-            XMVECTOR scale1 = SanitizeVector3(data1->Scaling, fallbackScale);
-            XMVECTOR scale2 = SanitizeVector3(data2->Scaling, fallbackScale);
+            const XMVECTOR scale1 = SampleTrackScale(*anim, trackIdx, tick1);
+            const XMVECTOR scale2 = SampleTrackScale(*anim, trackIdx, tick2);
             XMVECTOR interpolatedScale = XMVectorLerp(scale1, scale2, lerpFactor);
 
             // Proportion-safe translation retargeting: scale root and child pelvis translation by skeleton ratio and preserve target child bone lengths
@@ -644,17 +1044,17 @@ void AnimationSDKMESH::Apply(const DirectX::Model& model, size_t nbones, XMMATRI
                 {
                     interpolatedPosition = XMVectorScale(interpolatedPosition, m_rootTranslationScale);
                 }
-                else if (j < m_bindTranslations.size())
+                else if (m_bindPose && j < m_bindPose->translations.size())
                 {
-                    interpolatedPosition = XMLoadFloat3(&m_bindTranslations[j]);
-                    interpolatedScale = XMLoadFloat3(&m_bindScales[j]);
+                    interpolatedPosition = XMLoadFloat3(&m_bindPose->translations[j]);
+                    interpolatedScale = XMLoadFloat3(&m_bindPose->scales[j]);
                 }
             }
 
             // Fix matrix multiplication order (Scale x Rotation x Translation)
-            XMMATRIX scale = XMMatrixScalingFromVector(interpolatedScale);
-            XMMATRIX rotation = XMMatrixRotationQuaternion(interpolatedRotation);
-            XMMATRIX translation = XMMatrixTranslationFromVector(interpolatedPosition);
+            const XMMATRIX scale = XMMatrixScalingFromVector(interpolatedScale);
+            const XMMATRIX rotation = XMMatrixRotationQuaternion(interpolatedRotation);
+            const XMMATRIX translation = XMMatrixTranslationFromVector(interpolatedPosition);
             m_animBones[j] = scale * rotation * translation;
         }
     }
@@ -683,26 +1083,29 @@ void AnimationSDKMESH::SampleLocalTRSAtTime(
         return;
     }
 
-    const SDKANIMATION_FILE_HEADER* header = reinterpret_cast<const SDKANIMATION_FILE_HEADER*>(m_animData.get());
-    const SDKANIMATION_FRAME_DATA* frameData = reinterpret_cast<const SDKANIMATION_FRAME_DATA*>(m_animData.get() + header->AnimationDataOffset);
+    const DX::CompactAnimData* anim = m_animData.get();
+    if (!anim || anim->numKeys == 0 || anim->fps == 0)
+    {
+        return;
+    }
 
-    float timeInTicks = static_cast<float>(header->AnimationFPS) * static_cast<float>(time);
+    float timeInTicks = static_cast<float>(anim->fps) * static_cast<float>(time);
     if (timeInTicks < 0.0f) timeInTicks = 0.0f;
 
     uint32_t tick1 = 0;
     uint32_t tick2 = 0;
     float lerpFactor = 0.0f;
 
-    if (!looping && header->NumAnimationKeys > 0 && timeInTicks >= static_cast<float>(header->NumAnimationKeys - 1))
+    if (!looping && anim->numKeys > 0 && timeInTicks >= static_cast<float>(anim->numKeys - 1))
     {
-        tick1 = header->NumAnimationKeys - 1;
+        tick1 = anim->numKeys - 1;
         tick2 = tick1;
         lerpFactor = 0.0f;
     }
     else
     {
-        tick1 = static_cast<uint32_t>(timeInTicks) % header->NumAnimationKeys;
-        tick2 = (tick1 + 1 < header->NumAnimationKeys) ? (tick1 + 1) : (looping ? 0 : tick1);
+        tick1 = static_cast<uint32_t>(timeInTicks) % anim->numKeys;
+        tick2 = (tick1 + 1 < anim->numKeys) ? (tick1 + 1) : (looping ? 0 : tick1);
         lerpFactor = timeInTicks - std::floor(timeInTicks);
     }
 
@@ -728,24 +1131,19 @@ void AnimationSDKMESH::SampleLocalTRSAtTime(
         for (size_t s = 0; s < srcCount; ++s)
         {
             const uint32_t track = (s < m_sourceBoneToTrack.size()) ? m_sourceBoneToTrack[s] : ModelBone::c_Invalid;
-            if (track == ModelBone::c_Invalid)
+            if (track == ModelBone::c_Invalid || track >= anim->tracks.size())
             {
                 srcPosPtr[s] = srcBind.bindTranslations[s];
                 srcRotPtr[s] = srcBind.bindRotations[s];
                 continue;
             }
-            const SDKANIMATION_FRAME_DATA* frame = &frameData[track];
-            const SDKANIMATION_DATA* data1 = &frame->pAnimationData[tick1];
-            const SDKANIMATION_DATA* data2 = &frame->pAnimationData[tick2];
-            const XMFLOAT3 fallbackTrans(srcBind.bindTranslations[s].x, srcBind.bindTranslations[s].y, srcBind.bindTranslations[s].z);
-            const XMFLOAT4 fallbackRot(srcBind.bindRotations[s].x, srcBind.bindRotations[s].y, srcBind.bindRotations[s].z, srcBind.bindRotations[s].w);
 
-            const XMVECTOR p1 = SanitizeVector3(data1->Translation, fallbackTrans);
-            const XMVECTOR p2 = SanitizeVector3(data2->Translation, fallbackTrans);
+            const XMVECTOR p1 = SampleTrackTranslation(*anim, track, tick1);
+            const XMVECTOR p2 = SampleTrackTranslation(*anim, track, tick2);
             XMStoreFloat3(&srcPosPtr[s], XMVectorLerp(p1, p2, lerpFactor));
 
-            XMVECTOR q1 = SanitizeQuaternion(data1->Orientation, fallbackRot);
-            XMVECTOR q2 = SanitizeQuaternion(data2->Orientation, fallbackRot);
+            const XMVECTOR q1 = SampleTrackRotation(*anim, track, tick1);
+            XMVECTOR q2 = SampleTrackRotation(*anim, track, tick2);
             if (XMVectorGetX(XMVector4Dot(q1, q2)) < 0.0f)
             {
                 q2 = XMVectorNegate(q2);
@@ -761,13 +1159,14 @@ void AnimationSDKMESH::SampleLocalTRSAtTime(
     const size_t safeCount = (std::min)({ nbones, model.bones.size(), m_boneToTrack.size() });
     for (size_t j = 0; j < safeCount; ++j)
     {
-        if (m_boneToTrack[j] == ModelBone::c_Invalid)
+        const uint32_t trackIdx = m_boneToTrack[j];
+        if (trackIdx == ModelBone::c_Invalid || trackIdx >= anim->tracks.size())
         {
-            if (j < m_bindTranslations.size() && j < m_bindRotations.size() && j < m_bindScales.size())
+            if (m_bindPose && j < m_bindPose->translations.size() && j < m_bindPose->rotations.size() && j < m_bindPose->scales.size())
             {
-                outBones[j].translation = DirectX::SimpleMath::Vector3(m_bindTranslations[j]);
-                outBones[j].rotation = DirectX::SimpleMath::Quaternion(m_bindRotations[j]);
-                outBones[j].scale = DirectX::SimpleMath::Vector3(m_bindScales[j]);
+                outBones[j].translation = DirectX::SimpleMath::Vector3(m_bindPose->translations[j]);
+                outBones[j].rotation = DirectX::SimpleMath::Quaternion(m_bindPose->rotations[j]);
+                outBones[j].scale = DirectX::SimpleMath::Vector3(m_bindPose->scales[j]);
             }
             else
             {
@@ -776,29 +1175,21 @@ void AnimationSDKMESH::SampleLocalTRSAtTime(
             continue;
         }
 
-        const SDKANIMATION_FRAME_DATA* frame = &frameData[m_boneToTrack[j]];
-        const SDKANIMATION_DATA* data1 = &frame->pAnimationData[tick1];
-        const SDKANIMATION_DATA* data2 = &frame->pAnimationData[tick2];
-
-        const XMFLOAT3 fallbackTrans = (j < m_bindTranslations.size()) ? m_bindTranslations[j] : XMFLOAT3(0.0f, 0.0f, 0.0f);
-        const XMFLOAT4 fallbackRot = (j < m_bindRotations.size()) ? m_bindRotations[j] : XMFLOAT4(0.0f, 0.0f, 0.0f, 1.0f);
-        const XMFLOAT3 fallbackScale = (j < m_bindScales.size()) ? m_bindScales[j] : XMFLOAT3(1.0f, 1.0f, 1.0f);
-
-        XMVECTOR position1 = SanitizeVector3(data1->Translation, fallbackTrans);
-        XMVECTOR position2 = SanitizeVector3(data2->Translation, fallbackTrans);
+        const XMVECTOR position1 = SampleTrackTranslation(*anim, trackIdx, tick1);
+        const XMVECTOR position2 = SampleTrackTranslation(*anim, trackIdx, tick2);
         XMVECTOR interpolatedPosition = XMVectorLerp(position1, position2, lerpFactor);
 
-        // Enforce shortest-arc hemisphere check and sanitize corrupt keys before SLERP.
-        XMVECTOR q1 = SanitizeQuaternion(data1->Orientation, fallbackRot);
-        XMVECTOR q2 = SanitizeQuaternion(data2->Orientation, fallbackRot);
+        // Enforce shortest-arc hemisphere check before SLERP across compressed dominant-component flips.
+        const XMVECTOR q1 = SampleTrackRotation(*anim, trackIdx, tick1);
+        XMVECTOR q2 = SampleTrackRotation(*anim, trackIdx, tick2);
         if (XMVectorGetX(XMVector4Dot(q1, q2)) < 0.0f)
         {
             q2 = XMVectorNegate(q2);
         }
-        XMVECTOR interpolatedRotation = XMQuaternionNormalize(XMQuaternionSlerp(q1, q2, lerpFactor));
+        const XMVECTOR interpolatedRotation = XMQuaternionNormalize(XMQuaternionSlerp(q1, q2, lerpFactor));
 
-        XMVECTOR scale1 = SanitizeVector3(data1->Scaling, fallbackScale);
-        XMVECTOR scale2 = SanitizeVector3(data2->Scaling, fallbackScale);
+        const XMVECTOR scale1 = SampleTrackScale(*anim, trackIdx, tick1);
+        const XMVECTOR scale2 = SampleTrackScale(*anim, trackIdx, tick2);
         XMVECTOR interpolatedScale = XMVectorLerp(scale1, scale2, lerpFactor);
 
         if (m_retargetMode == TranslationRetargetMode::SkeletonScaledRoot)
@@ -807,10 +1198,10 @@ void AnimationSDKMESH::SampleLocalTRSAtTime(
             {
                 interpolatedPosition = XMVectorScale(interpolatedPosition, m_rootTranslationScale);
             }
-            else if (j < m_bindTranslations.size() && j < m_bindScales.size())
+            else if (m_bindPose && j < m_bindPose->translations.size() && j < m_bindPose->scales.size())
             {
-                interpolatedPosition = XMLoadFloat3(&m_bindTranslations[j]);
-                interpolatedScale = XMLoadFloat3(&m_bindScales[j]);
+                interpolatedPosition = XMLoadFloat3(&m_bindPose->translations[j]);
+                interpolatedScale = XMLoadFloat3(&m_bindPose->scales[j]);
             }
         }
 
@@ -847,9 +1238,8 @@ void AnimationSDKMESH::Release()
     m_animData.reset();
     m_boneToTrack.clear();
     m_animBones.reset();
-    m_bindTranslations.clear();
-    m_bindRotations.clear();
-    m_bindScales.clear();
+    m_animBoneCount = 0;
+    m_bindPose.reset();
     m_rootTranslationScale = 1.0f;
     m_rootBoneIndex = -1;
     m_pelvisBoneIndex = -1;
@@ -862,21 +1252,21 @@ void AnimationSDKMESH::Release()
 
 DirectX::SimpleMath::Vector3 AnimationSDKMESH::GetBindTranslation(int boneIndex) const
 {
-    if (boneIndex < 0 || static_cast<size_t>(boneIndex) >= m_bindTranslations.size())
+    if (!m_bindPose || boneIndex < 0 || static_cast<size_t>(boneIndex) >= m_bindPose->translations.size())
     {
         return DirectX::SimpleMath::Vector3::Zero;
     }
-    const XMFLOAT3& t = m_bindTranslations[static_cast<size_t>(boneIndex)];
+    const XMFLOAT3& t = m_bindPose->translations[static_cast<size_t>(boneIndex)];
     return DirectX::SimpleMath::Vector3(t.x, t.y, t.z);
 }
 
 DirectX::SimpleMath::Quaternion AnimationSDKMESH::GetBindRotation(int boneIndex) const
 {
-    if (boneIndex < 0 || static_cast<size_t>(boneIndex) >= m_bindRotations.size())
+    if (!m_bindPose || boneIndex < 0 || static_cast<size_t>(boneIndex) >= m_bindPose->rotations.size())
     {
         return DirectX::SimpleMath::Quaternion::Identity;
     }
-    const XMFLOAT4& r = m_bindRotations[static_cast<size_t>(boneIndex)];
+    const XMFLOAT4& r = m_bindPose->rotations[static_cast<size_t>(boneIndex)];
     DirectX::SimpleMath::Quaternion q(r.x, r.y, r.z, r.w);
     q.Normalize();
     return q;
@@ -889,17 +1279,13 @@ DirectX::SimpleMath::Vector3 AnimationSDKMESH::GetRootTranslationAtKey(int boneI
 
     const bool useRetargetRoot = (m_retargeter != nullptr && m_sourceRootTrack != DirectX::ModelBone::c_Invalid && boneIndex == m_rootBoneIndex);
     const uint32_t track = useRetargetRoot ? m_sourceRootTrack : m_boneToTrack[boneIndex];
-    if (track == DirectX::ModelBone::c_Invalid)
+    const DX::CompactAnimData* anim = m_animData.get();
+    if (!anim || track == DirectX::ModelBone::c_Invalid || track >= anim->tracks.size() || anim->numKeys == 0)
         return DirectX::SimpleMath::Vector3::Zero;
 
-    const auto* header = reinterpret_cast<const SDKANIMATION_FILE_HEADER*>(m_animData.get());
-    if (!header || header->NumAnimationKeys == 0)
-        return DirectX::SimpleMath::Vector3::Zero;
-
-    uint32_t clampedKey = (key < header->NumAnimationKeys) ? key : (header->NumAnimationKeys - 1);
-    const auto* frameData = reinterpret_cast<const SDKANIMATION_FRAME_DATA*>(m_animData.get() + header->AnimationDataOffset);
-    const auto* keyData = &frameData[track].pAnimationData[clampedKey];
-    DirectX::SimpleMath::Vector3 result(keyData->Translation.x, keyData->Translation.y, keyData->Translation.z);
+    const uint32_t clampedKey = (key < anim->numKeys) ? key : (anim->numKeys - 1);
+    const XMFLOAT3 kt = ExtractTrackTranslationFloat(*anim, track, clampedKey);
+    DirectX::SimpleMath::Vector3 result(kt.x, kt.y, kt.z);
     if (useRetargetRoot || (m_retargetMode == TranslationRetargetMode::SkeletonScaledRoot && boneIndex == m_rootBoneIndex))
     {
         result *= m_rootTranslationScale;
@@ -914,49 +1300,39 @@ DirectX::SimpleMath::Vector3 AnimationSDKMESH::GetRootTranslationAtTime(int bone
 
     const bool useRetargetRoot = (m_retargeter != nullptr && m_sourceRootTrack != DirectX::ModelBone::c_Invalid && boneIndex == m_rootBoneIndex);
     const uint32_t track = useRetargetRoot ? m_sourceRootTrack : m_boneToTrack[boneIndex];
-    if (track == DirectX::ModelBone::c_Invalid)
+    const DX::CompactAnimData* anim = m_animData.get();
+    if (!anim || track == DirectX::ModelBone::c_Invalid || track >= anim->tracks.size() || anim->numKeys == 0 || anim->fps == 0)
         return DirectX::SimpleMath::Vector3::Zero;
 
-    const auto* header = reinterpret_cast<const SDKANIMATION_FILE_HEADER*>(m_animData.get());
-    if (!header || header->NumAnimationKeys == 0 || header->AnimationFPS == 0)
-        return DirectX::SimpleMath::Vector3::Zero;
-
-    float timeInTicks = static_cast<float>(header->AnimationFPS) * static_cast<float>(time);
+    float timeInTicks = static_cast<float>(anim->fps) * static_cast<float>(time);
     if (timeInTicks < 0.0f) timeInTicks = 0.0f;
 
-    uint32_t tick1 = static_cast<uint32_t>(timeInTicks);
-    const auto* frameData = reinterpret_cast<const SDKANIMATION_FRAME_DATA*>(m_animData.get() + header->AnimationDataOffset);
-
+    const uint32_t tick1 = static_cast<uint32_t>(timeInTicks);
     const float scale = (useRetargetRoot || (m_retargetMode == TranslationRetargetMode::SkeletonScaledRoot && boneIndex == m_rootBoneIndex))
         ? m_rootTranslationScale
         : 1.0f;
 
     // Extrapolate the final stride step across [nk-1, nk) when looping so velocity stays continuous at the loop seam.
-    if (tick1 >= header->NumAnimationKeys - 1)
+    if (tick1 >= anim->numKeys - 1)
     {
-        const auto* lastData = &frameData[track].pAnimationData[header->NumAnimationKeys - 1];
-        DirectX::SimpleMath::Vector3 result(lastData->Translation.x, lastData->Translation.y, lastData->Translation.z);
-        if (m_isLooping && header->NumAnimationKeys >= 2)
+        const XMFLOAT3 lastT = ExtractTrackTranslationFloat(*anim, track, anim->numKeys - 1);
+        DirectX::SimpleMath::Vector3 result(lastT.x, lastT.y, lastT.z);
+        if (m_isLooping && anim->numKeys >= 2)
         {
-            const auto* prevData = &frameData[track].pAnimationData[header->NumAnimationKeys - 2];
-            const DirectX::SimpleMath::Vector3 prevPos(prevData->Translation.x, prevData->Translation.y, prevData->Translation.z);
-            const float extraTicks = std::clamp(timeInTicks - static_cast<float>(header->NumAnimationKeys - 1), 0.0f, 1.0f);
+            const XMFLOAT3 prevT = ExtractTrackTranslationFloat(*anim, track, anim->numKeys - 2);
+            const DirectX::SimpleMath::Vector3 prevPos(prevT.x, prevT.y, prevT.z);
+            const float extraTicks = std::clamp(timeInTicks - static_cast<float>(anim->numKeys - 1), 0.0f, 1.0f);
             result += (result - prevPos) * extraTicks;
         }
         return result * scale;
     }
 
-    uint32_t tick2 = tick1 + 1;
-    float lerpFactor = timeInTicks - std::floor(timeInTicks);
-
-    const auto* data1 = &frameData[track].pAnimationData[tick1];
-    const auto* data2 = &frameData[track].pAnimationData[tick2];
-
-    DirectX::XMVECTOR p1 = DirectX::XMLoadFloat3(&data1->Translation);
-    DirectX::XMVECTOR p2 = DirectX::XMLoadFloat3(&data2->Translation);
-    DirectX::XMVECTOR p = DirectX::XMVectorLerp(p1, p2, lerpFactor);
+    const uint32_t tick2 = tick1 + 1;
+    const float lerpFactor = timeInTicks - std::floor(timeInTicks);
+    const XMVECTOR p1 = SampleTrackTranslation(*anim, track, tick1);
+    const XMVECTOR p2 = SampleTrackTranslation(*anim, track, tick2);
     DirectX::SimpleMath::Vector3 result;
-    DirectX::XMStoreFloat3(&result, p);
+    DirectX::XMStoreFloat3(&result, DirectX::XMVectorLerp(p1, p2, lerpFactor));
     return result * scale;
 }
 
@@ -980,44 +1356,34 @@ DirectX::SimpleMath::Quaternion AnimationSDKMESH::GetRootRotationAtTime(int bone
     }
 
     const uint32_t track = useRetargetRoot ? m_sourceRootTrack : m_boneToTrack[static_cast<size_t>(boneIndex)];
-    if (track == DirectX::ModelBone::c_Invalid)
+    const DX::CompactAnimData* anim = m_animData.get();
+    if (!anim || track == DirectX::ModelBone::c_Invalid || track >= anim->tracks.size() || anim->numKeys == 0 || anim->fps == 0)
     {
         return bindRot;
     }
 
-    const auto* header = reinterpret_cast<const SDKANIMATION_FILE_HEADER*>(m_animData.get());
-    if (!header || header->NumAnimationKeys == 0 || header->AnimationFPS == 0)
-    {
-        return bindRot;
-    }
-
-    float timeInTicks = static_cast<float>(header->AnimationFPS) * static_cast<float>(time);
+    float timeInTicks = static_cast<float>(anim->fps) * static_cast<float>(time);
     if (timeInTicks < 0.0f) timeInTicks = 0.0f;
 
-    const auto* frameData = reinterpret_cast<const SDKANIMATION_FRAME_DATA*>(m_animData.get() + header->AnimationDataOffset);
-    const XMFLOAT4 fallbackRot(bindRot.x, bindRot.y, bindRot.z, bindRot.w);
     uint32_t tick1 = static_cast<uint32_t>(timeInTicks);
-    if (tick1 >= header->NumAnimationKeys - 1)
+    if (tick1 >= anim->numKeys - 1)
     {
         if (m_isLooping)
         {
-            tick1 = tick1 % header->NumAnimationKeys;
+            tick1 = tick1 % anim->numKeys;
         }
         else
         {
-            const auto* lastData = &frameData[track].pAnimationData[header->NumAnimationKeys - 1];
             DirectX::SimpleMath::Quaternion out;
-            XMStoreFloat4(&out, SanitizeQuaternion(lastData->Orientation, fallbackRot));
+            XMStoreFloat4(&out, XMQuaternionNormalize(SampleTrackRotation(*anim, track, anim->numKeys - 1)));
             return out;
         }
     }
 
-    const uint32_t tick2 = (tick1 + 1 < header->NumAnimationKeys) ? (tick1 + 1) : (m_isLooping ? 0 : tick1);
+    const uint32_t tick2 = (tick1 + 1 < anim->numKeys) ? (tick1 + 1) : (m_isLooping ? 0 : tick1);
     const float lerpFactor = timeInTicks - std::floor(timeInTicks);
-    const auto* data1 = &frameData[track].pAnimationData[tick1];
-    const auto* data2 = &frameData[track].pAnimationData[tick2];
-    XMVECTOR q1 = SanitizeQuaternion(data1->Orientation, fallbackRot);
-    XMVECTOR q2 = SanitizeQuaternion(data2->Orientation, fallbackRot);
+    const XMVECTOR q1 = SampleTrackRotation(*anim, track, tick1);
+    XMVECTOR q2 = SampleTrackRotation(*anim, track, tick2);
     if (XMVectorGetX(XMVector4Dot(q1, q2)) < 0.0f)
     {
         q2 = XMVectorNegate(q2);
@@ -1029,16 +1395,12 @@ DirectX::SimpleMath::Quaternion AnimationSDKMESH::GetRootRotationAtTime(int bone
 
 uint32_t AnimationSDKMESH::GetNumAnimationKeys() const
 {
-    if (!m_animData) return 0;
-    const auto* header = reinterpret_cast<const SDKANIMATION_FILE_HEADER*>(m_animData.get());
-    return header ? header->NumAnimationKeys : 0;
+    return m_animData ? m_animData->numKeys : 0;
 }
 
 uint32_t AnimationSDKMESH::GetAnimationFPS() const
 {
-    if (!m_animData) return 0;
-    const auto* header = reinterpret_cast<const SDKANIMATION_FILE_HEADER*>(m_animData.get());
-    return header ? header->AnimationFPS : 0;
+    return m_animData ? m_animData->fps : 0;
 }
 
 

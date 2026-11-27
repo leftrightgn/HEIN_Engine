@@ -126,6 +126,8 @@ namespace HEIN
 		std::string assetPath;
 		HumanoidBone splitBone = HumanoidBone::RightShoulder;
 		bool isAdditive = false;
+		bool featherSpine = false;
+		bool applyDuringJump = false;
 		float walkRefSpeed = 12.0f;
 		float runSpeedThreshold = 26.0f;
 		float meshSpaceMaxTwistDeg = 75.0f;
@@ -352,6 +354,8 @@ namespace HEIN
 		}
 		j["SplitBone"] = GetHumanoidBoneName(static_cast<int>(profile.splitBone));
 		j["IsAdditive"] = profile.isAdditive;
+		j["FeatherSpine"] = profile.featherSpine;
+		j["ApplyDuringJump"] = profile.applyDuringJump;
 		j["WalkRefSpeed"] = profile.walkRefSpeed;
 		j["RunSpeedThreshold"] = profile.runSpeedThreshold;
 		j["MeshSpaceMaxTwistDeg"] = profile.meshSpaceMaxTwistDeg;
@@ -377,6 +381,8 @@ namespace HEIN
 		p.assetPath = NormalizeStanceAssetPath(j.value("AssetPath", std::string("")));
 		p.splitBone = static_cast<HumanoidBone>(ResolveHumanoidBoneIndex(j.value("SplitBone", std::string("RightShoulder"))));
 		p.isAdditive = j.value("IsAdditive", false);
+		p.featherSpine = j.value("FeatherSpine", false);
+		p.applyDuringJump = j.value("ApplyDuringJump", false);
 		p.walkRefSpeed = std::max(0.5f, j.value("WalkRefSpeed", 12.0f));
 		p.runSpeedThreshold = std::max(p.walkRefSpeed + 1.0f, j.value("RunSpeedThreshold", 26.0f));
 		p.meshSpaceMaxTwistDeg = std::clamp(j.value("MeshSpaceMaxTwistDeg", 75.0f), 0.0f, 180.0f);

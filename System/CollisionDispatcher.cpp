@@ -1,109 +1,100 @@
 #include "pch.h"
 #include "CollisionDispatcher.h"
 #include "CollisionMath.h"
-#include "Components/ColliderComponent/AABBColliderComponent.h"
-#include "Components/ColliderComponent/CapsuleColliderComponent.h"
 #include "Components/ColliderComponent/ColliderComponent.h"
-#include "Components/ColliderComponent/MeshColliderComponent.h"
-#include "Components/ColliderComponent/OBBColliderComponent.h"
-#include "Components/ColliderComponent/TerrainColliderComponent.h"
-
 
 namespace HEIN
 {
-// Dispatches appropriate SAT geometry tests based on collider shapes.
-// Ensures consistent Minimum Translation Vector (MTV) direction by inverting the normal 
-// if the argument order is swapped (e.g., AABB vs Capsule -> Capsule vs AABB).
+static CollisionManifold InvertNormal(CollisionManifold manifold)
+{
+    manifold.normal = manifold.normal * -1.0f;
+    return manifold;
+}
+
+CollisionManifold CollisionDispatcher::CheckCollision(const CollisionShapeView& shapeA, const CollisionShapeView& shapeB)
+{
+    const ColliderShape typeA = shapeA.shape;
+    const ColliderShape typeB = shapeB.shape;
+
+    if (typeA == ColliderShape::Capsule && typeB == ColliderShape::AABB)
+    {
+        return CollisionMath::CheckCapsuleVsAABB(shapeA.capsule, shapeB.aabb);
+    }
+    if (typeA == ColliderShape::AABB && typeB == ColliderShape::Capsule)
+    {
+        return InvertNormal(CollisionMath::CheckCapsuleVsAABB(shapeB.capsule, shapeA.aabb));
+    }
+    if (typeA == ColliderShape::Capsule && typeB == ColliderShape::OBB)
+    {
+        return CollisionMath::CheckCapsuleVsOBB(shapeA.capsule, shapeB.obb);
+    }
+    if (typeA == ColliderShape::OBB && typeB == ColliderShape::Capsule)
+    {
+        return InvertNormal(CollisionMath::CheckCapsuleVsOBB(shapeB.capsule, shapeA.obb));
+    }
+    if (typeA == ColliderShape::Capsule && typeB == ColliderShape::Capsule)
+    {
+        return CollisionMath::CheckCapsuleVsCapsule(shapeA.capsule, shapeB.capsule);
+    }
+    if (typeA == ColliderShape::Sphere && typeB == ColliderShape::Sphere)
+    {
+        return CollisionMath::CheckSphereVsSphere(shapeA.sphere, shapeB.sphere);
+    }
+    if (typeA == ColliderShape::Sphere && typeB == ColliderShape::Capsule)
+    {
+        return CollisionMath::CheckSphereVsCapsule(shapeA.sphere, shapeB.capsule);
+    }
+    if (typeA == ColliderShape::Capsule && typeB == ColliderShape::Sphere)
+    {
+        return InvertNormal(CollisionMath::CheckSphereVsCapsule(shapeB.sphere, shapeA.capsule));
+    }
+    if (typeA == ColliderShape::Sphere && typeB == ColliderShape::OBB)
+    {
+        return CollisionMath::CheckSphereVsOBB(shapeA.sphere, shapeB.obb);
+    }
+    if (typeA == ColliderShape::OBB && typeB == ColliderShape::Sphere)
+    {
+        return InvertNormal(CollisionMath::CheckSphereVsOBB(shapeB.sphere, shapeA.obb));
+    }
+    if (typeA == ColliderShape::Sphere && typeB == ColliderShape::AABB)
+    {
+        return CollisionMath::CheckSphereVsAABB(shapeA.sphere, shapeB.aabb);
+    }
+    if (typeA == ColliderShape::AABB && typeB == ColliderShape::Sphere)
+    {
+        return InvertNormal(CollisionMath::CheckSphereVsAABB(shapeB.sphere, shapeA.aabb));
+    }
+    if (typeA == ColliderShape::OBB && typeB == ColliderShape::OBB)
+    {
+        return CollisionMath::CheckOBBvsOBB(shapeA.obb, shapeB.obb);
+    }
+    if (typeA == ColliderShape::Capsule && typeB == ColliderShape::Mesh)
+    {
+        return CollisionMath::CheckCapsuleVsMesh(shapeA.capsule, shapeB.meshCollider);
+    }
+    if (typeA == ColliderShape::Mesh && typeB == ColliderShape::Capsule)
+    {
+        return InvertNormal(CollisionMath::CheckCapsuleVsMesh(shapeB.capsule, shapeA.meshCollider));
+    }
+    if (typeA == ColliderShape::Capsule && typeB == ColliderShape::Terrain)
+    {
+        return CollisionMath::CheckCapsuleVsTerrain(shapeA.capsule, shapeB.terrainCollider);
+    }
+    if (typeA == ColliderShape::Terrain && typeB == ColliderShape::Capsule)
+    {
+        return InvertNormal(CollisionMath::CheckCapsuleVsTerrain(shapeB.capsule, shapeA.terrainCollider));
+    }
+
+    return CollisionManifold{};
+}
 
 HEIN::CollisionManifold HEIN::CollisionDispatcher::CheckCollision(HEIN::ColliderComponent* colA, HEIN::ColliderComponent* colB)
 {
-    HEIN::CollisionManifold resultManifold;
-    resultManifold.isColliding = false;
-
-    if (colA == nullptr || colB == nullptr) return resultManifold;
-
-    HEIN::ColliderShape shapeA = colA->GetShape();
-    HEIN::ColliderShape shapeB = colB->GetShape();
-
-    // Capsule vs AABB
-    if (shapeA == HEIN::ColliderShape::Capsule && shapeB == HEIN::ColliderShape::AABB)
-    {
-        HEIN::CapsuleColliderComponent* capsule = static_cast<HEIN::CapsuleColliderComponent*>(colA);
-        HEIN::AABBColliderComponent* aabb = static_cast<HEIN::AABBColliderComponent*>(colB);
-        return HEIN::CollisionMath::CheckCapsuleVsAABB(capsule, aabb);
-    }
-    else if (shapeA == HEIN::ColliderShape::AABB && shapeB == HEIN::ColliderShape::Capsule)
-    {
-        HEIN::CapsuleColliderComponent* capsule = static_cast<HEIN::CapsuleColliderComponent*>(colB);
-        HEIN::AABBColliderComponent* aabb = static_cast<HEIN::AABBColliderComponent*>(colA);
-
-        resultManifold = HEIN::CollisionMath::CheckCapsuleVsAABB(capsule, aabb);
-        resultManifold.normal = resultManifold.normal * -1.0f;
-        return resultManifold;
-    }
-    else if (shapeA == HEIN::ColliderShape::Capsule && shapeB == HEIN::ColliderShape::OBB)
-    {
-        HEIN::CapsuleColliderComponent* capsule = static_cast<HEIN::CapsuleColliderComponent*>(colA);
-        HEIN::OBBColliderComponent* obb = static_cast<HEIN::OBBColliderComponent*>(colB);
-        return HEIN::CollisionMath::CheckCapsuleVsOBB(capsule, obb);
-    }
-    else if (shapeA == HEIN::ColliderShape::OBB && shapeB == HEIN::ColliderShape::Capsule)
-    {
-        HEIN::CapsuleColliderComponent* capsule = static_cast<HEIN::CapsuleColliderComponent*>(colB);
-        HEIN::OBBColliderComponent* obb = static_cast<HEIN::OBBColliderComponent*>(colA);
-
-        resultManifold = HEIN::CollisionMath::CheckCapsuleVsOBB(capsule, obb);
-        resultManifold.normal = resultManifold.normal * -1.0f;
-        return resultManifold;
-    }
-    else if (shapeA == HEIN::ColliderShape::Capsule && shapeB == HEIN::ColliderShape::Capsule)
-    {
-        HEIN::CapsuleColliderComponent* capsuleA = static_cast<HEIN::CapsuleColliderComponent*>(colA);
-        HEIN::CapsuleColliderComponent* capsuleB = static_cast<HEIN::CapsuleColliderComponent*>(colB);
-        return HEIN::CollisionMath::CheckCapsuleVsCapsule(capsuleA, capsuleB);
-    }
-    else if (shapeA == HEIN::ColliderShape::OBB && shapeB == HEIN::ColliderShape::OBB)
-    {
-        HEIN::OBBColliderComponent* obbA = static_cast<HEIN::OBBColliderComponent*>(colA);
-        HEIN::OBBColliderComponent* obbB = static_cast<HEIN::OBBColliderComponent*>(colB);
-        return HEIN::CollisionMath::CheckOBBvsOBB(obbA, obbB);
-    }
-    else if (shapeA == HEIN::ColliderShape::Capsule && shapeB == HEIN::ColliderShape::Mesh)
-    {
-        HEIN::CapsuleColliderComponent* capsuleA = static_cast<HEIN::CapsuleColliderComponent*>(colA);
-        HEIN::MeshColliderComponent* meshB = static_cast<HEIN::MeshColliderComponent*>(colB);
-
-        return HEIN::CollisionMath::CheckCapsuleVsMesh(capsuleA, meshB);
-    }
-    else if (shapeA == HEIN::ColliderShape::Mesh && shapeB == HEIN::ColliderShape::Capsule)
-    {
-        HEIN::CapsuleColliderComponent* capsuleB = static_cast<HEIN::CapsuleColliderComponent*>(colB);
-        HEIN::MeshColliderComponent* meshA = static_cast<HEIN::MeshColliderComponent*>(colA);
-
-        resultManifold = HEIN::CollisionMath::CheckCapsuleVsMesh(capsuleB, meshA);
-        resultManifold.normal = resultManifold.normal * -1.0f;
-        return resultManifold;
-    }
-    else if (shapeA == HEIN::ColliderShape::Capsule && shapeB == HEIN::ColliderShape::Terrain)
-    {
-        HEIN::CapsuleColliderComponent* capsuleA = static_cast<HEIN::CapsuleColliderComponent*>(colA);
-        HEIN::TerrainColliderComponent* terrainB = static_cast<HEIN::TerrainColliderComponent*>(colB);
-        return HEIN::CollisionMath::CheckCapsuleVsTerrain(capsuleA, terrainB);
-    }
-    else if (shapeA == HEIN::ColliderShape::Terrain && shapeB == HEIN::ColliderShape::Capsule)
-    {
-        HEIN::CapsuleColliderComponent* capsuleB = static_cast<HEIN::CapsuleColliderComponent*>(colB);
-        HEIN::TerrainColliderComponent* terrainA = static_cast<HEIN::TerrainColliderComponent*>(colA);
-        resultManifold = HEIN::CollisionMath::CheckCapsuleVsTerrain(capsuleB, terrainA);
-        resultManifold.normal = resultManifold.normal * -1.0f;
-        return resultManifold;
-    }
-
-    return resultManifold;
-
+    if (colA == nullptr || colB == nullptr) return CollisionManifold{};
+    CollisionShapeView viewA;
+    CollisionShapeView viewB;
+    colA->FillCollisionShapeView(viewA);
+    colB->FillCollisionShapeView(viewB);
+    return CheckCollision(viewA, viewB);
 }
-
-
-
-
 } // namespace HEIN

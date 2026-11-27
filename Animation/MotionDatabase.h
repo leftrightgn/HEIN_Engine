@@ -11,6 +11,9 @@ namespace HEIN
 	// Fixed 39-float feature vector: 2x2 pastPos + 4x2 futPos + 4x2 futFacing + 3 rootVel + 2x3 bonePos + 2x3 boneVel + 2x2 pastFacing.
 	static constexpr size_t MOTION_FEATURE_DIM = 39;
 	static constexpr size_t MOTION_CHUNK_SIZE = 16;
+	static constexpr float MOTION_FEATURE_QUANT_RANGE = 16.0f;
+	static constexpr float MOTION_FEATURE_QUANT_SCALE = 2047.0f;
+	static constexpr float MOTION_FEATURE_DEQUANT_SCALE = 1.0f / 2047.0f;
 
 	struct MotionChunkBounds
 	{
@@ -88,7 +91,7 @@ namespace HEIN
 	{
 	private:
 		std::vector<MotionPoseMetadata> m_frames;
-		std::vector<float> m_normalizedFeatures;
+		std::vector<int16_t> m_quantizedFeatures;
 		std::vector<MotionChunkBounds> m_chunks;
 		std::vector<ClipFrameRange> m_clipRanges;
 		float m_featureMean[MOTION_FEATURE_DIM] = {};
@@ -133,7 +136,9 @@ namespace HEIN
 			float currentTime,
 			float continuingCostBias,
 			float minSameClipJumpDelta,
-			MotionQueryResult& outResult
+			MotionQueryResult& outResult,
+			float excludeCurrentClipAfterTime = -1.0f,
+			float nonLoopingCostPenalty = 0.0f
 		) const noexcept;
 
 		bool IsEmpty() const noexcept { return m_frames.empty(); }

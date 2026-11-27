@@ -1,6 +1,7 @@
 #pragma once
 #include "IPoseSource.h"
 #include "MotionDatabase.h"
+#include <memory>
 
 namespace HEIN
 {
@@ -9,7 +10,7 @@ namespace HEIN
 	{
 	private:
 		MotionMatchingConfig m_config;
-		MotionDatabase m_database;
+		std::shared_ptr<const MotionDatabase> m_database;
 		bool m_configDirty = true;
 		float m_searchTimer = 0.0f;
 		DirectX::SimpleMath::Vector3 m_prevBonePosA = DirectX::SimpleMath::Vector3::Zero;
@@ -25,6 +26,8 @@ namespace HEIN
 		MotionQueryResult m_lastResult;
 		DirectX::SimpleMath::Vector3 m_builtActorScale = DirectX::SimpleMath::Vector3::One;
 
+		static const MotionDatabase& EmptyDatabase() noexcept;
+
 	public:
 		const MotionMatchingConfig& GetConfig() const noexcept { return m_config; }
 		MotionMatchingConfig& EditConfig() noexcept { return m_config; }
@@ -32,8 +35,8 @@ namespace HEIN
 		bool IsConfigDirty() const noexcept { return m_configDirty; }
 		void MarkConfigDirty() noexcept { m_configDirty = true; }
 
-		const MotionDatabase& GetDatabase() const noexcept { return m_database; }
-		bool HasRootMotionClips() const noexcept { return m_database.HasRootMotionClips(); }
+		const MotionDatabase& GetDatabase() const noexcept { return m_database ? *m_database : EmptyDatabase(); }
+		bool HasRootMotionClips() const noexcept { return m_database && m_database->HasRootMotionClips(); }
 		const MotionQueryResult& GetLastQueryResult() const noexcept { return m_lastResult; }
 
 		void OnAnimSetChanged(const AnimatorComponent& animator) override;

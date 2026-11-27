@@ -10,51 +10,28 @@
 
 namespace HEIN
 {
-HEIN::CollisionManifold HEIN::CollisionMath::CheckCapsuleVsOBB(HEIN::CapsuleColliderComponent* capsule, HEIN::OBBColliderComponent* obb)
+CollisionManifold CollisionMath::CheckCapsuleVsOBB(const CapsulePrimitive& capsule, const OBBPrimitive& obb)
 {
-    HEIN::CollisionManifold manifold;
+    CollisionManifold manifold;
     manifold.isColliding = false;
 
-    if (capsule == nullptr || obb == nullptr) return manifold;
-   
-    // ==================================================================================
-    // CAPSULE vs OBB NARROWPHASE COLLISION: ALTERNATING PROJECTION ALGORITHM
-    // ==================================================================================
-    // Determines the minimum Euclidean distance between a 3D line segment (capsule core)
-    // and an Oriented Bounding Box (OBB).
-    //
-    // Pipeline:
-    // - Space Reduction: Transform the capsule line segment into the OBB's local coordinate frame,
-    //   simplifying the OBB to an origin-centered Axis-Aligned Box (AABB) with extents [-E, E].
-    // - Alternating Projections: Converge to the global minimum distance pair between segment and AABB:
-    //   * Clamp the current segment sample to the AABB boundary box.
-    //   * Project the clamped box point back onto the segment line:
-    //     t = clamp(((P_box - P_bottom) . d) / ||d||^2, 0.0, 1.0)
-    //   * Iterate 3 times for numerical convergence.
-    // - Penetration Evaluation: If minimum distance d < radius R, compute penetration depth delta = R - d.
-    // ==================================================================================
-    DirectX::SimpleMath::Vector3 SegTop = capsule->GetWorldTopCenter();
-    DirectX::SimpleMath::Vector3 SegBottom = capsule->GetWorldBottomCenter();
+    const DirectX::SimpleMath::Vector3 SegTop = capsule.top;
+    const DirectX::SimpleMath::Vector3 SegBottom = capsule.bottom;
+    const DirectX::BoundingOrientedBox& worldBox = obb.box;
+    const DirectX::SimpleMath::Vector3 extents = worldBox.Extents;
+    const DirectX::SimpleMath::Quaternion boxRotation(worldBox.Orientation);
 
-    DirectX::BoundingOrientedBox worldBox = obb->GetWorldOBB();
-    DirectX::SimpleMath::Vector3 extents = worldBox.Extents;
-
-    DirectX::SimpleMath::Quaternion boxRotation(worldBox.Orientation);
-
-    // Construct OBB local coordinate frame transform and compute its inverse
-    DirectX::SimpleMath::Matrix cleanTransform =
+    // Move the capsule segment into the OBB's local space so the box becomes an axis-aligned box centered at zero
+    const DirectX::SimpleMath::Matrix cleanTransform =
         DirectX::SimpleMath::Matrix::CreateFromQuaternion(boxRotation) * DirectX::SimpleMath::Matrix::CreateTranslation(worldBox.Center);
+    const DirectX::SimpleMath::Matrix inverseTransform = cleanTransform.Invert();
 
-    DirectX::SimpleMath::Matrix inverseTransform = cleanTransform.Invert();
+    const DirectX::SimpleMath::Vector3 localSegTop = DirectX::SimpleMath::Vector3::Transform(SegTop, inverseTransform);
+    const DirectX::SimpleMath::Vector3 localSegBottom = DirectX::SimpleMath::Vector3::Transform(SegBottom, inverseTransform);
 
-    // Map capsule endpoints into OBB local frame
-    DirectX::SimpleMath::Vector3 localSegTop = DirectX::SimpleMath::Vector3::Transform(SegTop, inverseTransform);
-    DirectX::SimpleMath::Vector3 localSegBottom = DirectX::SimpleMath::Vector3::Transform(SegBottom, inverseTransform);
+    const DirectX::SimpleMath::Vector3 d = localSegTop - localSegBottom;
+    const float len = d.Length();
 
-    DirectX::SimpleMath::Vector3 d = localSegTop - localSegBottom;
-    float len = d.Length();
-
-    // Projection lambda: clamps any 3D coordinate to the AABB boundary volume [-extents, extents]
     auto clampToAABB =
         [&extents](const DirectX::SimpleMath::Vector3& p) -> DirectX::SimpleMath::Vector3
         {
@@ -65,46 +42,41 @@ HEIN::CollisionManifold HEIN::CollisionMath::CheckCapsuleVsOBB(HEIN::CapsuleColl
             );
         };
 
-    // Alternating projection iteration loop
     DirectX::SimpleMath::Vector3 localClosestOnSeg = (localSegTop + localSegBottom) * 0.5f;
     DirectX::SimpleMath::Vector3 localClosestOnObb = clampToAABB(localClosestOnSeg);
 
     for (int i = 0; i < 3; ++i)
     {
-        DirectX::SimpleMath::Vector3 toObb = localClosestOnObb - localSegBottom;
+        const DirectX::SimpleMath::Vector3 toObb = localClosestOnObb - localSegBottom;
         float t = (len > 0.0001f) ? toObb.Dot(d) / (len * len) : 0.5f;
         t = std::fmax(0.0f, std::fmin(1.0f, t));
         localClosestOnSeg = localSegBottom + d * t;
-
         localClosestOnObb = clampToAABB(localClosestOnSeg);
     }
 
-    DirectX::SimpleMath::Vector3 localDiff = localClosestOnSeg - localClosestOnObb;
-    float distanceSq = localDiff.LengthSquared();
+    const DirectX::SimpleMath::Vector3 localDiff = localClosestOnSeg - localClosestOnObb;
+    const float distanceSq = localDiff.LengthSquared();
 
     if (distanceSq > 0.000001f)
     {
-        float distance = std::sqrt(distanceSq);
-        if (distance < capsule->GetRadius())
+        const float distance = std::sqrt(distanceSq);
+        if (distance < capsule.radius)
         {
             manifold.isColliding = true;
-            manifold.penetrationDepth = capsule->GetRadius() - distance;
-
-            DirectX::SimpleMath::Vector3 localNormal = localDiff / distance;
+            manifold.penetrationDepth = capsule.radius - distance;
+            const DirectX::SimpleMath::Vector3 localNormal = localDiff / distance;
             manifold.normal = DirectX::SimpleMath::Vector3::TransformNormal(localNormal, cleanTransform);
             manifold.contactPoint = DirectX::SimpleMath::Vector3::Transform(localClosestOnObb, cleanTransform);
         }
     }
     else
     {
-        // Capsule segment is inside the OBB box.
-        // Calculate distance to each of the 6 local faces and push out along the minimum penetration axis
-        float distPosX = extents.x - localClosestOnSeg.x;
-        float distNegX = localClosestOnSeg.x - (-extents.x);
-        float distPosY = extents.y - localClosestOnSeg.y;
-        float distNegY = localClosestOnSeg.y - (-extents.y);
-        float distPosZ = extents.z - localClosestOnSeg.z;
-        float distNegZ = localClosestOnSeg.z - (-extents.z);
+        const float distPosX = extents.x - localClosestOnSeg.x;
+        const float distNegX = localClosestOnSeg.x - (-extents.x);
+        const float distPosY = extents.y - localClosestOnSeg.y;
+        const float distNegY = localClosestOnSeg.y - (-extents.y);
+        const float distPosZ = extents.z - localClosestOnSeg.z;
+        const float distNegZ = localClosestOnSeg.z - (-extents.z);
 
         float minDist = distPosX;
         DirectX::SimpleMath::Vector3 localNormal(1.0f, 0.0f, 0.0f);
@@ -117,21 +89,20 @@ HEIN::CollisionManifold HEIN::CollisionMath::CheckCapsuleVsOBB(HEIN::CapsuleColl
 
         manifold.isColliding = true;
         manifold.normal = DirectX::SimpleMath::Vector3::TransformNormal(localNormal, cleanTransform);
-        manifold.penetrationDepth = (minDist > 0.0f ? minDist : 0.0f) + capsule->GetRadius();
+        manifold.penetrationDepth = (minDist > 0.0f ? minDist : 0.0f) + capsule.radius;
         manifold.contactPoint = DirectX::SimpleMath::Vector3::Transform(localClosestOnSeg, cleanTransform);
     }
 
     return manifold;
 }
 
-HEIN::CollisionManifold HEIN::CollisionMath::CheckOBBvsOBB(HEIN::OBBColliderComponent* obbA, HEIN::OBBColliderComponent* obbB)
+CollisionManifold CollisionMath::CheckOBBvsOBB(const OBBPrimitive& obbA, const OBBPrimitive& obbB)
 {
-    HEIN::CollisionManifold manifold;
+    CollisionManifold manifold;
     manifold.isColliding = false;
-    if (!obbA || !obbB) return manifold;
 
-    const DirectX::BoundingOrientedBox boxA = obbA->GetWorldOBB();
-    const DirectX::BoundingOrientedBox boxB = obbB->GetWorldOBB();
+    const DirectX::BoundingOrientedBox& boxA = obbA.box;
+    const DirectX::BoundingOrientedBox& boxB = obbB.box;
 
     const DirectX::SimpleMath::Vector3 centerA(boxA.Center);
     const DirectX::SimpleMath::Vector3 centerB(boxB.Center);
@@ -154,7 +125,7 @@ HEIN::CollisionManifold HEIN::CollisionMath::CheckOBBvsOBB(HEIN::OBBColliderComp
     auto testAxis = [&](DirectX::SimpleMath::Vector3 axis) -> bool
     {
         const float lenSq = axis.LengthSquared();
-        if (lenSq <= 1e-6f) return true; // Near-parallel cross axis: cannot separate reliably
+        if (lenSq <= 1e-6f) return true;
         axis /= std::sqrt(lenSq);
 
         const float rA =
@@ -223,25 +194,19 @@ HEIN::CollisionManifold HEIN::CollisionMath::CheckOBBvsOBB(HEIN::OBBColliderComp
     return manifold;
 }
 
-HEIN::CollisionManifold HEIN::CollisionMath::CheckCapsuleVsAABB(HEIN::CapsuleColliderComponent* capsule, HEIN::AABBColliderComponent* aabb)
+CollisionManifold CollisionMath::CheckCapsuleVsAABB(const CapsulePrimitive& capsule, const AABBPrimitive& aabb)
 {
-    HEIN::CollisionManifold manifold;
-    manifold.isColliding = false;   
+    CollisionManifold manifold;
+    manifold.isColliding = false;
 
-    if (capsule == nullptr || aabb == nullptr) return manifold;
+    const DirectX::BoundingBox& worldBox = aabb.box;
+    const DirectX::SimpleMath::Vector3 aabbPos = worldBox.Center;
+    const DirectX::SimpleMath::Vector3 extents = worldBox.Extents;
+    const DirectX::SimpleMath::Vector3 SegTop = capsule.top;
+    const DirectX::SimpleMath::Vector3 SegBottom = capsule.bottom;
+    const DirectX::SimpleMath::Vector3 d = SegTop - SegBottom;
+    const float len = d.Length();
 
-    // Use the actual synchronized world AABB
-    DirectX::BoundingBox worldBox = aabb->GetWorldAABB();
-    DirectX::SimpleMath::Vector3 aabbPos = worldBox.Center;
-    DirectX::SimpleMath::Vector3 extents = worldBox.Extents;
-
-    // Capsule segment
-    DirectX::SimpleMath::Vector3 SegTop = capsule->GetWorldTopCenter();
-    DirectX::SimpleMath::Vector3 SegBottom = capsule->GetWorldBottomCenter();
-    DirectX::SimpleMath::Vector3 d = SegTop - SegBottom;
-    float len = d.Length();
-    
-    // Clamp point to AABB
     auto clampToAABB =
         [&aabbPos, &extents](const DirectX::SimpleMath::Vector3& p) -> DirectX::SimpleMath::Vector3
         {
@@ -252,46 +217,40 @@ HEIN::CollisionManifold HEIN::CollisionMath::CheckCapsuleVsAABB(HEIN::CapsuleCol
             );
         };
 
-    // Find the closest point on the segment to the AABB
     DirectX::SimpleMath::Vector3 closestOnSeg = (SegTop + SegBottom) * 0.5f;
     DirectX::SimpleMath::Vector3 closestOnAABB = clampToAABB(closestOnSeg);
-    
-    // Perform a few iterations to find the closest points
-    for (int i = 0; i < 3; ++i) {
-        // Project closestOnAABB onto the segment
-        DirectX::SimpleMath::Vector3 toAABB = closestOnAABB - SegBottom;
+
+    for (int i = 0; i < 3; ++i)
+    {
+        const DirectX::SimpleMath::Vector3 toAABB = closestOnAABB - SegBottom;
         float t = (len > 0.0001f) ? toAABB.Dot(d) / (len * len) : 0.5f;
         t = std::fmax(0.0f, std::fmin(1.0f, t));
         closestOnSeg = SegBottom + d * t;
-        
-        // Update closestOnAABB
         closestOnAABB = clampToAABB(closestOnSeg);
     }
 
-    DirectX::SimpleMath::Vector3 diff = closestOnSeg - closestOnAABB;
-    float distanceSq = diff.LengthSquared();
+    const DirectX::SimpleMath::Vector3 diff = closestOnSeg - closestOnAABB;
+    const float distanceSq = diff.LengthSquared();
 
     if (distanceSq > 0.000001f)
     {
-        float distance = std::sqrt(distanceSq);
-        if (distance < capsule->GetRadius())
+        const float distance = std::sqrt(distanceSq);
+        if (distance < capsule.radius)
         {
             manifold.isColliding = true;
-            manifold.penetrationDepth = capsule->GetRadius() - distance;
-            manifold.normal = diff / distance; // Outward normal from AABB toward capsule
+            manifold.penetrationDepth = capsule.radius - distance;
+            manifold.normal = diff / distance;
             manifold.contactPoint = closestOnAABB;
         }
     }
     else
     {
-        // Closest segment point is inside the AABB box.
-        // Calculate distance to all 6 faces and push out along the minimum penetration axis
-        float distPosX = (aabbPos.x + extents.x) - closestOnSeg.x;
-        float distNegX = closestOnSeg.x - (aabbPos.x - extents.x);
-        float distPosY = (aabbPos.y + extents.y) - closestOnSeg.y;
-        float distNegY = closestOnSeg.y - (aabbPos.y - extents.y);
-        float distPosZ = (aabbPos.z + extents.z) - closestOnSeg.z;
-        float distNegZ = closestOnSeg.z - (aabbPos.z - extents.z);
+        const float distPosX = (aabbPos.x + extents.x) - closestOnSeg.x;
+        const float distNegX = closestOnSeg.x - (aabbPos.x - extents.x);
+        const float distPosY = (aabbPos.y + extents.y) - closestOnSeg.y;
+        const float distNegY = closestOnSeg.y - (aabbPos.y - extents.y);
+        const float distPosZ = (aabbPos.z + extents.z) - closestOnSeg.z;
+        const float distNegZ = closestOnSeg.z - (aabbPos.z - extents.z);
 
         float minDist = distPosX;
         DirectX::SimpleMath::Vector3 pushNormal(1.0f, 0.0f, 0.0f);
@@ -304,34 +263,30 @@ HEIN::CollisionManifold HEIN::CollisionMath::CheckCapsuleVsAABB(HEIN::CapsuleCol
 
         manifold.isColliding = true;
         manifold.normal = pushNormal;
-        manifold.penetrationDepth = (minDist > 0.0f ? minDist : 0.0f) + capsule->GetRadius();
+        manifold.penetrationDepth = (minDist > 0.0f ? minDist : 0.0f) + capsule.radius;
         manifold.contactPoint = closestOnSeg;
     }
 
     return manifold;
 }
 
-HEIN::CollisionManifold HEIN::CollisionMath::CheckCapsuleVsCapsule(HEIN::CapsuleColliderComponent* capsuleA, HEIN::CapsuleColliderComponent* capsuleB)
+CollisionManifold CollisionMath::CheckCapsuleVsCapsule(const CapsulePrimitive& capsuleA, const CapsulePrimitive& capsuleB)
 {
-    HEIN::CollisionManifold manifold;
+    CollisionManifold manifold;
     manifold.isColliding = false;
 
-    if (capsuleA == nullptr || capsuleB == nullptr) return manifold;
+    const DirectX::SimpleMath::Vector3& p1 = capsuleA.bottom;
+    const DirectX::SimpleMath::Vector3& q1 = capsuleA.top;
+    const DirectX::SimpleMath::Vector3& p2 = capsuleB.bottom;
+    const DirectX::SimpleMath::Vector3& q2 = capsuleB.top;
 
-    // Get the line Segement for the both Capusule
-    DirectX::SimpleMath::Vector3 p1 = capsuleA->GetWorldBottomCenter();
-    DirectX::SimpleMath::Vector3 q1 = capsuleA->GetWorldTopCenter();
-    DirectX::SimpleMath::Vector3 p2 = capsuleB->GetWorldBottomCenter();
-    DirectX::SimpleMath::Vector3 q2 = capsuleB->GetWorldTopCenter();
+    const DirectX::SimpleMath::Vector3 d1 = q1 - p1;
+    const DirectX::SimpleMath::Vector3 d2 = q2 - p2;
+    const DirectX::SimpleMath::Vector3 r = p1 - p2;
 
-    // Calculate the segement direction Vector
-    DirectX::SimpleMath::Vector3 d1 = q1 - p1; // Direction of segment A
-    DirectX::SimpleMath::Vector3 d2 = q2 - p2; // Direction of segment B
-    DirectX::SimpleMath::Vector3 r = p1 - p2;
-
-    float a = d1.Dot(d1); // Squared length of segment A
-    float e = d2.Dot(d2); // Squared length of segment B
-    float f = d2.Dot(r);
+    const float a = d1.Dot(d1);
+    const float e = d2.Dot(d2);
+    const float f = d2.Dot(r);
 
     float s = 0.0f;
     float t = 0.0f;
@@ -345,12 +300,11 @@ HEIN::CollisionManifold HEIN::CollisionMath::CheckCapsuleVsCapsule(HEIN::Capsule
     else if (a <= EPSILON)
     {
         s = 0.0f;
-        t = f / e;
-        t = std::fmax(0.0f, std::fmin(1.0f, t));
+        t = std::fmax(0.0f, std::fmin(1.0f, f / e));
     }
     else
     {
-        float c = d1.Dot(r);
+        const float c = d1.Dot(r);
         if (e <= EPSILON)
         {
             t = 0.0f;
@@ -358,23 +312,19 @@ HEIN::CollisionManifold HEIN::CollisionMath::CheckCapsuleVsCapsule(HEIN::Capsule
         }
         else
         {
-            // The general non-degenerate case
-            float b = d1.Dot(d2);
-            float denom = a * e - b * b; // Denominator to check for parallel lines
+            const float b = d1.Dot(d2);
+            const float denom = a * e - b * b;
 
-            // If segments are not parallel, compute closest point on L1 to L2 and clamp to segment 1.
             if (denom != 0.0f)
             {
                 s = std::fmax(0.0f, std::fmin(1.0f, (b * f - c * e) / denom));
             }
             else
             {
-                s = 0.0f; // Lines are parallel, pick an arbitrary point on segment 1
+                s = 0.0f;
             }
 
-            // Compute point on L2 closest to S1(s) using s, clamp to segment 2
             t = (b * s + f) / e;
-
             if (t < 0.0f)
             {
                 t = 0.0f;
@@ -385,78 +335,210 @@ HEIN::CollisionManifold HEIN::CollisionMath::CheckCapsuleVsCapsule(HEIN::Capsule
                 t = 1.0f;
                 s = std::fmax(0.0f, std::fmin(1.0f, (b - c) / a));
             }
-
         }
-
     }
 
-    // Calculate the actual closest points in 3D space
-    DirectX::SimpleMath::Vector3 closestPointA = p1 + d1 * s;
-    DirectX::SimpleMath::Vector3 closestPointB = p2 + d2 * t;
+    const DirectX::SimpleMath::Vector3 closestPointA = p1 + d1 * s;
+    const DirectX::SimpleMath::Vector3 closestPointB = p2 + d2 * t;
+    const DirectX::SimpleMath::Vector3 diff = closestPointA - closestPointB;
+    const float distanceSq = diff.LengthSquared();
+    const float radiusSum = capsuleA.radius + capsuleB.radius;
 
-    // Check the distance between the closest points
-    DirectX::SimpleMath::Vector3 diff = closestPointA - closestPointB;
-    float distanceSq = diff.LengthSquared();
-    float radiusSum = capsuleA->GetRadius() + capsuleB->GetRadius();
-
-    // Resolve Collision
     if (distanceSq <= (radiusSum * radiusSum))
     {
         manifold.isColliding = true;
-
-        float distance = std::sqrt(distanceSq);
-
-        // Generate Penetration depth
+        const float distance = std::sqrt(distanceSq);
         manifold.penetrationDepth = radiusSum - distance;
-
-        // Generate Collision Normal (pointing from B to A to push A out)
-        if (distance > EPSILON)
-        {
-            manifold.normal = diff / distance; // Normalize the diff vector
-        }
-        else
-        {
-            // If perfectly overlapping, push up by default
-            manifold.normal = DirectX::SimpleMath::Vector3::Up;
-        }
-
-        // The exact point of contact in world space
-        manifold.contactPoint = closestPointB + (manifold.normal * capsuleB->GetRadius());
+        manifold.normal = (distance > EPSILON) ? (diff / distance) : DirectX::SimpleMath::Vector3::Up;
+        manifold.contactPoint = closestPointB + (manifold.normal * capsuleB.radius);
     }
 
     return manifold;
-
 }
 
-HEIN::CollisionManifold HEIN::CollisionMath::CheckCapsuleVsMesh(HEIN::CapsuleColliderComponent* capsule, HEIN::MeshColliderComponent* mesh)
+CollisionManifold CollisionMath::CheckSphereVsSphere(const SpherePrimitive& sphereA, const SpherePrimitive& sphereB)
 {
-    HEIN::CollisionManifold manifold;
+    CollisionManifold manifold;
     manifold.isColliding = false;
 
-    if (!capsule || !mesh) return manifold;
+    const DirectX::SimpleMath::Vector3 diff = sphereA.center - sphereB.center;
+    const float distSq = diff.LengthSquared();
+    const float radiusSum = sphereA.radius + sphereB.radius;
+    if (distSq > (radiusSum * radiusSum)) return manifold;
 
-    DirectX::SimpleMath::Vector3 top = capsule->GetWorldTopCenter();
-    DirectX::SimpleMath::Vector3 bottom = capsule->GetWorldBottomCenter();
-    float radius = capsule->GetRadius();
+    const float dist = std::sqrt(distSq);
+    manifold.isColliding = true;
+    manifold.penetrationDepth = radiusSum - dist;
+    manifold.normal = (dist > 0.0001f) ? (diff / dist) : DirectX::SimpleMath::Vector3::Up;
+    manifold.contactPoint = sphereB.center + (manifold.normal * sphereB.radius);
+    return manifold;
+}
 
-    //  Calculate the exact total height of the player
-    float capsuleHeight = DirectX::SimpleMath::Vector3::Distance(top, bottom) + (radius * 2.0f);
+CollisionManifold CollisionMath::CheckSphereVsCapsule(const SpherePrimitive& sphere, const CapsulePrimitive& capsule)
+{
+    CollisionManifold manifold;
+    manifold.isColliding = false;
 
-    // Define the Ray-Ring (1 Center, 4 Compass Points)
-    // shrink the ring slightly (radius * 0.7f) so the rays don't accidentally catch on vertical walls.
-    float ringOffset = radius * 0.7f;
-    DirectX::SimpleMath::Vector3 rayOrigins[5] = {
-        top,                                                              // Center
-        top + DirectX::SimpleMath::Vector3(ringOffset, 0.0f, 0.0f),       // Right (+X)
-        top + DirectX::SimpleMath::Vector3(-ringOffset, 0.0f, 0.0f),      // Left  (-X)
-        top + DirectX::SimpleMath::Vector3(0.0f, 0.0f, ringOffset),       // Front (+Z)
-        top + DirectX::SimpleMath::Vector3(0.0f, 0.0f, -ringOffset)       // Back  (-Z)
+    // Project the sphere center onto the capsule line segment and clamp to endpoints
+    const DirectX::SimpleMath::Vector3 seg = capsule.top - capsule.bottom;
+    const float segLenSq = seg.LengthSquared();
+    float t = 0.0f;
+    if (segLenSq > 0.0001f)
+    {
+        t = std::fmax(0.0f, std::fmin(1.0f, (sphere.center - capsule.bottom).Dot(seg) / segLenSq));
+    }
+    const DirectX::SimpleMath::Vector3 closestOnCapsule = capsule.bottom + (seg * t);
+
+    const DirectX::SimpleMath::Vector3 diff = sphere.center - closestOnCapsule;
+    const float distSq = diff.LengthSquared();
+    const float radiusSum = sphere.radius + capsule.radius;
+    if (distSq > (radiusSum * radiusSum)) return manifold;
+
+    const float dist = std::sqrt(distSq);
+    manifold.isColliding = true;
+    manifold.penetrationDepth = radiusSum - dist;
+    manifold.normal = (dist > 0.0001f) ? (diff / dist) : DirectX::SimpleMath::Vector3::Up;
+    manifold.contactPoint = closestOnCapsule + (manifold.normal * capsule.radius);
+    return manifold;
+}
+
+CollisionManifold CollisionMath::CheckSphereVsOBB(const SpherePrimitive& sphere, const OBBPrimitive& obb)
+{
+    CollisionManifold manifold;
+    manifold.isColliding = false;
+
+    const DirectX::BoundingOrientedBox& worldBox = obb.box;
+    const DirectX::SimpleMath::Vector3 extents = worldBox.Extents;
+    const DirectX::SimpleMath::Quaternion boxRotation(worldBox.Orientation);
+    const DirectX::SimpleMath::Matrix cleanTransform =
+        DirectX::SimpleMath::Matrix::CreateFromQuaternion(boxRotation) * DirectX::SimpleMath::Matrix::CreateTranslation(worldBox.Center);
+    const DirectX::SimpleMath::Matrix inverseTransform = cleanTransform.Invert();
+
+    // Transform the sphere center into OBB local space and clamp to box bounds
+    const DirectX::SimpleMath::Vector3 localCenter = DirectX::SimpleMath::Vector3::Transform(sphere.center, inverseTransform);
+    const DirectX::SimpleMath::Vector3 localClosest(
+        std::fmax(-extents.x, std::min(localCenter.x, extents.x)),
+        std::fmax(-extents.y, std::min(localCenter.y, extents.y)),
+        std::fmax(-extents.z, std::min(localCenter.z, extents.z))
+    );
+
+    const DirectX::SimpleMath::Vector3 localDiff = localCenter - localClosest;
+    const float distSq = localDiff.LengthSquared();
+    if (distSq > 0.000001f)
+    {
+        const float dist = std::sqrt(distSq);
+        if (dist <= sphere.radius)
+        {
+            manifold.isColliding = true;
+            manifold.penetrationDepth = sphere.radius - dist;
+            const DirectX::SimpleMath::Vector3 localNormal = localDiff / dist;
+            manifold.normal = DirectX::SimpleMath::Vector3::TransformNormal(localNormal, cleanTransform);
+            manifold.contactPoint = DirectX::SimpleMath::Vector3::Transform(localClosest, cleanTransform);
+        }
+    }
+    else
+    {
+        const float distPosX = extents.x - localCenter.x;
+        const float distNegX = localCenter.x - (-extents.x);
+        const float distPosY = extents.y - localCenter.y;
+        const float distNegY = localCenter.y - (-extents.y);
+        const float distPosZ = extents.z - localCenter.z;
+        const float distNegZ = localCenter.z - (-extents.z);
+
+        float minDist = distPosX;
+        DirectX::SimpleMath::Vector3 localNormal(1.0f, 0.0f, 0.0f);
+
+        if (distNegX < minDist) { minDist = distNegX; localNormal = DirectX::SimpleMath::Vector3(-1.0f, 0.0f, 0.0f); }
+        if (distPosY < minDist) { minDist = distPosY; localNormal = DirectX::SimpleMath::Vector3(0.0f, 1.0f, 0.0f); }
+        if (distNegY < minDist) { minDist = distNegY; localNormal = DirectX::SimpleMath::Vector3(0.0f, -1.0f, 0.0f); }
+        if (distPosZ < minDist) { minDist = distPosZ; localNormal = DirectX::SimpleMath::Vector3(0.0f, 0.0f, 1.0f); }
+        if (distNegZ < minDist) { minDist = distNegZ; localNormal = DirectX::SimpleMath::Vector3(0.0f, 0.0f, -1.0f); }
+
+        manifold.isColliding = true;
+        manifold.normal = DirectX::SimpleMath::Vector3::TransformNormal(localNormal, cleanTransform);
+        manifold.penetrationDepth = (minDist > 0.0f ? minDist : 0.0f) + sphere.radius;
+        manifold.contactPoint = sphere.center;
+    }
+
+    return manifold;
+}
+
+CollisionManifold CollisionMath::CheckSphereVsAABB(const SpherePrimitive& sphere, const AABBPrimitive& aabb)
+{
+    CollisionManifold manifold;
+    manifold.isColliding = false;
+
+    const DirectX::SimpleMath::Vector3 boxCenter = aabb.box.Center;
+    const DirectX::SimpleMath::Vector3 extents = aabb.box.Extents;
+    const DirectX::SimpleMath::Vector3 closest(
+        std::fmax(boxCenter.x - extents.x, std::min(sphere.center.x, boxCenter.x + extents.x)),
+        std::fmax(boxCenter.y - extents.y, std::min(sphere.center.y, boxCenter.y + extents.y)),
+        std::fmax(boxCenter.z - extents.z, std::min(sphere.center.z, boxCenter.z + extents.z))
+    );
+
+    const DirectX::SimpleMath::Vector3 diff = sphere.center - closest;
+    const float distSq = diff.LengthSquared();
+    if (distSq > 0.000001f)
+    {
+        const float dist = std::sqrt(distSq);
+        if (dist <= sphere.radius)
+        {
+            manifold.isColliding = true;
+            manifold.penetrationDepth = sphere.radius - dist;
+            manifold.normal = diff / dist;
+            manifold.contactPoint = closest;
+        }
+    }
+    else
+    {
+        const float distPosX = (boxCenter.x + extents.x) - sphere.center.x;
+        const float distNegX = sphere.center.x - (boxCenter.x - extents.x);
+        const float distPosY = (boxCenter.y + extents.y) - sphere.center.y;
+        const float distNegY = sphere.center.y - (boxCenter.y - extents.y);
+        const float distPosZ = (boxCenter.z + extents.z) - sphere.center.z;
+        const float distNegZ = sphere.center.z - (boxCenter.z - extents.z);
+
+        float minDist = distPosX;
+        DirectX::SimpleMath::Vector3 pushNormal(1.0f, 0.0f, 0.0f);
+
+        if (distNegX < minDist) { minDist = distNegX; pushNormal = DirectX::SimpleMath::Vector3(-1.0f, 0.0f, 0.0f); }
+        if (distPosY < minDist) { minDist = distPosY; pushNormal = DirectX::SimpleMath::Vector3(0.0f, 1.0f, 0.0f); }
+        if (distNegY < minDist) { minDist = distNegY; pushNormal = DirectX::SimpleMath::Vector3(0.0f, -1.0f, 0.0f); }
+        if (distPosZ < minDist) { minDist = distPosZ; pushNormal = DirectX::SimpleMath::Vector3(0.0f, 0.0f, 1.0f); }
+        if (distNegZ < minDist) { minDist = distNegZ; pushNormal = DirectX::SimpleMath::Vector3(0.0f, 0.0f, -1.0f); }
+
+        manifold.isColliding = true;
+        manifold.normal = pushNormal;
+        manifold.penetrationDepth = (minDist > 0.0f ? minDist : 0.0f) + sphere.radius;
+        manifold.contactPoint = sphere.center;
+    }
+
+    return manifold;
+}
+
+CollisionManifold CollisionMath::CheckCapsuleVsMesh(const CapsulePrimitive& capsule, MeshColliderComponent* mesh)
+{
+    CollisionManifold manifold;
+    manifold.isColliding = false;
+    if (!mesh) return manifold;
+
+    const DirectX::SimpleMath::Vector3 top = capsule.top;
+    const DirectX::SimpleMath::Vector3 bottom = capsule.bottom;
+    const float radius = capsule.radius;
+    const float capsuleHeight = DirectX::SimpleMath::Vector3::Distance(top, bottom) + (radius * 2.0f);
+
+    const float ringOffset = radius * 0.7f;
+    const DirectX::SimpleMath::Vector3 rayOrigins[5] = {
+        top,
+        top + DirectX::SimpleMath::Vector3(ringOffset, 0.0f, 0.0f),
+        top + DirectX::SimpleMath::Vector3(-ringOffset, 0.0f, 0.0f),
+        top + DirectX::SimpleMath::Vector3(0.0f, 0.0f, ringOffset),
+        top + DirectX::SimpleMath::Vector3(0.0f, 0.0f, -ringOffset)
     };
 
-    DirectX::SimpleMath::Vector3 rayDir(0.0f, -1.0f, 0.0f); // Pointing straight down
-    float maxCheckDistance = capsuleHeight + 0.5f;
+    const DirectX::SimpleMath::Vector3 rayDir(0.0f, -1.0f, 0.0f);
+    const float maxCheckDistance = capsuleHeight + 0.5f;
 
-    // Variables to accumulate the smooth ring data
     int validHits = 0;
     DirectX::SimpleMath::Vector3 accumulatedNormal = DirectX::SimpleMath::Vector3::Zero;
     float highestHitY = -FLT_MAX;
@@ -478,19 +560,16 @@ HEIN::CollisionManifold HEIN::CollisionMath::CheckCapsuleVsMesh(HEIN::CapsuleCol
     DirectX::BoundingBox::CreateFromPoints(queryBox, capMin, capMax);
     if (!queryBox.Intersects(mesh->GetWorldAABB())) return manifold;
 
-    // Fire all 5 Rays
     for (int i = 0; i < 5; ++i)
     {
         float closestHitDistance = FLT_MAX;
         DirectX::SimpleMath::Vector3 bestNormal;
         bool hitSomethingForThisRay = false;
 
-        // Loop through triangles for this specific ray
         for (const Triangle& tri : triangles)
         {
             float hitDistance = 0.0f;
             DirectX::SimpleMath::Vector3 hitNormal;
-
             if (IntersectRayTriangle(rayOrigins[i], rayDir, tri, hitDistance, hitNormal))
             {
                 if (hitDistance <= maxCheckDistance && hitDistance < closestHitDistance)
@@ -502,16 +581,11 @@ HEIN::CollisionManifold HEIN::CollisionMath::CheckCapsuleVsMesh(HEIN::CapsuleCol
             }
         }
 
-        // If this specific ray hit the floor, add its data to the averages.
         if (hitSomethingForThisRay)
         {
             validHits++;
             accumulatedNormal += bestNormal;
-
-            // Calculate the exact Y position of this hit
-            float hitY = rayOrigins[i].y - closestHitDistance;
-
-            // it is intended the HIGHEST hit point to prevent the player's toes from clipping into slopes
+            const float hitY = rayOrigins[i].y - closestHitDistance;
             if (hitY > highestHitY)
             {
                 highestHitY = hitY;
@@ -519,17 +593,11 @@ HEIN::CollisionManifold HEIN::CollisionMath::CheckCapsuleVsMesh(HEIN::CapsuleCol
         }
     }
 
-    // Final Resolution (If at least one ray hit the floor)
     if (validHits > 0)
     {
-        // Compute average surface normal across contact samples to produce continuous slope gradient
         accumulatedNormal /= static_cast<float>(validHits);
         accumulatedNormal.Normalize();
-
-        // Lowest vertical coordinate of the capsule's bottom hemispherical cap
-        float playerFeetY = bottom.y - radius;
-
-        // Ground penetration resolution: detect when highest floor contact exceeds bottom contact plane
+        const float playerFeetY = bottom.y - radius;
         if (playerFeetY < highestHitY + 0.01f)
         {
             manifold.isColliding = true;
@@ -541,37 +609,76 @@ HEIN::CollisionManifold HEIN::CollisionMath::CheckCapsuleVsMesh(HEIN::CapsuleCol
     return manifold;
 }
 
-HEIN::CollisionManifold HEIN::CollisionMath::CheckCapsuleVsTerrain(HEIN::CapsuleColliderComponent* capsule, HEIN::TerrainColliderComponent* terrain)
+CollisionManifold CollisionMath::CheckCapsuleVsTerrain(const CapsulePrimitive& capsule, TerrainColliderComponent* terrain)
 {
-    HEIN::CollisionManifold manifold;
+    CollisionManifold manifold;
     manifold.isColliding = false;
+    if (!terrain) return manifold;
 
-    if (!capsule || !terrain) return manifold;
+    const DirectX::SimpleMath::Vector3 bottom = capsule.bottom;
+    const float radius = capsule.radius;
+    const float playerFeetY = bottom.y - radius;
 
-    // Bottom center of the capsule segment
-    DirectX::SimpleMath::Vector3 bottom = capsule->GetWorldBottomCenter();
-    float radius = capsule->GetRadius();
-    float playerFeetY = bottom.y - radius;
-
-    // Heightfield surface elevation query at capsule vertical axis projection
     float terrainHeight = 0.0f;
     DirectX::SimpleMath::Vector3 terrainNormal;
-
     if (terrain->GetHeightAtPosition(bottom.x, bottom.z, terrainHeight, terrainNormal))
     {
-        // Detect terrain elevation exceeding lower boundary with threshold epsilon (0.01f)
         if (playerFeetY < terrainHeight + 0.01f)
         {
             manifold.isColliding = true;
             manifold.normal = terrainNormal;
             manifold.penetrationDepth = terrainHeight - playerFeetY;
-            
-            // Contact coordinate projected onto terrain elevation plane
             manifold.contactPoint = DirectX::SimpleMath::Vector3(bottom.x, terrainHeight, bottom.z);
         }
     }
 
     return manifold;
+}
+
+HEIN::CollisionManifold HEIN::CollisionMath::CheckCapsuleVsOBB(HEIN::CapsuleColliderComponent* capsule, HEIN::OBBColliderComponent* obb)
+{
+    if (capsule == nullptr || obb == nullptr) return CollisionManifold{};
+    CapsulePrimitive capPrim{ capsule->GetWorldTopCenter(), capsule->GetWorldBottomCenter(), capsule->GetRadius() };
+    OBBPrimitive obbPrim{ obb->GetWorldOBB() };
+    return CheckCapsuleVsOBB(capPrim, obbPrim);
+}
+
+HEIN::CollisionManifold HEIN::CollisionMath::CheckOBBvsOBB(HEIN::OBBColliderComponent* obbA, HEIN::OBBColliderComponent* obbB)
+{
+    if (!obbA || !obbB) return CollisionManifold{};
+    OBBPrimitive primA{ obbA->GetWorldOBB() };
+    OBBPrimitive primB{ obbB->GetWorldOBB() };
+    return CheckOBBvsOBB(primA, primB);
+}
+
+HEIN::CollisionManifold HEIN::CollisionMath::CheckCapsuleVsAABB(HEIN::CapsuleColliderComponent* capsule, HEIN::AABBColliderComponent* aabb)
+{
+    if (capsule == nullptr || aabb == nullptr) return CollisionManifold{};
+    CapsulePrimitive capPrim{ capsule->GetWorldTopCenter(), capsule->GetWorldBottomCenter(), capsule->GetRadius() };
+    AABBPrimitive aabbPrim{ aabb->GetWorldAABB() };
+    return CheckCapsuleVsAABB(capPrim, aabbPrim);
+}
+
+HEIN::CollisionManifold HEIN::CollisionMath::CheckCapsuleVsCapsule(HEIN::CapsuleColliderComponent* capsuleA, HEIN::CapsuleColliderComponent* capsuleB)
+{
+    if (capsuleA == nullptr || capsuleB == nullptr) return CollisionManifold{};
+    CapsulePrimitive primA{ capsuleA->GetWorldTopCenter(), capsuleA->GetWorldBottomCenter(), capsuleA->GetRadius() };
+    CapsulePrimitive primB{ capsuleB->GetWorldTopCenter(), capsuleB->GetWorldBottomCenter(), capsuleB->GetRadius() };
+    return CheckCapsuleVsCapsule(primA, primB);
+}
+
+HEIN::CollisionManifold HEIN::CollisionMath::CheckCapsuleVsMesh(HEIN::CapsuleColliderComponent* capsule, HEIN::MeshColliderComponent* mesh)
+{
+    if (!capsule || !mesh) return CollisionManifold{};
+    CapsulePrimitive capPrim{ capsule->GetWorldTopCenter(), capsule->GetWorldBottomCenter(), capsule->GetRadius() };
+    return CheckCapsuleVsMesh(capPrim, mesh);
+}
+
+HEIN::CollisionManifold HEIN::CollisionMath::CheckCapsuleVsTerrain(HEIN::CapsuleColliderComponent* capsule, HEIN::TerrainColliderComponent* terrain)
+{
+    if (!capsule || !terrain) return CollisionManifold{};
+    CapsulePrimitive capPrim{ capsule->GetWorldTopCenter(), capsule->GetWorldBottomCenter(), capsule->GetRadius() };
+    return CheckCapsuleVsTerrain(capPrim, terrain);
 }
 
 // ==================================================================================
