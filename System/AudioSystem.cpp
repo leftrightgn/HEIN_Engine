@@ -211,6 +211,7 @@ namespace HEIN
 		// - Release wave audio buffers in sound cache
 		m_soundCache.clear();
 		m_failedPaths.clear();
+		m_bgmPaths.clear();
 		m_lastPlayTimestamp.clear();
 
 		// - Safely destroy AudioEngine instance
@@ -635,6 +636,7 @@ namespace HEIN
 		m_activeVoices.clear();
 		m_soundCache.clear();
 		m_failedPaths.clear();
+		m_bgmPaths.clear();
 		RefreshDiscoveredAudioFiles();
 
 		if (!m_currentBgm.normalizedPath.empty())
@@ -749,7 +751,7 @@ namespace HEIN
 		float minDist,
 		float maxDist,
 		const SidechainDuckConfig& duckConfig,
-		uint64_t ownerActorID,
+		HEIN::ActorID ownerActorID,
 		const std::string& cueName
 	)
 	{
@@ -782,7 +784,7 @@ namespace HEIN
 			}
 			m_lastPlayTimestamp[normKey] = m_totalUnscaledTime;
 		}
-		else if (ownerActorID != 0)
+		else if (ownerActorID != INVALID_ACTOR_ID)
 		{
 			// - Prevent duplicate looping instances of the same cue on the same actor
 			for (const auto& active : m_activeVoices)
@@ -867,11 +869,11 @@ namespace HEIN
 		}
 	}
 
-	void AudioSystem::StopLoopingCue(uint64_t ownerActorID, const std::string& cueName)
+	void AudioSystem::StopLoopingCue(HEIN::ActorID ownerActorID, const std::string& cueName)
 	{
 		for (auto it = m_activeVoices.begin(); it != m_activeVoices.end();)
 		{
-			bool matchOwner = (ownerActorID == 0 || it->ownerActorID == ownerActorID);
+			bool matchOwner = (ownerActorID == INVALID_ACTOR_ID || it->ownerActorID == ownerActorID);
 			bool matchCue = (cueName.empty() || it->cueName == cueName);
 			if (matchOwner && matchCue)
 			{
@@ -915,6 +917,23 @@ namespace HEIN
 		}
 	}
 
+	void AudioSystem::EvictUnusedBgm(const std::string& normKey)
+	{
+		if (normKey.empty() || !m_bgmPaths.contains(normKey)) return;
+		if (normKey == m_currentBgm.normalizedPath || normKey == m_fadingOutBgm.normalizedPath) return;
+
+		for (const auto& voice : m_activeVoices)
+		{
+			if (voice.filePath == normKey && voice.instance && voice.instance->GetState() != DirectX::STOPPED)
+			{
+				return;
+			}
+		}
+
+		// Free multi-megabyte BGM wave buffers once crossfades finish and no voice holds a SoundEffectInstance.
+		m_soundCache.erase(normKey);
+	}
+
 	bool AudioSystem::PlayBGM(
 		const std::string& filePath,
 		float volume,
@@ -928,6 +947,7 @@ namespace HEIN
 		if (!m_isAudioDeviceAvailable || !m_audioEngine || filePath.empty()) return false;
 
 		std::string normKey = NormalizeSlashes(filePath);
+		m_bgmPaths.insert(normKey);
 
 		// - Idempotent guard: if the same BGM track is already active and playing, update base volume without restarting
 		if (!forceRestart && m_currentBgm.normalizedPath == normKey && m_currentBgm.instance != nullptr)
@@ -953,6 +973,8 @@ namespace HEIN
 			newInstance->SetPitch(clampedPitch);
 
 			float bgmBusGain = GetEffectiveBusGain(AudioBus::BGM);
+			std::string evictedCurrent;
+			std::string evictedFading;
 
 			if (crossfadeDuration > 0.01f && m_currentBgm.instance && m_currentBgm.instance->GetState() == DirectX::PLAYING)
 			{
@@ -961,6 +983,9 @@ namespace HEIN
 					m_fadingOutBgm.instance->Stop(true);
 					m_fadingOutBgm.instance.reset();
 				}
+				evictedFading = std::move(m_fadingOutBgm.normalizedPath);
+				m_fadingOutBgm.normalizedPath.clear();
+
 				m_fadingOutBgm = std::move(m_currentBgm);
 				m_crossfadeTimer = 0.0f;
 				m_crossfadeDuration = crossfadeDuration;
@@ -976,11 +1001,16 @@ namespace HEIN
 					m_currentBgm.instance->Stop(true);
 					m_currentBgm.instance.reset();
 				}
+				evictedCurrent = std::move(m_currentBgm.normalizedPath);
+				m_currentBgm.normalizedPath.clear();
+
 				if (m_fadingOutBgm.instance)
 				{
 					m_fadingOutBgm.instance->Stop(true);
 					m_fadingOutBgm.instance.reset();
 				}
+				evictedFading = std::move(m_fadingOutBgm.normalizedPath);
+				m_fadingOutBgm.normalizedPath.clear();
 				m_isCrossfading = false;
 
 				newInstance->SetVolume(std::clamp(volume * bgmBusGain, 0.0f, 2.0f));
@@ -992,6 +1022,9 @@ namespace HEIN
 			m_currentBgm.baseVolume = volume;
 			m_currentBgm.pitch = clampedPitch;
 			m_currentBgm.isLooping = loop;
+
+			EvictUnusedBgm(evictedCurrent);
+			EvictUnusedBgm(evictedFading);
 			return true;
 		}
 		catch (...)
@@ -1006,29 +1039,40 @@ namespace HEIN
 
 		if (fadeOutDuration > 0.01f && m_currentBgm.instance->GetState() == DirectX::PLAYING)
 		{
+			std::string evictedFading;
 			if (m_fadingOutBgm.instance)
 			{
 				m_fadingOutBgm.instance->Stop(true);
 				m_fadingOutBgm.instance.reset();
 			}
+			evictedFading = std::move(m_fadingOutBgm.normalizedPath);
+			m_fadingOutBgm.normalizedPath.clear();
+
 			m_fadingOutBgm = std::move(m_currentBgm);
 			m_currentBgm.normalizedPath.clear();
 			m_crossfadeTimer = 0.0f;
 			m_crossfadeDuration = fadeOutDuration;
 			m_isCrossfading = true;
+			EvictUnusedBgm(evictedFading);
 		}
 		else
 		{
 			m_currentBgm.instance->Stop(true);
 			m_currentBgm.instance.reset();
+			std::string evictedCurrent = std::move(m_currentBgm.normalizedPath);
 			m_currentBgm.normalizedPath.clear();
+			std::string evictedFading;
 			if (m_fadingOutBgm.instance)
 			{
 				m_fadingOutBgm.instance->Stop(true);
 				m_fadingOutBgm.instance.reset();
 			}
+			evictedFading = std::move(m_fadingOutBgm.normalizedPath);
 			m_fadingOutBgm.normalizedPath.clear();
 			m_isCrossfading = false;
+
+			EvictUnusedBgm(evictedCurrent);
+			EvictUnusedBgm(evictedFading);
 		}
 	}
 
@@ -1146,8 +1190,10 @@ namespace HEIN
 					m_fadingOutBgm.instance->Stop(true);
 					m_fadingOutBgm.instance.reset();
 				}
+				std::string evictedFading = std::move(m_fadingOutBgm.normalizedPath);
 				m_fadingOutBgm.normalizedPath.clear();
 				m_isCrossfading = false;
+				EvictUnusedBgm(evictedFading);
 			}
 		}
 		else if (m_currentBgm.instance)
@@ -1174,9 +1220,9 @@ namespace HEIN
 		}
 	}
 
-	void AudioSystem::UpdateActor3DPosition(uint64_t ownerActorID, const DirectX::SimpleMath::Vector3& worldPos)
+	void AudioSystem::UpdateActor3DPosition(HEIN::ActorID ownerActorID, const DirectX::SimpleMath::Vector3& worldPos)
 	{
-		if (ownerActorID == 0) return;
+		if (ownerActorID == INVALID_ACTOR_ID) return;
 		for (auto& voice : m_activeVoices)
 		{
 			if (voice.ownerActorID == ownerActorID && voice.is3D)

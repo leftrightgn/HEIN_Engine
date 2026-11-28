@@ -1,10 +1,7 @@
 #include "pch.h"
 #include "ProceduralAnimationComponent.h"
 #include "../Common/SkeletonProfile.h"
-#include "System/CollisionMath.h"
-#include "Components/ColliderComponent/AABBColliderComponent.h"
-#include "Components/ColliderComponent/MeshColliderComponent.h"
-#include "Components/ColliderComponent/TerrainColliderComponent.h"
+#include "System/PhysicsSystem.h"
 #include "Components/RigidBodyComponent.h"
 #include "Components/SkinnedModelComponent.h"
 #include "Components/TransformComponent.h"
@@ -127,10 +124,10 @@ namespace HEIN
                 m_ikChains.push_back({ L"NewEffector", L"NewMid", L"NewRoot", L"NewToe", 1.0f, 0.0f, false });
                 m_boneCacheDirty = true;
             }
-            if (m_terrain || !m_meshColliders.empty() || !m_environmentAABBs.empty())
-                ImGui::TextColored(ImVec4(0, 1, 0, 1), "Terrain/Mesh Linked");
+            if (m_actorManager)
+                ImGui::TextColored(ImVec4(0, 1, 0, 1), "PhysicsSystem Ground Queries Active");
             else
-                ImGui::TextColored(ImVec4(1, 0, 0, 1), "Terrain/Mesh Not Linked");
+                ImGui::TextColored(ImVec4(1, 0, 0, 1), "ActorManager Not Linked");
         }
     }
 #else
@@ -190,96 +187,9 @@ bool ProceduralAnimationComponent::QueryGroundHeight(
     DirectX::SimpleMath::Vector3* outNormal
 ) const
 {
-    bool hitAny = false;
-    float bestHeight = -FLT_MAX;
-    DirectX::SimpleMath::Vector3 bestNorm = DirectX::SimpleMath::Vector3::Up;
-
-    // Query Terrain Heightmap
-    if (m_terrain)
-    {
-        DirectX::SimpleMath::Vector3 n;
-        float h = 0.0f;
-        if (m_terrain->GetHeightAtPosition(pos.x, pos.z, h, n))
-        {
-            bestHeight = h;
-            bestNorm = n;
-            hitAny = true;
-        }
-    }
-
-    // Query Static Environment AABBs (e.g. Stage floor)
-    for (auto* aabbComp : m_environmentAABBs)
-    {
-        if (!aabbComp) continue;
-        const auto& aabb = aabbComp->GetWorldAABB();
-        const float minX = aabb.Center.x - aabb.Extents.x;
-        const float maxX = aabb.Center.x + aabb.Extents.x;
-        const float minZ = aabb.Center.z - aabb.Extents.z;
-        const float maxZ = aabb.Center.z + aabb.Extents.z;
-        const float topY = aabb.Center.y + aabb.Extents.y;
-        const float botY = aabb.Center.y - aabb.Extents.y;
-
-        if (pos.x >= minX && pos.x <= maxX && pos.z >= minZ && pos.z <= maxZ && pos.y >= (botY - 2.0f) && (pos.y <= (topY + 5.0f) || !hitAny))
-        {
-            if (!hitAny || topY > bestHeight)
-            {
-                bestHeight = topY;
-                bestNorm = DirectX::SimpleMath::Vector3::Up;
-                hitAny = true;
-            }
-        }
-    }
-
-    // Query Mesh Colliders
-    if (!m_meshColliders.empty())
-    {
-        const DirectX::SimpleMath::Vector3 rayOrigin(pos.x, pos.y + 10.0f, pos.z);
-        const DirectX::SimpleMath::Vector3 rayDir = DirectX::SimpleMath::Vector3::Down;
-        float closestDist = FLT_MAX;
-        bool hitMesh = false;
-        DirectX::SimpleMath::Vector3 meshNormal = DirectX::SimpleMath::Vector3::Up;
-        for (auto* mc : m_meshColliders)
-        {
-            if (!mc || mc->GetWorldTriangles().empty()) continue;
-            float boxDist = 0.0f;
-            if (!mc->GetWorldAABB().Intersects(rayOrigin, rayDir, boxDist) || boxDist >= closestDist)
-            {
-                continue;
-            }
-            for (const auto& tri : mc->GetWorldTriangles())
-            {
-                float dist = 0.0f;
-                DirectX::SimpleMath::Vector3 n;
-                if (CollisionMath::IntersectRayTriangle(rayOrigin, rayDir, tri, dist, n))
-                {
-                    if (dist >= 0.0f && dist < closestDist && n.y > 0.3f)
-                    {
-                        closestDist = dist;
-                        meshNormal = n;
-                        hitMesh = true;
-                    }
-                }
-            }
-        }
-        if (hitMesh)
-        {
-            const float h = rayOrigin.y - closestDist;
-            if (!hitAny || h > bestHeight)
-            {
-                bestHeight = h;
-                bestNorm = meshNormal;
-                hitAny = true;
-            }
-        }
-    }
-
-    if (hitAny)
-    {
-        outHeight = bestHeight;
-        if (outNormal) *outNormal = bestNorm;
-        return true;
-    }
-    return false;
+    if (!m_actorManager) return false;
+    const ActorID ignoredID = m_owner ? m_owner->GetID() : INVALID_ACTOR_ID;
+    return PhysicsSystem::QueryGroundHeight(*m_actorManager, pos, outHeight, outNormal, ignoredID);
 }
 
 void ProceduralAnimationComponent::SolveWholeBodyIK(float deltaTime)
@@ -298,38 +208,7 @@ void ProceduralAnimationComponent::SolveWholeBodyIK(float deltaTime)
         m_actorManager = m_owner->GetActorManager();
     }
 
-    // Refresh environment colliders every frame so destroyed or deactivated geometry never leaves dangling pointers
-    m_terrain = nullptr;
-    m_meshColliders.clear();
-    m_environmentAABBs.clear();
-
-    if (m_actorManager)
-    {
-        for (TerrainColliderComponent* tc : m_actorManager->GetActiveComponents<TerrainColliderComponent>())
-        {
-            if (tc && tc->GetOwner() != m_owner)
-            {
-                m_terrain = tc;
-                break;
-            }
-        }
-        for (MeshColliderComponent* mc : m_actorManager->GetActiveComponents<MeshColliderComponent>())
-        {
-            if (mc && mc->GetOwner() != m_owner)
-            {
-                m_meshColliders.push_back(mc);
-            }
-        }
-        for (AABBColliderComponent* aabb : m_actorManager->GetActiveComponents<AABBColliderComponent>())
-        {
-            if (!aabb || aabb->GetOwner() == m_owner) continue;
-            if (!aabb->IsTrigger() && !aabb->IsWall() && (aabb->IsGround() || (aabb->GetCollisionLayer() & (CollisionLayer::Layer_Environment | CollisionLayer::Layer_Ground))))
-            {
-                m_environmentAABBs.push_back(aabb);
-            }
-        }
-    }
-    else
+    if (!m_actorManager)
     {
         OutputDebugStringA("[IK] m_actorManager is null -> terrain/mesh can never be found\n");
     }
@@ -440,7 +319,7 @@ void ProceduralAnimationComponent::SolveWholeBodyIK(float deltaTime)
     }
 
     float actorGroundHeight = 0.0f;
-    const bool hasActorGround = (m_terrain || !m_meshColliders.empty() || !m_environmentAABBs.empty())
+    const bool hasActorGround = (m_actorManager != nullptr)
         && QueryGroundHeight(actorWorld.Translation(), actorGroundHeight);
 
     for (auto& chain : m_ikChains)
@@ -607,7 +486,7 @@ void ProceduralAnimationComponent::SolveTwoBoneIK(
             // Skip terrain raycast when not grounded
         }
 
-        if (alignToTerrain && isGrounded && (m_terrain || !m_meshColliders.empty() || !m_environmentAABBs.empty()))
+        if (alignToTerrain && isGrounded && m_actorManager != nullptr)
         {
             float groundAtActor = actorGroundHeight;
 

@@ -1,13 +1,15 @@
 #pragma once
 #include "Message/IObserver.h"
+#include "../Common/EngineTypes.h"
 #include <memory>
 #include <unordered_map>
+#include <vector>
 
 namespace HEIN
 {
 	struct DelayedMessage
 	{
-		int ActorID;
+		HEIN::ActorID ActorID = HEIN::INVALID_ACTOR_ID;
 
 		Message::MessageID messageID;
 
@@ -26,12 +28,12 @@ namespace HEIN
 	static std::unique_ptr<Messenger> s_messenger;
 	inline static bool s_isTerminated = false;
 
-	std::unordered_map<int, std::vector<IObserver*>> m_objects;
+	std::unordered_map<HEIN::ActorID, std::vector<IObserver*>> m_objects;
 	float m_elapsedTime;
 	std::vector<DelayedMessage> m_delayedMessages;
 
 public:
-	IObserver* GetObject(int actorID);
+	IObserver* GetObject(HEIN::ActorID actorID);
 
 	float GetElapsedTime() const { return m_elapsedTime; }
 
@@ -43,17 +45,17 @@ public:
 
 	static void DestroyInstance();
 	static void ResetTermination() { s_isTerminated = false; }
-	static void Dispatch(int actorID, Message::MessageID messageID);
+	static void Dispatch(HEIN::ActorID actorID, Message::MessageID messageID);
 
 		/// <summary>
 		/// Subscribes an observer to receive messages destined for a specific actor.
 		/// </summary>
-		void Register(int actorID, IObserver* observer);
+		void Register(HEIN::ActorID actorID, IObserver* observer);
 
 		/// <summary>
 		/// Removes all subscribed observers for a specific actor.
 		/// </summary>
-		void UnRegister(int actorID);
+		void UnRegister(HEIN::ActorID actorID);
 
 		/// <summary>
 		/// Removes a specific observer instance across all actor subscriptions.
@@ -73,9 +75,9 @@ public:
 		/// <summary>
 		/// Immediately broadcasts a message to all observers subscribed to the given actorID.
 		/// </summary>
-		void Notify(int actorID, Message::MessageID messageID);
+		void Notify(HEIN::ActorID actorID, Message::MessageID messageID);
 
-		void NotifyAfterDelay(int actorID, Message::MessageID messageID, float delaySeconds);
+		void NotifyAfterDelay(HEIN::ActorID actorID, Message::MessageID messageID, float delaySeconds);
 
 		void UpdateDelayedMessage(float elapsedTime);
 

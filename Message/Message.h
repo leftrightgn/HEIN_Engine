@@ -5,50 +5,16 @@ namespace HEIN
 	class Message
 	{
 	public:
+		// Extensible integer ID space: engine core uses 0..999, game modules define IDs >= USER_MESSAGE_START.
+		using MessageID = int;
 
-		enum MessageID : int
-		{
-			PLAYER_MOVE_FORWARD = 0,
-			PLAYER_MOVE_BACKWARD,
-			PLAYER_MOVE_RIGHT,
-			PLAYER_MOVE_LEFT,
-			PLAYER_STOP_MOVEMENT,
+		static constexpr MessageID NONE = 0;
+		static constexpr MessageID SET_WEAPON_ACTIVE = 1;
+		static constexpr MessageID SET_WEAPON_INACTIVE = 2;
+		static constexpr MessageID RESET_WEAPON_SWING = 3;
+		static constexpr MessageID ATTACK_HIT_CONFIRMED = 4;
+		static constexpr MessageID HIT_STUN = 5;
 
-			PLAYER_ACTION_ATTACK,
-			PLAYER_ACTION_DODGE,
-			PLAYER_ACTION_BLOCK,
-			PLAYER_ACTION_JUMP,
-
-			PLAYER_STOP_BLOCK,
-
-			PLAYER_ENTER_STRAFE,
-			PLAYER_EXIT_STRAFE,
-
-			SET_WEAPON_ACTIVE,
-			SET_WEAPON_INACTIVE,
-
-			PLAYER_TOGGLE_MODEL,
-
-			ATTACK_HIT_CONFIRMED,
-			ENEMY_ACTION_HEAVY_ATTACK,
-			HIT_STUN,
-			RESET_WEAPON_SWING,
-
-			PLAYER_SLOT_CYCLE_UP,
-			PLAYER_SLOT_RESET_UP,
-			PLAYER_SLOT_CYCLE_DOWN,
-			PLAYER_SLOT_RESET_DOWN,
-			PLAYER_SLOT_CYCLE_LEFT,
-			PLAYER_SLOT_CYCLE_RIGHT,
-			PLAYER_SLOT_ACTIVATE,
-			PLAYER_SLOT_SELECT_1,
-			PLAYER_SLOT_SELECT_2,
-			PLAYER_SLOT_SELECT_3,
-			PLAYER_SLOT_SELECT_4,
-
-			PLAYER_SPRINT_START,
-			PLAYER_SPRINT_STOP
-		};
+		static constexpr MessageID USER_MESSAGE_START = 1000;
 	};
-
 }

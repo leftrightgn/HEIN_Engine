@@ -117,7 +117,7 @@ namespace HEIN
 			return audio->PlayBGM(entry->filePath, finalVol, finalPitch, entry->crossfadeDuration, entry->isLooping, false);
 		}
 
-		uint64_t ownerID = (m_owner != nullptr) ? m_owner->GetID() : 0;
+		HEIN::ActorID ownerID = (m_owner != nullptr) ? m_owner->GetID() : INVALID_ACTOR_ID;
 		return audio->PlayCue(
 			entry->filePath,
 			entry->bus,
@@ -148,7 +148,7 @@ namespace HEIN
 		if (!audio) return false;
 
 		SidechainDuckConfig noDuck;
-		uint64_t ownerID = (m_owner != nullptr) ? m_owner->GetID() : 0;
+		HEIN::ActorID ownerID = (m_owner != nullptr) ? m_owner->GetID() : INVALID_ACTOR_ID;
 
 		if (audio->PlayCue(
 			cueNameOrFilePath,
@@ -205,116 +205,93 @@ namespace HEIN
 			return;
 		}
 
-		uint64_t ownerID = (m_owner != nullptr) ? m_owner->GetID() : 0;
+		HEIN::ActorID ownerID = (m_owner != nullptr) ? m_owner->GetID() : INVALID_ACTOR_ID;
 		audio->StopLoopingCue(ownerID, cueName);
 	}
 
-	void SoundComponent::PlayCombatImpact(CombatImpactSoundType impactType, float intensityMultiplier)
+	std::map<std::string, SoundComponent::PresetCallback>& SoundComponent::GetPresetRegistry()
 	{
-		AudioSystem* audio = AudioSystem::GetInstance();
-		switch (impactType)
+		static std::map<std::string, PresetCallback> s_presets;
+		return s_presets;
+	}
+
+	void SoundComponent::RegisterPreset(const std::string& presetName, PresetCallback callback)
+	{
+		if (!presetName.empty() && callback)
 		{
-		case CombatImpactSoundType::ParryClash:
-			if (!PlayCue(m_parryClashCue, intensityMultiplier))
-			{
-				// - Default fallback if user hasn't customized the slot name yet
-				SidechainDuckConfig clashDuck;
-				clashDuck.enabled = true;
-				clashDuck.targetBus = AudioBus::BGM;
-				clashDuck.targetVolume = 0.25f;
-				clashDuck.attackSpeed = 28.0f;
-				clashDuck.holdDuration = 0.32f;
-				clashDuck.releaseSpeed = 3.0f;
-				if (audio) audio->PlayCue(
-					"Resources/Audio/Clash_Parry.wav",
-					AudioBus::CombatSFX,
-					std::clamp(1.0f * intensityMultiplier, 0.0f, 1.5f),
-					RandomPitchOffset(0.04f),
-					false,
-					false,
-					GetOwnerWorldPosition(),
-					15.0f,
-					160.0f,
-					clashDuck
-				);
-			}
-			break;
-
-		case CombatImpactSoundType::BlockGuard:
-			if (!PlayCue(m_blockGuardCue, intensityMultiplier))
-			{
-				SidechainDuckConfig blockDuck;
-				blockDuck.enabled = true;
-				blockDuck.targetBus = AudioBus::BGM;
-				blockDuck.targetVolume = 0.55f;
-				blockDuck.attackSpeed = 24.0f;
-				blockDuck.holdDuration = 0.14f;
-				blockDuck.releaseSpeed = 4.0f;
-				if (audio) audio->PlayCue(
-					"Resources/Audio/Guard_Block.wav",
-					AudioBus::CombatSFX,
-					std::clamp(0.95f * intensityMultiplier, 0.0f, 1.5f),
-					RandomPitchOffset(0.05f),
-					false,
-					false,
-					GetOwnerWorldPosition(),
-					15.0f,
-					160.0f,
-					blockDuck
-				);
-			}
-			break;
-
-		case CombatImpactSoundType::GuardBreak:
-			if (!PlayCue(m_guardBreakCue, intensityMultiplier))
-			{
-				SidechainDuckConfig breakDuck;
-				breakDuck.enabled = true;
-				breakDuck.targetBus = AudioBus::BGM;
-				breakDuck.targetVolume = 0.22f;
-				breakDuck.attackSpeed = 30.0f;
-				breakDuck.holdDuration = 0.45f;
-				breakDuck.releaseSpeed = 2.5f;
-				if (audio) audio->PlayCue(
-					"Resources/Audio/Guard_Break.wav",
-					AudioBus::CombatSFX,
-					std::clamp(1.1f * intensityMultiplier, 0.0f, 1.5f),
-					RandomPitchOffset(0.03f),
-					false,
-					false,
-					GetOwnerWorldPosition(),
-					15.0f,
-					160.0f,
-					breakDuck
-				);
-			}
-			break;
-
-		case CombatImpactSoundType::FleshHit:
-			if (!PlayCue(m_fleshHitCue, intensityMultiplier))
-			{
-				SidechainDuckConfig noDuck;
-				if (audio) audio->PlayCue(
-					"Resources/Audio/Hit_Flesh.wav",
-					AudioBus::CombatSFX,
-					std::clamp(0.95f * intensityMultiplier, 0.0f, 1.5f),
-					RandomPitchOffset(0.05f),
-					false,
-					false,
-					GetOwnerWorldPosition(),
-					15.0f,
-					160.0f,
-					noDuck
-				);
-			}
-			break;
-		case CombatImpactSoundType::HeavyHit:
-			if (m_heavyHitCue.empty() || m_heavyHitCue == "Slash_Heavy" || m_heavyHitCue == m_fleshHitCue || !PlayCue(m_heavyHitCue, intensityMultiplier * 1.15f))
-			{
-				PlayCombatImpact(CombatImpactSoundType::FleshHit, intensityMultiplier * 1.15f);
-			}
-			break;
+			GetPresetRegistry()[presetName] = std::move(callback);
 		}
+	}
+
+	bool SoundComponent::ApplyPreset(const std::string& presetName)
+	{
+		auto& registry = GetPresetRegistry();
+		auto it = registry.find(presetName);
+		if (it == registry.end() || !it->second)
+		{
+			return false;
+		}
+		it->second(*this);
+		return true;
+	}
+
+	void SoundComponent::SetEventCue(const std::string& eventKey, const std::string& cueName)
+	{
+		if (!eventKey.empty())
+		{
+			m_eventCueMap[eventKey] = cueName;
+		}
+	}
+
+	const std::string& SoundComponent::GetEventCue(const std::string& eventKey) const
+	{
+		static const std::string s_empty;
+		auto it = m_eventCueMap.find(eventKey);
+		return (it != m_eventCueMap.end()) ? it->second : s_empty;
+	}
+
+	bool SoundComponent::PlayEventCue(
+		const std::string& eventKey,
+		float volumeMultiplier,
+		const std::string& fallbackFilePath,
+		AudioBus fallbackBus,
+		float fallbackVolume,
+		float fallbackPitchVariance,
+		const SidechainDuckConfig* fallbackDuck)
+	{
+		// Try mapped cue first, then fall back to caller-supplied asset path so engine stays asset-agnostic.
+		const std::string& mappedCue = GetEventCue(eventKey);
+		if (!mappedCue.empty() && PlayCue(mappedCue, volumeMultiplier))
+		{
+			return true;
+		}
+		if (!eventKey.empty() && PlayCue(eventKey, volumeMultiplier))
+		{
+			return true;
+		}
+		if (fallbackFilePath.empty())
+		{
+			return false;
+		}
+		AudioSystem* audio = AudioSystem::GetInstance();
+		if (!audio)
+		{
+			return false;
+		}
+		SidechainDuckConfig duckConfig = fallbackDuck ? *fallbackDuck : SidechainDuckConfig{};
+		audio->PlayCue(
+			fallbackFilePath,
+			fallbackBus,
+			std::clamp(fallbackVolume * volumeMultiplier, 0.0f, 1.5f),
+			RandomPitchOffset(fallbackPitchVariance),
+			false,
+			false,
+			GetOwnerWorldPosition(),
+			15.0f,
+			160.0f,
+			duckConfig
+		);
+		return true;
 	}
 
 	void SoundComponent::AddOrUpdateCue(const SoundCueEntry& entry)
@@ -366,113 +343,21 @@ namespace HEIN
 
 		return nullptr;
 	}
-	void SoundComponent::ApplyBGMPreset()
-	{
-		auto addBgm = [this](const char* name, const char* path, bool loop, bool onStart, float fade)
-		{
-			SoundCueEntry e;
-			e.cueName = name;
-			e.filePath = path;
-			e.bus = AudioBus::BGM;
-			e.volume = 0.85f;
-			e.pitch = 0.0f;
-			e.pitchVariance = 0.0f;
-			e.isLooping = loop;
-			e.playOnStart = onStart;
-			e.crossfadeDuration = fade;
-			AddOrUpdateCue(e);
-		};
-
-		addBgm("BGM_Arena", "Resources/Audio/BGM_Arena.wav", true, false, 1.5f);
-		addBgm("BGM_Intro", "Resources/Audio/BGM_Intro.wav", true, false, 1.2f);
-		addBgm("BGM_Victory", "Resources/Audio/BGM_Victory.wav", false, false, 0.8f);
-		addBgm("BGM_GameOver", "Resources/Audio/BGM_GameOver.wav", false, false, 0.8f);
-
-		SoundCueEntry windAmbient;
-		windAmbient.cueName = "Wind_Ambient";
-		windAmbient.filePath = "Resources/Audio/Wind.wav";
-		windAmbient.bus = AudioBus::Ambient;
-		windAmbient.volume = 0.24f;
-		windAmbient.pitch = 0.0f;
-		windAmbient.pitchVariance = 0.0f;
-		windAmbient.isLooping = true;
-		windAmbient.playOnStart = true;
-		windAmbient.crossfadeDuration = 1.5f;
-		AddOrUpdateCue(windAmbient);
-	}
-	void SoundComponent::ApplyCombatCharacterPreset()
-	{
-		auto addSfx = [this](const char* name, const char* path, float vol, float pitchVar, bool duck, float duckVol, float holdSec, float releaseSpd)
-		{
-			SoundCueEntry e;
-			e.cueName = name;
-			e.filePath = path;
-			e.bus = AudioBus::CombatSFX;
-			e.volume = vol;
-			e.pitch = 0.0f;
-			e.pitchVariance = pitchVar;
-			e.isLooping = false;
-			e.playOnStart = false;
-			e.ducking.enabled = duck;
-			e.ducking.targetBus = AudioBus::BGM;
-			e.ducking.targetVolume = duckVol;
-			e.ducking.attackSpeed = 28.0f;
-			e.ducking.holdDuration = holdSec;
-			e.ducking.releaseSpeed = releaseSpd;
-			AddOrUpdateCue(e);
-		};
-
-		addSfx("Slash1", "Resources/Audio/Slash_Swing.wav", 0.90f, 0.05f, false, 1.0f, 0.0f, 3.0f);
-		addSfx("Slash2", "Resources/Audio/Slash_Swing.wav", 0.92f, 0.05f, false, 1.0f, 0.0f, 3.0f);
-		addSfx("Slash3", "Resources/Audio/Slash_Heavy.wav", 1.00f, 0.04f, true, 0.55f, 0.15f, 3.5f);
-		addSfx("HeavySlam", "Resources/Audio/Slash_Heavy.wav", 1.05f, 0.03f, true, 0.45f, 0.22f, 3.0f);
-		addSfx("Dodge", "Resources/Audio/Dodge_Roll.wav", 0.80f, 0.04f, false, 1.0f, 0.0f, 3.0f);
-		addSfx("Footstep", "Resources/Audio/Footstep.wav", 0.12f, 0.06f, false, 1.0f, 0.0f, 3.0f);
-
-		// - Sword Clash / Perfect Parry: lowers BGM to 25% and smoothly blends back
-		addSfx("Clash_Parry", "Resources/Audio/Clash_Parry.wav", 1.10f, 0.04f, true, 0.25f, 0.35f, 2.8f);
-		addSfx("Guard_Block", "Resources/Audio/Guard_Block.wav", 0.95f, 0.05f, true, 0.55f, 0.14f, 4.0f);
-		addSfx("Guard_Break", "Resources/Audio/Guard_Break.wav", 1.10f, 0.03f, true, 0.22f, 0.45f, 2.4f);
-		addSfx("Hit_Flesh", "Resources/Audio/Hit_Flesh.wav", 0.95f, 0.05f, false, 1.0f, 0.0f, 3.0f);
-	}
-
-	void SoundComponent::ApplyUIButtonPreset()
-	{
-		SoundCueEntry hover;
-		hover.cueName = "UI_Hover";
-		hover.filePath = "Resources/Audio/UI_Hover.wav";
-		hover.bus = AudioBus::UISFX;
-		hover.volume = 0.75f;
-		hover.pitchVariance = 0.02f;
-		AddOrUpdateCue(hover);
-
-		SoundCueEntry click;
-		click.cueName = "UI_Click";
-		click.filePath = "Resources/Audio/UI_Click.wav";
-		click.bus = AudioBus::UISFX;
-		click.volume = 0.95f;
-		click.pitchVariance = 0.01f;
-		AddOrUpdateCue(click);
-	}
-
 	void SoundComponent::CopyConfigurationFrom(const SoundComponent& other)
 	{
 		m_cues = other.m_cues;
-		m_parryClashCue = other.m_parryClashCue;
-		m_blockGuardCue = other.m_blockGuardCue;
-		m_guardBreakCue = other.m_guardBreakCue;
-		m_fleshHitCue = other.m_fleshHitCue;
-		m_heavyHitCue = other.m_heavyHitCue;
+		m_eventCueMap = other.m_eventCueMap;
 	}
 
 	nlohmann::json SoundComponent::Serialize()
 	{
 		nlohmann::json data = IComponent::Serialize();
-		data["ParryClashCue"] = m_parryClashCue;
-		data["BlockGuardCue"] = m_blockGuardCue;
-		data["GuardBreakCue"] = m_guardBreakCue;
-		data["FleshHitCue"] = m_fleshHitCue;
-		data["HeavyHitCue"] = m_heavyHitCue;
+		nlohmann::json eventMapJson = nlohmann::json::object();
+		for (const auto& kv : m_eventCueMap)
+		{
+			eventMapJson[kv.first] = kv.second;
+		}
+		data["EventCueMap"] = eventMapJson;
 
 		data["Cues"] = nlohmann::json::array();
 		for (const auto& cue : m_cues)
@@ -505,12 +390,28 @@ namespace HEIN
 	{
 		IComponent::Deserialize(data);
 
-		if (data.contains("ParryClashCue")) m_parryClashCue = data["ParryClashCue"].get<std::string>();
-		if (data.contains("BlockGuardCue")) m_blockGuardCue = data["BlockGuardCue"].get<std::string>();
-		if (data.contains("GuardBreakCue")) m_guardBreakCue = data["GuardBreakCue"].get<std::string>();
-		if (data.contains("FleshHitCue")) m_fleshHitCue = data["FleshHitCue"].get<std::string>();
-		if (data.contains("HeavyHitCue")) m_heavyHitCue = data["HeavyHitCue"].get<std::string>();
-		if (m_heavyHitCue == "Slash_Heavy") m_heavyHitCue = "Hit_Flesh";
+		m_eventCueMap.clear();
+		if (data.contains("EventCueMap") && data["EventCueMap"].is_object())
+		{
+			for (auto it = data["EventCueMap"].begin(); it != data["EventCueMap"].end(); ++it)
+			{
+				if (it.value().is_string())
+				{
+					m_eventCueMap[it.key()] = it.value().get<std::string>();
+				}
+			}
+		}
+		// Backwards-compatible load for legacy scene files that stored individual impact cue keys.
+		if (data.contains("ParryClashCue") && data["ParryClashCue"].is_string()) m_eventCueMap["ParryClash"] = data["ParryClashCue"].get<std::string>();
+		if (data.contains("BlockGuardCue") && data["BlockGuardCue"].is_string()) m_eventCueMap["BlockGuard"] = data["BlockGuardCue"].get<std::string>();
+		if (data.contains("GuardBreakCue") && data["GuardBreakCue"].is_string()) m_eventCueMap["GuardBreak"] = data["GuardBreakCue"].get<std::string>();
+		if (data.contains("FleshHitCue") && data["FleshHitCue"].is_string()) m_eventCueMap["FleshHit"] = data["FleshHitCue"].get<std::string>();
+		if (data.contains("HeavyHitCue") && data["HeavyHitCue"].is_string())
+		{
+			std::string heavy = data["HeavyHitCue"].get<std::string>();
+			if (heavy == "Slash_Heavy") heavy = "Hit_Flesh";
+			m_eventCueMap["HeavyHit"] = heavy;
+		}
 
 		m_cues.clear();
 		if (data.contains("Cues") && data["Cues"].is_array())
@@ -549,21 +450,22 @@ namespace HEIN
 
 		if (ImGui::CollapsingHeader("Sound Component (BGM, Combat SFX & Sidechain Ducking)", ImGuiTreeNodeFlags_DefaultOpen))
 		{
-			// - Quick Role Presets for GameManager, Combat Character, or UI Button
-			ImGui::TextColored(ImVec4(0.35f, 0.90f, 1.0f, 1.0f), "Quick Actor Presets:");
-			if (ImGui::Button("+ BGM / GameManager Preset"))
+			// - Dynamically registered actor audio presets (supplied by the active game module)
+			const auto& presets = GetPresetRegistry();
+			if (!presets.empty())
 			{
-				ApplyBGMPreset();
-			}
-			ImGui::SameLine();
-			if (ImGui::Button("+ Combat Character Preset"))
-			{
-				ApplyCombatCharacterPreset();
-			}
-			ImGui::SameLine();
-			if (ImGui::Button("+ UI Button Preset"))
-			{
-				ApplyUIButtonPreset();
+				ImGui::TextColored(ImVec4(0.35f, 0.90f, 1.0f, 1.0f), "Registered Audio Presets:");
+				bool firstButton = true;
+				for (const auto& kv : presets)
+				{
+					if (!firstButton) ImGui::SameLine();
+					firstButton = false;
+					std::string btnLabel = "+ " + kv.first + " Preset";
+					if (ImGui::Button(btnLabel.c_str()))
+					{
+						ApplyPreset(kv.first);
+					}
+				}
 			}
 
 			// - Live Global Bus Mixer & Ducking Envelope Monitor
@@ -594,13 +496,9 @@ namespace HEIN
 					ImGui::PopID();
 				}
 
-				if (ImGui::Button("Test Clash + BGM Ducking Effect"))
+				if (!m_cues.empty() && ImGui::Button("Preview First Cue"))
 				{
-					if (!audio->IsBGMPlaying())
-					{
-						audio->PlayBGM("Resources/Audio/BGM_Arena.wav", 0.85f, 0.0f, 0.3f, true);
-					}
-					PlayCombatImpact(CombatImpactSoundType::ParryClash, 1.0f);
+					PlayCue(m_cues.front().cueName, 1.0f);
 				}
 				ImGui::SameLine();
 				if (ImGui::Button("Stop BGM"))
@@ -615,14 +513,13 @@ namespace HEIN
 				ImGui::TreePop();
 			}
 
-			// - Reactive Combat Collision Sound Mappings
-			if (ImGui::TreeNode("Reactive Combat Impact Cue Mappings (Used on Parry / Block / Hit)"))
+			// - Generic Event-to-Cue Mappings
+			if (!m_eventCueMap.empty() && ImGui::TreeNode("Logical Event Cue Mappings"))
 			{
-				ImGui::InputText("Perfect Parry / Sword Clash Cue", &m_parryClashCue);
-				ImGui::InputText("Standard Shield Block Cue", &m_blockGuardCue);
-				ImGui::InputText("Guard Break Stagger Cue", &m_guardBreakCue);
-				ImGui::InputText("Flesh Hit Impact Cue", &m_fleshHitCue);
-				ImGui::InputText("Heavy Strike Impact Cue", &m_heavyHitCue);
+				for (auto& kv : m_eventCueMap)
+				{
+					ImGui::InputText(kv.first.c_str(), &kv.second);
+				}
 				ImGui::TreePop();
 			}
 

@@ -3,7 +3,6 @@
 #include "Entities/ActorManager.h"
 #include "Camera/CameraController.h"
 #include "Components/AnimatorComponent.h"
-#include "Components/BoneLinkComponent.h"
 #include "Components/ColliderComponent/AABBColliderComponent.h"
 #include "Components/ColliderComponent/CapsuleColliderComponent.h"
 #include "Components/ColliderComponent/MeshColliderComponent.h"
@@ -18,6 +17,7 @@
 #include "Components/LightComponent.h"
 #include "Components/ProceduralAnimationComponent.h"
 #include "Components/RigidBodyComponent.h"
+#include "Components/SkeletalColliderComponent.h"
 #include "Components/SkinnedModelComponent.h"
 #include "Components/SlidingDoorComponent.h"
 #include "Components/SocketAttachmentComponent.h"
@@ -25,7 +25,6 @@
 #include "Components/StaticModelComponent.h"
 #include "Components/TerrainComponent.h"
 #include "Components/TransformComponent.h"
-#include "Components/TwoBoneLinkComponent.h"
 #include "Components/UIButtonComponent.h"
 #include "Components/ParticleComponent.h"
 #include "Components/SoundComponent.h"
@@ -61,6 +60,7 @@ namespace HEIN
 		using CreatorFunc = std::function<HEIN::IComponent*(HEIN::Actor*, HEIN::ActorManager*)>;
 		
 		inline static std::unordered_map<std::string, CreatorFunc> m_creators;
+		inline static std::unordered_map<std::string, CreatorFunc> m_legacyCreators;
 		inline static std::unordered_map<std::string, std::string> m_aliases;
 
 	public:
@@ -70,6 +70,15 @@ namespace HEIN
 			if (!oldName.empty() && !targetName.empty())
 			{
 				m_aliases[oldName] = targetName;
+			}
+		}
+
+		// Registers a backwards-compatible loader for retired component names without listing them in the Editor menu.
+		static void RegisterLegacyCreator(const std::string& oldName, CreatorFunc creator)
+		{
+			if (!oldName.empty() && creator)
+			{
+				m_legacyCreators[oldName] = std::move(creator);
 			}
 		}
 
@@ -97,6 +106,12 @@ namespace HEIN
 
 		static HEIN::IComponent* CreateComponent(const std::string& name, HEIN::Actor* owner, HEIN::ActorManager* manager = nullptr)
 		{
+			if (m_creators.empty()) Initialize();
+			auto legacyIt = m_legacyCreators.find(name);
+			if (legacyIt != m_legacyCreators.end())
+			{
+				return legacyIt->second(owner, manager);
+			}
 			const std::string resolvedName = ResolveCanonicalName(name);
 			auto it = m_creators.find(resolvedName);
 			if (it != m_creators.end())
@@ -125,13 +140,12 @@ namespace HEIN
 			RegisterComponent<DamageDealerComponent>("DamageDealerComponent");
 			RegisterComponent<HealthComponent>("HealthComponent");
 			RegisterComponent<RigidBodyComponent>("RigidBodyComponent");
+			RegisterComponent<SkeletalColliderComponent>("SkeletalColliderComponent");
 			RegisterComponent<SkinnedModelComponent>("SkinnedModelComponent");
 			RegisterComponent<AnimatorComponent>("AnimatorComponent");
 			RegisterComponent<StaticModelComponent>("StaticModelComponent");
-			RegisterComponent<BoneLinkComponent>("BoneLinkComponent");
 			RegisterComponent<SocketComponent>("SocketComponent");
 			RegisterComponent<SocketAttachmentComponent>("SocketAttachmentComponent");
-			RegisterComponent<TwoBoneLinkComponent>("TwoBoneLinkComponent");
 			RegisterComponent<CameraController>("CameraController");
 			RegisterComponent<AABBColliderComponent>("AABBColliderComponent");
 			RegisterComponent<CapsuleColliderComponent>("CapsuleColliderComponent");

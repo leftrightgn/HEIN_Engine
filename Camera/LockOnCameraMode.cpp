@@ -125,9 +125,10 @@ void HEIN::LockOnCameraMode::OnEnter(CameraData& data)
 		HEIN::Actor* activeOwner = m_manager->GetActor(m_ownerID);
 		if (activeOwner != nullptr)
 		{
-			if (const auto* ownerSkinned = activeOwner->GetComponent<SkinnedModelComponent>())
+			// Non-combat observer actors (untargetable with no hostile mask) cannot engage combat lock-on.
+			if (const auto* ownerFaction = activeOwner->GetComponent<FactionComponent>())
 			{
-				if (ownerSkinned->IsGhostMode())
+				if (!ownerFaction->IsTargetable() && ownerFaction->GetHostileMask() == 0u)
 				{
 					return;
 				}
@@ -258,8 +259,9 @@ void HEIN::LockOnCameraMode::Update(CameraData& outData, float deltaTime, ICamer
 	}
 
 	HEIN::Actor* ownerActor = m_manager ? m_manager->GetActor(m_ownerID) : nullptr;
-	const auto* ownerSkinned = ownerActor ? ownerActor->GetComponent<SkinnedModelComponent>() : nullptr;
-	if (ownerActor == nullptr || !ownerActor->IsActive() || (ownerSkinned && ownerSkinned->IsGhostMode()))
+	const auto* ownerFaction = ownerActor ? ownerActor->GetComponent<FactionComponent>() : nullptr;
+	const bool ownerIsNonCombatObserver = (ownerFaction != nullptr && !ownerFaction->IsTargetable() && ownerFaction->GetHostileMask() == 0u);
+	if (ownerActor == nullptr || !ownerActor->IsActive() || ownerIsNonCombatObserver)
 	{
 		if (ownerActor != nullptr)
 		{

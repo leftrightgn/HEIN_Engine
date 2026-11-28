@@ -8,9 +8,6 @@ namespace HEIN
 {
     class ActorManager;
     class SkinnedModelComponent;
-    class TerrainColliderComponent;
-    class MeshColliderComponent;
-    class AABBColliderComponent;
 
     struct IKChain
     {
@@ -36,9 +33,6 @@ namespace HEIN
     private:
         ActorManager* m_actorManager = nullptr;
         SkinnedModelComponent* m_skinnedModel = nullptr;
-        TerrainColliderComponent* m_terrain = nullptr;
-        std::vector<MeshColliderComponent*> m_meshColliders;
-        std::vector<AABBColliderComponent*> m_environmentAABBs;
 
         bool m_enabled = true;
         float m_globalIKWeight = 1.0f;
@@ -64,6 +58,7 @@ namespace HEIN
         void Start() override;
         void Update(float deltaTime) override;
         void LateUpdate(float deltaTime) override;
+        TickPhase GetTickPhase() const noexcept override { return TickPhase::PostPhysicsIK; }
         void Draw(GameContext& gameContext, const DirectX::SimpleMath::Matrix& world, const DirectX::SimpleMath::Matrix& view, const DirectX::SimpleMath::Matrix& proj) override;
 
         void SetEnabled(bool enabled) { m_enabled = enabled; }

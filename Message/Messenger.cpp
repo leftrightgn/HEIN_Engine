@@ -14,9 +14,9 @@ HEIN::Messenger::Messenger()
 {
 }
 
-HEIN::IObserver* HEIN::Messenger::GetObject(int actorID)
+HEIN::IObserver* HEIN::Messenger::GetObject(HEIN::ActorID actorID)
 {
-    std::unordered_map<int, std::vector<IObserver*>>::iterator it = m_objects.find(actorID);
+    std::unordered_map<HEIN::ActorID, std::vector<IObserver*>>::iterator it = m_objects.find(actorID);
 
     if (it != m_objects.end() && !it->second.empty())
     {
@@ -41,7 +41,7 @@ void HEIN::Messenger::DestroyInstance()
     s_messenger.reset();
 }
 
-void HEIN::Messenger::Dispatch(int actorID, Message::MessageID messageID)
+void HEIN::Messenger::Dispatch(HEIN::ActorID actorID, Message::MessageID messageID)
 {
     if (Messenger* instance = GetInstance())
     {
@@ -49,7 +49,7 @@ void HEIN::Messenger::Dispatch(int actorID, Message::MessageID messageID)
     }
 }
 
-void HEIN::Messenger::Register(int actorID, IObserver* observer)
+void HEIN::Messenger::Register(HEIN::ActorID actorID, IObserver* observer)
 {
     if (observer == nullptr) return;
     auto& observers = m_objects[actorID];
@@ -59,7 +59,7 @@ void HEIN::Messenger::Register(int actorID, IObserver* observer)
     }
 }
 
-void HEIN::Messenger::UnRegister(int actorID)
+void HEIN::Messenger::UnRegister(HEIN::ActorID actorID)
 {
     m_objects.erase(actorID);
 }
@@ -87,7 +87,7 @@ void HEIN::Messenger::Reset()
     m_elapsedTime = 0.0f;
 }
 
-void HEIN::Messenger::Notify(int actorID, Message::MessageID messageID)
+void HEIN::Messenger::Notify(HEIN::ActorID actorID, Message::MessageID messageID)
 {
     // Locate the observer list for the given ActorID.
     auto it = m_objects.find(actorID);
@@ -113,28 +113,34 @@ void HEIN::Messenger::Notify(int actorID, Message::MessageID messageID)
     }
 }
 
-void HEIN::Messenger::NotifyAfterDelay(int actorID, Message::MessageID messageID, float delaySeconds)
+void HEIN::Messenger::NotifyAfterDelay(HEIN::ActorID actorID, Message::MessageID messageID, float delaySeconds)
 {
     m_delayedMessages.push_back({ actorID, messageID, delaySeconds });
 }
 
 void HEIN::Messenger::UpdateDelayedMessage(float elapsedTime)
 {
-    for (std::vector<DelayedMessage>::iterator it = m_delayedMessages.begin();
-        it != m_delayedMessages.end();)
+    std::vector<DelayedMessage> readyMessages;
+
+    for (auto it = m_delayedMessages.begin(); it != m_delayedMessages.end();)
     {
         it->delayTime -= elapsedTime;
-        
         if (it->delayTime <= 0.0f)
         {
-            Notify(it->ActorID, it->messageID);
+            readyMessages.push_back(*it);
             it = m_delayedMessages.erase(it);
         }
         else
         {
-            it++;
+            ++it;
         }
     }
+       
+    for (const DelayedMessage& msg : readyMessages)
+    {
+        Notify(msg.ActorID, msg.messageID);
+    }
+
 }
 
 void HEIN::Messenger::Update(float elapsedTime)

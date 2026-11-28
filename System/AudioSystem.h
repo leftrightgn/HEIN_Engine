@@ -1,6 +1,7 @@
 #pragma once
 #include "Audio.h"
 #include "SimpleMath.h"
+#include "../Common/EngineTypes.h"
 #include <array>
 #include <memory>
 #include <string>
@@ -82,7 +83,7 @@ namespace HEIN
 			DirectX::SimpleMath::Vector3 worldPos = DirectX::SimpleMath::Vector3::Zero;
 			float minDistance = 10.0f;
 			float maxDistance = 120.0f;
-			uint64_t ownerActorID = 0;
+			HEIN::ActorID ownerActorID = INVALID_ACTOR_ID;
 			std::string cueName;
 		};
 
@@ -104,6 +105,7 @@ namespace HEIN
 		std::array<AudioBusState, static_cast<size_t>(AudioBus::Count)> m_buses{};
 		std::unordered_map<std::string, std::unique_ptr<DirectX::SoundEffect>> m_soundCache;
 		std::unordered_set<std::string> m_failedPaths;
+		std::unordered_set<std::string> m_bgmPaths;
 		std::unordered_map<std::string, float> m_lastPlayTimestamp;
 
 		std::vector<ActiveVoice> m_activeVoices;
@@ -125,6 +127,7 @@ namespace HEIN
 		std::string ResolveAudioFilePath(const std::string& relativeOrRawPath) const;
 		float Compute3DAttenuation(const DirectX::SimpleMath::Vector3& sourcePos, float minDist, float maxDist) const;
 		void EnsureDefaultAudioAssets();
+		void EvictUnusedBgm(const std::string& normKey);
 
 	public:
 		~AudioSystem();
@@ -162,11 +165,11 @@ namespace HEIN
 			float minDist,
 			float maxDist,
 			const SidechainDuckConfig& duckConfig,
-			uint64_t ownerActorID = 0,
+			HEIN::ActorID ownerActorID = INVALID_ACTOR_ID,
 			const std::string& cueName = ""
 		);
 
-		void StopLoopingCue(uint64_t ownerActorID, const std::string& cueName = "");
+		void StopLoopingCue(HEIN::ActorID ownerActorID, const std::string& cueName = "");
 		void StopAllLoopingSFX();
 
 		// - Background Music (Equal-Power Crossfade & Loop Management)
@@ -196,6 +199,6 @@ namespace HEIN
 
 		bool IsAudioDeviceAvailable() const { return m_isAudioDeviceAvailable; }
 		const DirectX::SimpleMath::Vector3& GetListenerPosition() const { return m_listenerPosition; }
-		void UpdateActor3DPosition(uint64_t ownerActorID, const DirectX::SimpleMath::Vector3& worldPos);
+		void UpdateActor3DPosition(HEIN::ActorID ownerActorID, const DirectX::SimpleMath::Vector3& worldPos);
 	};
 }

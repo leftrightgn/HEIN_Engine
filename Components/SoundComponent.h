@@ -1,24 +1,13 @@
 #pragma once
 #include "Components/IComponent.h"
 #include "System/AudioSystem.h"
+#include <functional>
+#include <map>
 #include <string>
 #include <vector>
 
 namespace HEIN
 {
-	/**
-	 * @enum CombatImpactSoundType
-	 * @brief Reactive combat collision outcomes dispatched to any actor's SoundComponent.
-	 */
-	enum class CombatImpactSoundType : int
-	{
-		ParryClash = 0,
-		BlockGuard = 1,
-		GuardBreak = 2,
-		FleshHit = 3,
-		HeavyHit = 4
-	};
-
 	/**
 	 * @struct SoundCueEntry
 	 * @brief Serializable configuration for a single named sound cue on an Actor's SoundComponent.
@@ -40,32 +29,32 @@ namespace HEIN
 		float minDistance = 15.0f;
 		float maxDistance = 160.0f;
 
-		// - Dynamic Sidechain Ducking settings (e.g. Sword Clash lowers BGM and blends back)
+		// - Dynamic Sidechain Ducking settings (e.g. loud impacts lower BGM and blend back)
 		SidechainDuckConfig ducking;
 	};
 
 	/**
 	 * @class SoundComponent
-	 * @brief Actor-agnostic component for authoring, serializing, and triggering BGM, Combat SFX, 3D audio, and UI sounds.
+	 * @brief Actor-agnostic component for authoring, serializing, and triggering BGM, SFX, 3D audio, and UI sounds.
 	 *
 	 * Design Philosophy (Golden Rule Compliance):
-	 * - Attaches to ANY Actor (GameManager, Player, Boss, Vessel, UIButton, Environmental Prop).
-	 * - Sibling components (CombatStateMachineComponent, UIButtonComponent, GameFlowStateMachineComponent)
-	 *   query their owning Actor's SoundComponent by logical cue name without hardcoding file paths or actor types.
+	 * - Attaches to ANY Actor without hardcoding game-specific enums, actor types, or audio asset paths.
+	 * - Sibling components query their owning Actor's SoundComponent by logical cue name or event key.
+	 * - Game modules register named cue presets dynamically via SoundComponent::RegisterPreset.
 	 */
 	class SoundComponent : public IComponent
 	{
+	public:
+		using PresetCallback = std::function<void(SoundComponent&)>;
+
 	private:
 		std::vector<SoundCueEntry> m_cues;
 		bool m_hasTriggeredPlayOnStart = false;
 
-		// - Configurable cue mappings for reactive combat collisions
-		std::string m_parryClashCue = "Clash_Parry";
-		std::string m_blockGuardCue = "Guard_Block";
-		std::string m_guardBreakCue = "Guard_Break";
-		std::string m_fleshHitCue = "Hit_Flesh";
-		std::string m_heavyHitCue = "Hit_Flesh";
+		// Generic logical event-key to cue-name map (e.g. "ParryClash" -> "Clash_Parry").
+		std::map<std::string, std::string> m_eventCueMap;
 
+		static std::map<std::string, PresetCallback>& GetPresetRegistry();
 		static float RandomPitchOffset(float variance);
 		DirectX::SimpleMath::Vector3 GetOwnerWorldPosition() const;
 
@@ -85,35 +74,32 @@ namespace HEIN
 		bool PlayCue(const std::string& cueName, float volumeMultiplier = 1.0f);
 		bool PlayCueOrFallbackPath(const std::string& cueNameOrFilePath, AudioBus defaultBus = AudioBus::CombatSFX, float volumeMultiplier = 1.0f);
 		void StopCue(const std::string& cueName, float fadeOutDuration = 0.5f);
-		void PlayCombatImpact(CombatImpactSoundType impactType, float intensityMultiplier = 1.0f);
 
-		// - Cue Table Management & Presets
+		// Plays the cue mapped to eventKey, or falls back to a caller-supplied audio file path if unmapped.
+		bool PlayEventCue(
+			const std::string& eventKey,
+			float volumeMultiplier = 1.0f,
+			const std::string& fallbackFilePath = "",
+			AudioBus fallbackBus = AudioBus::CombatSFX,
+			float fallbackVolume = 1.0f,
+			float fallbackPitchVariance = 0.04f,
+			const SidechainDuckConfig* fallbackDuck = nullptr);
+
+		// - Cue Table Management & Extensible Presets
 		void AddOrUpdateCue(const SoundCueEntry& entry);
 		bool HasCue(const std::string& cueName) const;
 		const SoundCueEntry* FindCue(const std::string& cueName) const;
 		const std::vector<SoundCueEntry>& GetCues() const { return m_cues; }
 		void SetCues(const std::vector<SoundCueEntry>& cues) { m_cues = cues; }
 
-		void ApplyBGMPreset();
-		void ApplyCombatCharacterPreset();
-		void ApplyUIButtonPreset();
+		static void RegisterPreset(const std::string& presetName, PresetCallback callback);
+		bool ApplyPreset(const std::string& presetName);
 
 		void CopyConfigurationFrom(const SoundComponent& other);
 
-		// - Reactive Combat Mapping Accessors
-		const std::string& GetParryClashCue() const { return m_parryClashCue; }
-		void SetParryClashCue(const std::string& cue) { m_parryClashCue = cue; }
-
-		const std::string& GetBlockGuardCue() const { return m_blockGuardCue; }
-		void SetBlockGuardCue(const std::string& cue) { m_blockGuardCue = cue; }
-
-		const std::string& GetGuardBreakCue() const { return m_guardBreakCue; }
-		void SetGuardBreakCue(const std::string& cue) { m_guardBreakCue = cue; }
-
-		const std::string& GetFleshHitCue() const { return m_fleshHitCue; }
-		void SetFleshHitCue(const std::string& cue) { m_fleshHitCue = cue; }
-
-		const std::string& GetHeavyHitCue() const { return m_heavyHitCue; }
-		void SetHeavyHitCue(const std::string& cue) { m_heavyHitCue = cue; }
+		// - Generic Logical Event Mapping Accessors
+		void SetEventCue(const std::string& eventKey, const std::string& cueName);
+		const std::string& GetEventCue(const std::string& eventKey) const;
+		const std::map<std::string, std::string>& GetEventCueMap() const { return m_eventCueMap; }
 	};
 }

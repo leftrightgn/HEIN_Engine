@@ -86,10 +86,6 @@ namespace HEIN
 
 		inline static std::unordered_map<InputAction, std::vector<InputBinding>> s_actionBindings;
 		inline static bool s_bindingsInitialized = false;
-		inline static float m_cycleUpHoldTimer = 0.0f;
-		inline static bool m_cycleUpResetFired = false;
-		inline static float m_cycleDownHoldTimer = 0.0f;
-		inline static bool m_cycleDownResetFired = false;
 
 	public:
 		InputManager() = default;
@@ -116,7 +112,5 @@ namespace HEIN
 		static bool WasCameraSwitchPressed(const GameContext& gameContext, HEIN::CameraType& outType);
 		static bool WasDebugMagnifyPressed(const GameContext& gameContext);
 		static bool WasDebugTogglePressed(const GameContext& gameContext);
-		
-		static void BroadCastPlayerInput(const GameContext& gameContext, HEIN::ActorID playerID);
 	};
 }
