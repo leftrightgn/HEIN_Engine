@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "ActorManager.h"
 #include "Components/ColliderComponent/ColliderComponent.h"
+#include "System/ColliderPrimitives.h"
 #include "Components/SocketAttachmentComponent.h"
 #include "Components/TransformComponent.h"
 #include "Components/LightComponent.h"
@@ -70,11 +71,11 @@ namespace
         const DirectX::BoundingFrustum& worldFrustum,
         const HEIN::SIMDFrustumPlanes& cameraFrustum)
     {
-        if (!proxy.colliders.empty())
+        if (!proxy.shapeProviders.empty())
         {
-            for (const auto* col : proxy.colliders)
+            for (const auto* provider : proxy.shapeProviders)
             {
-                if (col && col->IntersectsFrustum(worldFrustum))
+                if (provider && provider->IntersectsAnyFrustum(worldFrustum))
                 {
                     return true;
                 }
@@ -190,22 +191,63 @@ std::vector<HEIN::Actor*> HEIN::ActorManager::GetActorsByType(ActorType type) co
 }
 
 // Game Loop
-void HEIN::ActorManager::UpdateAll(float deltaTime)
+void HEIN::ActorManager::BeginFrameTickAll(float deltaTime)
 {
     m_componentCacheDirty = true;
     m_renderProxiesDirty = true;
     for (auto& pair : m_actors)
     {
-        pair.second->Update(deltaTime);
+        if (pair.second) pair.second->BeginFrameTick(deltaTime);
     }
+}
+
+void HEIN::ActorManager::UpdatePhaseAll(TickPhase phase)
+{
+    for (auto& pair : m_actors)
+    {
+        if (pair.second) pair.second->UpdatePhase(phase);
+    }
+}
+
+void HEIN::ActorManager::EvaluateAnimationsAll()
+{
+    for (auto& pair : m_actors)
+    {
+        if (pair.second) pair.second->EvaluateAnimationPhase();
+    }
+}
+
+void HEIN::ActorManager::LateUpdatePhaseAll(TickPhase phase, float deltaTime)
+{
+    for (auto& pair : m_actors)
+    {
+        if (pair.second) pair.second->LateUpdatePhase(phase, deltaTime);
+    }
+}
+
+void HEIN::ActorManager::UpdateAll(float deltaTime)
+{
+    // Lockstep phase execution across all actors prevents component attachment order and map order bugs.
+    BeginFrameTickAll(deltaTime);
+    UpdatePhaseAll(TickPhase::Intent);
+    UpdatePhaseAll(TickPhase::StateAndLoadout);
+    UpdatePhaseAll(TickPhase::Locomotion);
+    EvaluateAnimationsAll();
+    UpdatePhaseAll(TickPhase::Default);
+    UpdatePhaseAll(TickPhase::PostPhysicsIK);
+    UpdatePhaseAll(TickPhase::Attachments);
 }
 
 void HEIN::ActorManager::LateUpdateAll(float deltaTime)
 {
-    for (auto& pair : m_actors)
-    {
-        pair.second->LateUpdate(deltaTime);
-    }
+    // Foot IK finishes across every actor before any attached child socket reads parent bone transforms.
+    LateUpdatePhaseAll(TickPhase::PostPhysicsIK, deltaTime);
+    LateUpdatePhaseAll(TickPhase::Attachments, deltaTime);
+    LateUpdatePhaseAll(TickPhase::Intent, deltaTime);
+    LateUpdatePhaseAll(TickPhase::StateAndLoadout, deltaTime);
+    LateUpdatePhaseAll(TickPhase::Animation, deltaTime);
+    LateUpdatePhaseAll(TickPhase::Locomotion, deltaTime);
+    LateUpdatePhaseAll(TickPhase::Default, deltaTime);
 }
 
 void HEIN::ActorManager::UpdateAllHierarchies()
@@ -251,7 +293,7 @@ void HEIN::ActorManager::BuildRenderProxies()
         proxy.terrain = actor->GetComponent<TerrainComponent>();
         proxy.particle = actor->GetComponent<ParticleComponent>();
         proxy.light = actor->GetComponent<LightComponent>();
-        proxy.colliders = actor->GetComponents<ColliderComponent>();
+        proxy.shapeProviders = actor->GetComponents<ICollisionShapeProvider>();
         proxy.isGhost = (proxy.skinnedModel && proxy.skinnedModel->IsGhostMode()) || (proxy.staticModel && proxy.staticModel->IsGhostMode());
 
         if (proxy.skinnedModel != nullptr && proxy.staticModel != nullptr)
@@ -279,7 +321,7 @@ void HEIN::ActorManager::BuildRenderProxies()
             && !actor->HasWorldSpaceDynamicDraw()
             && proxy.terrain == nullptr
             && actor->IsFrustumCullingEnabled()
-            && (!proxy.colliders.empty()
+            && (!proxy.shapeProviders.empty()
                 || proxy.light != nullptr
                 || proxy.staticModel != nullptr
                 || proxy.skinnedModel != nullptr));

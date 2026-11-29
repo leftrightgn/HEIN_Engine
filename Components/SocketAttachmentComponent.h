@@ -43,6 +43,7 @@ namespace HEIN
 		void Start() override {}
 		void Update(float /*deltaTime*/) override {}
 		void LateUpdate(float deltaTime) override;
+		TickPhase GetTickPhase() const noexcept override { return TickPhase::Attachments; }
 		void Draw(
 			GameContext& /*gameContext*/,
 			const DirectX::SimpleMath::Matrix& /*world*/,

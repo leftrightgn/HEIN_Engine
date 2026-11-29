@@ -35,7 +35,7 @@ HEIN::Actor::~Actor()
 	m_components.clear();
 }
 
-void HEIN::Actor::Update(float deltaTime)
+void HEIN::Actor::BeginFrameTick(float deltaTime)
 {
 	if (!m_isActive) return;
 
@@ -48,29 +48,71 @@ void HEIN::Actor::Update(float deltaTime)
 			m_hitstopTimer = 0.0f;
 		}
 	}
+	m_effectiveDeltaTime = deltaTime * GetEffectiveTimeScale();
+}
 
-	float effectiveDt = deltaTime * GetEffectiveTimeScale();
+void HEIN::Actor::UpdatePhase(TickPhase phase)
+{
+	if (!m_isActive) return;
 
-	// Route update tick to all attached components sequentially
 	for (auto& comp : m_components)
 	{
-		comp->Update(effectiveDt);
+		if (comp && comp->GetTickPhase() == phase)
+		{
+			comp->Update(m_effectiveDeltaTime);
+		}
 	}
-	// Evaluate AnimatorComponent deterministically after component updates so same-frame intents and stances apply immediately.
+}
+
+void HEIN::Actor::EvaluateAnimationPhase()
+{
+	if (!m_isActive) return;
+
 	if (auto* animator = GetComponent<AnimatorComponent>())
 	{
-		animator->EvaluateAnimation(effectiveDt);
+		animator->EvaluateAnimation(m_effectiveDeltaTime);
 	}
+}
+
+void HEIN::Actor::LateUpdatePhase(TickPhase phase, float deltaTime)
+{
+	if (!m_isActive) return;
+
+	for (auto& comp : m_components)
+	{
+		if (comp && comp->GetTickPhase() == phase)
+		{
+			comp->LateUpdate(deltaTime);
+		}
+	}
+}
+
+void HEIN::Actor::Update(float deltaTime)
+{
+	if (!m_isActive) return;
+
+	// Run deterministic phases on single-actor ticks as well so behavior matches ActorManager::UpdateAll.
+	BeginFrameTick(deltaTime);
+	UpdatePhase(TickPhase::Intent);
+	UpdatePhase(TickPhase::StateAndLoadout);
+	UpdatePhase(TickPhase::Locomotion);
+	EvaluateAnimationPhase();
+	UpdatePhase(TickPhase::Default);
+	UpdatePhase(TickPhase::PostPhysicsIK);
+	UpdatePhase(TickPhase::Attachments);
 }
 
 void HEIN::Actor::LateUpdate(float deltaTime)
 {
 	if (!m_isActive) return;
 
-	for (auto& comp : m_components)
-	{
-		comp->LateUpdate(deltaTime);
-	}
+	LateUpdatePhase(TickPhase::PostPhysicsIK, deltaTime);
+	LateUpdatePhase(TickPhase::Attachments, deltaTime);
+	LateUpdatePhase(TickPhase::Intent, deltaTime);
+	LateUpdatePhase(TickPhase::StateAndLoadout, deltaTime);
+	LateUpdatePhase(TickPhase::Animation, deltaTime);
+	LateUpdatePhase(TickPhase::Locomotion, deltaTime);
+	LateUpdatePhase(TickPhase::Default, deltaTime);
 }
 
 
@@ -118,22 +160,22 @@ void HEIN::Actor::Draw(GameContext& gameContext, const DirectX::SimpleMath::Matr
 	TransformComponent* transform = GetComponent<TransformComponent>();
 	if (!transform) return;
 
-	// Frustum Culling (Colliders, or LightComponent if no colliders attached)
+	// Frustum Culling (Collision Shape Providers, or LightComponent if none attached)
 	if (!HasWorldSpaceDynamicDraw() && gameContext.enableFrustumCulling && m_enableFrustumCulling)
 	{
-		ColliderComponent* firstCollider = GetComponent<ColliderComponent>();
+		ICollisionShapeProvider* firstProvider = GetComponent<ICollisionShapeProvider>();
 		LightComponent* lightComp = GetComponent<LightComponent>();
 
-		if (firstCollider != nullptr || lightComp != nullptr)
+		if (firstProvider != nullptr || lightComp != nullptr)
 		{
 			const DirectX::BoundingFrustum worldFrustum = BuildCullingFrustum(gameContext, view, proj);
 
 			bool isVisible = false;
-			if (firstCollider != nullptr)
+			if (firstProvider != nullptr)
 			{
-				ForEachComponent<ColliderComponent>([&](ColliderComponent* col)
+				ForEachComponent<ICollisionShapeProvider>([&](ICollisionShapeProvider* provider)
 				{
-					if (!isVisible && col && col->IntersectsFrustum(worldFrustum))
+					if (!isVisible && provider && provider->IntersectsAnyFrustum(worldFrustum))
 					{
 						isVisible = true;
 					}
@@ -182,14 +224,14 @@ void HEIN::Actor::DrawDepthOnly(GameContext& gameContext, const DirectX::SimpleM
 	// Frustum Culling
 	if (gameContext.enableFrustumCulling && m_enableFrustumCulling)
 	{
-		if (GetComponent<ColliderComponent>() != nullptr)
+		if (GetComponent<ICollisionShapeProvider>() != nullptr)
 		{
 			const DirectX::BoundingFrustum worldFrustum = BuildCullingFrustum(gameContext, view, proj);
 
 			bool isVisible = false;
-			ForEachComponent<ColliderComponent>([&](ColliderComponent* col)
+			ForEachComponent<ICollisionShapeProvider>([&](ICollisionShapeProvider* provider)
 			{
-				if (!isVisible && col && col->IntersectsFrustum(worldFrustum))
+				if (!isVisible && provider && provider->IntersectsAnyFrustum(worldFrustum))
 				{
 					isVisible = true;
 				}

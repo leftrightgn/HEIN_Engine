@@ -14,7 +14,11 @@ cbuffer cbMatrices : register(b0)
     matrix WorldViewProj;
     matrix World;
     matrix LightViewProj;       // Matrix from the Light's perspective for Shadows
-    matrix BoneTransforms[256]; // Animation bone matrices
+};
+
+cbuffer cbBones : register(b2)
+{
+    matrix BoneTransforms[256]; // Animation bone matrices (legacy VS skinning fallback only)
 };
 
 struct PointLightData

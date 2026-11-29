@@ -42,6 +42,20 @@ namespace HEIN
 	};
 
 	/**
+	 * @brief Deterministic per-frame execution phases so simulation order never depends on component attachment order.
+	 */
+	enum class TickPhase : uint8_t
+	{
+		Intent = 0,
+		StateAndLoadout = 1,
+		Animation = 2,
+		Locomotion = 3,
+		Default = 4,
+		PostPhysicsIK = 5,
+		Attachments = 6
+	};
+
+	/**
 	 * @brief Interface for all components attached to an Actor.
 	 * 
 	 * Provides lifecycle methods such as Update, Start, Draw, and serialization.
@@ -64,6 +78,9 @@ namespace HEIN
 
 		/** @brief Virtual destructor. */
 		virtual ~IComponent() = default;
+
+		/** @brief Declares which deterministic simulation phase owns this component's tick. */
+		virtual TickPhase GetTickPhase() const noexcept { return TickPhase::Default; }
 
 		/**
 		 * @brief Updates the component.

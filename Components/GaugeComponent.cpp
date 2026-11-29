@@ -287,12 +287,6 @@ void HEIN::GaugeComponent::UpdateBarValueTracking(const GaugeBarDef& bar)
 void HEIN::GaugeComponent::Initialize(GameContext& gameContext)
 {
     ID3D11Device* device = gameContext.deviceResources.GetD3DDevice();
-    ID3D11DeviceContext* context = gameContext.deviceResources.GetD3DDeviceContext();
-
-    if (!m_spriteBatch && context)
-    {
-        m_spriteBatch = std::make_unique<DirectX::SpriteBatch>(context);
-    }
 
     EnsureWhiteTexture(device);
     EnsureGaugeShader(device);
@@ -700,11 +694,8 @@ void HEIN::GaugeComponent::DrawBar(
 
     ID3D11DeviceContext* context = gameContext.deviceResources.GetD3DDeviceContext();
     ID3D11Device* device = gameContext.deviceResources.GetD3DDevice();
+    DirectX::SpriteBatch* spriteBatch = gameContext.spriteBatch;
 
-    if (!m_spriteBatch && context)
-    {
-        m_spriteBatch = std::make_unique<DirectX::SpriteBatch>(context);
-    }
     EnsureWhiteTexture(device);
     EnsureGaugeShader(device);
 
@@ -729,7 +720,7 @@ void HEIN::GaugeComponent::DrawBar(
     float endRatio = std::clamp(bar.fillEndPoint, 0.0f, 1.0f);
     if (endRatio < startRatio) std::swap(startRatio, endRatio);
 
-    if (m_spriteBatch)
+    if (spriteBatch)
     {
         if (bar.useEldenRingShader && m_gaugePixelShader && m_gaugeCB)
         {
@@ -762,7 +753,7 @@ void HEIN::GaugeComponent::DrawBar(
             ID3D11ShaderResourceView* bgSrv = bar.backgroundTex ? bar.backgroundTex.Get() : m_whiteTex.Get();
             ID3D11ShaderResourceView* fTex = bar.fillTex ? bar.fillTex.Get() : m_whiteTex.Get();
 
-            m_spriteBatch->Begin(
+            spriteBatch->Begin(
                 DirectX::SpriteSortMode_Immediate,
                 gameContext.commonStates.NonPremultiplied(),
                 m_gaugeSampler.Get(),
@@ -784,16 +775,16 @@ void HEIN::GaugeComponent::DrawBar(
 
             if (fTex)
             {
-                m_spriteBatch->Draw(fTex, fullRect, nullptr, DirectX::Colors::White);
+                spriteBatch->Draw(fTex, fullRect, nullptr, DirectX::Colors::White);
             }
 
-            m_spriteBatch->End();
+            spriteBatch->End();
 
             ID3D11ShaderResourceView* nullSrv = nullptr;
             context->PSSetShaderResources(1, 1, &nullSrv);
         }
 
-        m_spriteBatch->Begin(DirectX::SpriteSortMode_Deferred, gameContext.commonStates.NonPremultiplied());
+        spriteBatch->Begin(DirectX::SpriteSortMode_Deferred, gameContext.commonStates.NonPremultiplied());
 
         if (!bar.useEldenRingShader || !m_gaugePixelShader || !m_gaugeCB)
         {
@@ -808,7 +799,7 @@ void HEIN::GaugeComponent::DrawBar(
                 ID3D11ShaderResourceView* bgTex = bar.backgroundTex ? bar.backgroundTex.Get() : m_whiteTex.Get();
                 if (bgTex)
                 {
-                    m_spriteBatch->Draw(bgTex, bgRect, nullptr,
+                    spriteBatch->Draw(bgTex, bgRect, nullptr,
                         DirectX::SimpleMath::Vector4(bar.bgColor.x, bar.bgColor.y, bar.bgColor.z, bar.bgColor.w));
                 }
             }
@@ -834,7 +825,7 @@ void HEIN::GaugeComponent::DrawBar(
                     trailRect.left = static_cast<LONG>(startX);
                     trailRect.right = static_cast<LONG>(startX + trailW);
                 }
-                m_spriteBatch->Draw(m_whiteTex.Get(), trailRect, nullptr, bar.trailColor);
+                spriteBatch->Draw(m_whiteTex.Get(), trailRect, nullptr, bar.trailColor);
             }
 
             // Fill
@@ -885,16 +876,16 @@ void HEIN::GaugeComponent::DrawBar(
                                 srcRect.right = static_cast<LONG>(texStartX + texFillW);
                             }
 
-                            m_spriteBatch->Draw(fTex, fillRect, &srcRect, currentFillColor);
+                            spriteBatch->Draw(fTex, fillRect, &srcRect, currentFillColor);
                         }
                         else
                         {
-                            m_spriteBatch->Draw(fTex, fillRect, nullptr, currentFillColor);
+                            spriteBatch->Draw(fTex, fillRect, nullptr, currentFillColor);
                         }
                     }
                     else
                     {
-                        m_spriteBatch->Draw(fTex, fillRect, nullptr, currentFillColor);
+                        spriteBatch->Draw(fTex, fillRect, nullptr, currentFillColor);
                     }
                 }
             }
@@ -910,7 +901,7 @@ void HEIN::GaugeComponent::DrawBar(
                 borderRect.right = static_cast<LONG>(barX + barW);
                 borderRect.bottom = static_cast<LONG>(barY + barH);
 
-                m_spriteBatch->Draw(bar.borderTex.Get(), borderRect, nullptr,
+                spriteBatch->Draw(bar.borderTex.Get(), borderRect, nullptr,
                     DirectX::SimpleMath::Vector4(bar.borderColor.x, bar.borderColor.y, bar.borderColor.z, bar.borderColor.w));
             }
         }
@@ -932,10 +923,10 @@ void HEIN::GaugeComponent::DrawBar(
                     barY + (barH * 0.5f) - (10.0f * fontScale) + bar.textOffset.y * scaleY
                 );
                 // Drop shadow
-                bar.spriteFont->DrawString(m_spriteBatch.get(), wname.c_str(),
+                bar.spriteFont->DrawString(spriteBatch, wname.c_str(),
                     DirectX::SimpleMath::Vector2(labelPos.x + 1.5f, labelPos.y + 1.5f),
                     shadowCol, 0.0f, DirectX::SimpleMath::Vector2::Zero, fontScale);
-                bar.spriteFont->DrawString(m_spriteBatch.get(), wname.c_str(),
+                bar.spriteFont->DrawString(spriteBatch, wname.c_str(),
                     labelPos, textCol, 0.0f, DirectX::SimpleMath::Vector2::Zero, fontScale);
             }
 
@@ -951,10 +942,10 @@ void HEIN::GaugeComponent::DrawBar(
                     barY + (barH * 0.5f) - (10.0f * fontScale) + bar.textOffset.y * scaleY
                 );
                 // Drop shadow
-                bar.spriteFont->DrawString(m_spriteBatch.get(), valBuf,
+                bar.spriteFont->DrawString(spriteBatch, valBuf,
                     DirectX::SimpleMath::Vector2(valPos.x + 1.5f, valPos.y + 1.5f),
                     shadowCol, 0.0f, DirectX::SimpleMath::Vector2::Zero, fontScale);
-                bar.spriteFont->DrawString(m_spriteBatch.get(), valBuf,
+                bar.spriteFont->DrawString(spriteBatch, valBuf,
                     valPos, textCol, 0.0f, DirectX::SimpleMath::Vector2::Zero, fontScale);
             }
 
@@ -976,15 +967,15 @@ void HEIN::GaugeComponent::DrawBar(
                 DirectX::SimpleMath::Vector4 dmgCol(0.96f, 0.92f, 0.80f, dmgAlpha);
                 DirectX::SimpleMath::Vector4 dmgShadow(0.0f, 0.0f, 0.0f, 0.85f * dmgAlpha);
 
-                bar.spriteFont->DrawString(m_spriteBatch.get(), dmgBuf,
+                bar.spriteFont->DrawString(spriteBatch, dmgBuf,
                     DirectX::SimpleMath::Vector2(dmgPos.x + 1.5f, dmgPos.y + 1.5f),
                     dmgShadow, 0.0f, DirectX::SimpleMath::Vector2::Zero, dmgScale);
-                bar.spriteFont->DrawString(m_spriteBatch.get(), dmgBuf,
+                bar.spriteFont->DrawString(spriteBatch, dmgBuf,
                     dmgPos, dmgCol, 0.0f, DirectX::SimpleMath::Vector2::Zero, dmgScale);
             }
         }
 
-        m_spriteBatch->End();
+        spriteBatch->End();
     }
 
     // Reset depth state
@@ -1663,7 +1654,7 @@ void HEIN::GaugeComponent::OnInspectorGUI(GameContext& gameContext)
                     switch (bar.gaugeType)
                     {
                         case GaugeType::HP:      bindTarget = "HealthComponent"; break;
-                        case GaugeType::Stamina: bindTarget = "CombatBlackBoard.Stamina / PlayerBlackBoard"; break;
+                        case GaugeType::Stamina: bindTarget = "CombatBlackBoard.Stamina"; break;
                         case GaugeType::Mana:    bindTarget = "CombatBlackBoard.Mana"; break;
                         case GaugeType::Dodge:   bindTarget = "CombatBlackBoard.Dodge (Legacy)"; break;
                         case GaugeType::Block:   bindTarget = "CombatBlackBoard.Block (Legacy)"; break;

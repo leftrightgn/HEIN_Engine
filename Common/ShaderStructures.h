@@ -10,7 +10,12 @@ namespace HEIN
         DirectX::SimpleMath::Matrix WorldViewProj;
         DirectX::SimpleMath::Matrix World;
         DirectX::SimpleMath::Matrix LightViewProj; // Used to project vertices into the shadow map
-        DirectX::SimpleMath::Matrix BoneTransforms[256]; // Max 256 bones for modern models
+    };
+
+    // Dedicated 16 KB bone palette bound only when legacy vertex-shader skinning fallback runs.
+    __declspec(align(16)) struct CB_BonePalette
+    {
+        DirectX::SimpleMath::Matrix BoneTransforms[256];
     };
 
     __declspec(align(16)) struct CB_StaticMatrices

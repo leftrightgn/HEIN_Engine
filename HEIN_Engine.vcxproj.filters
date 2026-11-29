@@ -67,6 +67,12 @@
     <ClCompile Include="System\PhysicsSystem.cpp">
       <Filter>System</Filter>
     </ClCompile>
+    <ClCompile Include="System\SkeletalColliderSystem.cpp">
+      <Filter>System</Filter>
+    </ClCompile>
+    <ClCompile Include="Components\SkeletalColliderComponent.cpp">
+      <Filter>Components</Filter>
+    </ClCompile>
     <ClCompile Include="System\ShadowSystem.cpp">
       <Filter>System</Filter>
     </ClCompile>
@@ -82,6 +88,7 @@
     <ClCompile Include="ImGui\imnodes.cpp">
       <Filter>ImGui</Filter>
     </ClCompile>
+    <ClCompile Include="Components\FactionComponent.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="pch.cpp" />
@@ -166,6 +173,18 @@
     <ClInclude Include="System\PhysicsSystem.h">
       <Filter>System</Filter>
     </ClInclude>
+    <ClInclude Include="System\ColliderPrimitives.h">
+      <Filter>System</Filter>
+    </ClInclude>
+    <ClInclude Include="System\SkeletalColliderSystem.h">
+      <Filter>System</Filter>
+    </ClInclude>
+    <ClInclude Include="Common\IBonePoseProvider.h">
+      <Filter>Common</Filter>
+    </ClInclude>
+    <ClInclude Include="Components\SkeletalColliderComponent.h">
+      <Filter>Components</Filter>
+    </ClInclude>
     <ClInclude Include="System\ShadowSystem.h">
       <Filter>System</Filter>
     </ClInclude>
@@ -185,6 +204,9 @@
       <Filter>ImGui</Filter>
     </ClInclude>
     <ClInclude Include="Common\StringUtils.h" />
+    <ClInclude Include="Components\FactionComponent.h" />
+    <ClInclude Include="Components\HudVisibility.h" />
+    <ClInclude Include="Common\EngineTypes.h" />
   </ItemGroup>
   <ItemGroup>
     <None Include="packages.config" />
@@ -274,6 +296,7 @@
     <FxCompile Include="Shaders\Particle_Cross_PS.hlsl" />
     <FxCompile Include="Shaders\Particle_Hexagon_PS.hlsl" />
     <FxCompile Include="Shaders\Particle_Triangle_PS.hlsl" />
+    <FxCompile Include="Shaders\CS_Skinning.hlsl" />
   </ItemGroup>
   <ItemGroup>
     <Filter Include="Common">
@@ -442,9 +465,6 @@
     <ClInclude Include="Components\AnimatorComponent.h">
       <Filter>Components</Filter>
     </ClInclude>
-    <ClInclude Include="Components\BoneLinkComponent.h">
-      <Filter>Components</Filter>
-    </ClInclude>
     <ClInclude Include="Components\IComponent.h">
       <Filter>Components</Filter>
     </ClInclude>
@@ -467,9 +487,6 @@
       <Filter>Components</Filter>
     </ClInclude>
     <ClInclude Include="Components\TransformComponent.h">
-      <Filter>Components</Filter>
-    </ClInclude>
-    <ClInclude Include="Components\TwoBoneLinkComponent.h">
       <Filter>Components</Filter>
     </ClInclude>
     <ClInclude Include="Components\ColliderComponent\AABBColliderComponent.h">
@@ -648,9 +665,6 @@
     <ClCompile Include="Components\AnimatorComponent.cpp">
       <Filter>Components</Filter>
     </ClCompile>
-    <ClCompile Include="Components\BoneLinkComponent.cpp">
-      <Filter>Components</Filter>
-    </ClCompile>
     <ClCompile Include="Components\RigidBodyComponent.cpp">
       <Filter>Components</Filter>
     </ClCompile>
@@ -670,9 +684,6 @@
       <Filter>Components</Filter>
     </ClCompile>
     <ClCompile Include="Components\TransformComponent.cpp">
-      <Filter>Components</Filter>
-    </ClCompile>
-    <ClCompile Include="Components\TwoBoneLinkComponent.cpp">
       <Filter>Components</Filter>
     </ClCompile>
     <ClCompile Include="Components\ColliderComponent\AABBColliderComponent.cpp">

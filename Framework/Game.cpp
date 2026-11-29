@@ -11,6 +11,7 @@
 #include "Components/ParticleComponent.h"
 #include "Camera/CameraController.h"
 #include "System/AudioSystem.h"
+#include "System/SceneRenderer.h"
 #if HEIN_WITH_EDITOR
 #include "ImGui/imgui.h"
 #include "ImGui/imgui_impl_dx11.h"
@@ -84,6 +85,7 @@ Game::~Game()
     }
 
     m_debugCollisionRenderer.ReleaseGPUResources();
+    m_sharedSpriteBatch.reset();
     HEIN::UIButtonComponent::ReleaseStaticGPUResources();
     HEIN::GaugeComponent::ReleaseStaticGPUResources();
     HEIN::ParticleComponent::ReleaseStaticGPUResources();
@@ -129,6 +131,7 @@ void Game::Initialize(HWND window, int width, int height)
     );
 
     HEIN::Messenger::ResetTermination();
+    m_gameContext->spriteBatch = m_sharedSpriteBatch.get();
     m_gameContext->inputManager = &m_inputManager;
     m_gameContext->debugRenderer = &m_debugRenderer;
     m_gameContext->debugCollisionRenderer = &m_debugCollisionRenderer;
@@ -162,10 +165,21 @@ void Game::Initialize(HWND window, int width, int height)
 // Executes the basic game loop.
 void Game::Tick()
 {
+    LARGE_INTEGER freq = {};
+    LARGE_INTEGER tUpdStart = {}, tUpdEnd = {};
+    QueryPerformanceFrequency(&freq);
+    const double toMs = (freq.QuadPart > 0) ? (1000.0 / static_cast<double>(freq.QuadPart)) : 0.0;
+
+    QueryPerformanceCounter(&tUpdStart);
     m_timer.Tick([&]()
     {
         Update(m_timer);
     });
+    QueryPerformanceCounter(&tUpdEnd);
+    if (m_gameContext)
+    {
+        GameContext::FrameTimingStats::SmoothSample(m_gameContext->frameTimings.updateMs, static_cast<double>(tUpdEnd.QuadPart - tUpdStart.QuadPart) * toMs);
+    }
 
     Render();
 }
@@ -241,8 +255,16 @@ void Game::Render()
     // Scene drawing pass
     context;
 
+    LARGE_INTEGER freq = {};
+    LARGE_INTEGER tRndStart = {}, tRndEnd = {}, tUiEnd = {}, tPresEnd = {};
+    QueryPerformanceFrequency(&freq);
+    const double toMs = (freq.QuadPart > 0) ? (1000.0 / static_cast<double>(freq.QuadPart)) : 0.0;
+
     // シーンの描画
+    HEIN::SceneRenderer::BeginGpuFrameProfile(*m_gameContext, context);
+    QueryPerformanceCounter(&tRndStart);
     m_sceneManager.Render(*m_gameContext);
+    QueryPerformanceCounter(&tRndEnd);
 
 #if HEIN_WITH_EDITOR
     if (m_gameContext && m_gameContext->isEditorApplication && m_gameContext->showFPS)
@@ -257,18 +279,37 @@ void Game::Render()
             ImGuiViewport* mainVp = ImGui::GetMainViewport();
             if (fg && mainVp)
             {
-                char fpsBuf[64];
-                snprintf(fpsBuf, sizeof(fpsBuf), "FPS: %.1f (%.2f ms)%s", fps, frameMs, m_gameContext->uncappedFPS ? " [UNCAPPED]" : " [VSYNC]");
+                const auto& ft = m_gameContext->frameTimings;
+                char fpsBuf[256];
+                char profBuf[320];
+#if defined(_DEBUG)
+                const char* cfgTag = " [DEBUG]";
+#else
+                const char* cfgTag = " [RELEASE]";
+#endif
+                snprintf(fpsBuf, sizeof(fpsBuf), "FPS: %.1f (%.2f ms)%s%s [%s | %s]",
+                    fps, frameMs,
+                    m_gameContext->uncappedFPS ? " [UNCAPPED]" : " [VSYNC]",
+                    cfgTag,
+                    m_deviceResources->GetAdapterName(),
+                    m_deviceResources->IsTearingAllowed() ? "Tear:ON" : "Tear:OFF");
+                snprintf(profBuf, sizeof(profBuf), "CPU Upd:%.2f Rnd:%.2f UI:%.2f Pres:%.2f | GPU Tot:%.2f (Sh:%.2f Z:%.2f 3D:%.2f PP:%.2f 2D:%.2f)",
+                    ft.updateMs, ft.sceneRenderMs, ft.imguiMs, ft.presentMs,
+                    ft.gpuTotalMs, ft.gpuShadowMs, ft.gpuDepthMs, ft.gpu3DMs, ft.gpuPostMs, ft.gpu2DMs);
                 ImVec2 textSize = ImGui::CalcTextSize(fpsBuf);
+                ImVec2 profSize = ImGui::CalcTextSize(profBuf);
+                const float boxW = (textSize.x > profSize.x) ? textSize.x : profSize.x;
+                const float boxH = textSize.y + profSize.y + 4.0f;
                 ImVec2 badgePos(mainVp->Pos.x + 14.0f, mainVp->Pos.y + 14.0f);
                 fg->AddRectFilled(
                     ImVec2(badgePos.x - 6.0f, badgePos.y - 4.0f),
-                    ImVec2(badgePos.x + textSize.x + 6.0f, badgePos.y + textSize.y + 4.0f),
+                    ImVec2(badgePos.x + boxW + 6.0f, badgePos.y + boxH + 4.0f),
                     IM_COL32(15, 17, 22, 210),
                     4.0f
                 );
                 ImU32 fpsColor = (fps >= 58.0f) ? IM_COL32(80, 235, 110, 255) : ((fps >= 30.0f) ? IM_COL32(255, 205, 70, 255) : IM_COL32(255, 85, 85, 255));
                 fg->AddText(badgePos, fpsColor, fpsBuf);
+                fg->AddText(ImVec2(badgePos.x, badgePos.y + textSize.y + 2.0f), IM_COL32(200, 215, 235, 240), profBuf);
             }
         }
     }
@@ -283,11 +324,21 @@ void Game::Render()
         ImGui::RenderPlatformWindowsDefault();
     }
 #endif
+    HEIN::SceneRenderer::EndGpuFrameProfile(*m_gameContext, context);
+    QueryPerformanceCounter(&tUiEnd);
 
     m_deviceResources->PIXEndEvent();
 
     // Show the new frame.
     m_deviceResources->Present();
+    QueryPerformanceCounter(&tPresEnd);
+
+    if (m_gameContext)
+    {
+        GameContext::FrameTimingStats::SmoothSample(m_gameContext->frameTimings.sceneRenderMs, static_cast<double>(tRndEnd.QuadPart - tRndStart.QuadPart) * toMs);
+        GameContext::FrameTimingStats::SmoothSample(m_gameContext->frameTimings.imguiMs, static_cast<double>(tUiEnd.QuadPart - tRndEnd.QuadPart) * toMs);
+        GameContext::FrameTimingStats::SmoothSample(m_gameContext->frameTimings.presentMs, static_cast<double>(tPresEnd.QuadPart - tUiEnd.QuadPart) * toMs);
+    }
 }
 
 // Helper method to clear the back buffers.
@@ -385,6 +436,11 @@ void Game::CreateDeviceDependentResources()
   
     // コモンステートの作成
     m_states = std::make_unique<CommonStates>(device);
+    m_sharedSpriteBatch = std::make_unique<DirectX::SpriteBatch>(context);
+    if (m_gameContext)
+    {
+        m_gameContext->spriteBatch = m_sharedSpriteBatch.get();
+    }
 
     m_debugRenderer.Initialize(device, context);
     m_debugCollisionRenderer.Initialize(device, context);
@@ -403,6 +459,11 @@ void Game::CreateWindowSizeDependentResources()
 
 void Game::OnDeviceLost()
 {
+    if (m_gameContext)
+    {
+        m_gameContext->spriteBatch = nullptr;
+    }
+    m_sharedSpriteBatch.reset();
     m_debugCollisionRenderer.ReleaseGPUResources();
     HEIN::UIButtonComponent::ReleaseStaticGPUResources();
     HEIN::GaugeComponent::ReleaseStaticGPUResources();

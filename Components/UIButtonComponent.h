@@ -30,8 +30,6 @@ namespace HEIN
         };
 
     private:
-        std::unique_ptr<DirectX::SpriteBatch> m_spriteBatch;
-
         UIElementType m_elementType = UIElementType::Button;
 
         // Visual States & Textures

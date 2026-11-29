@@ -2,6 +2,7 @@
 #include "../Animation/AnimationTypes.h"
 #include "../Animation/PoseBlender.h"
 #include "../Animation/StancePoseProfile.h"
+#include "../Common/IBonePoseProvider.h"
 #include "../Common/SkeletonProfile.h"
 #include "../Common/StringUtils.h"
 #include "IComponent.h"
@@ -43,7 +44,7 @@ namespace HEIN
 	/// Receives evaluated local TRS poses from AnimatorComponent (and optional post-eval Foot IK overrides),
 	/// updates bone matrix palettes, dispatches GPU skinning, and draws Mixamo SDKMesh geometry.
 	/// </summary>
-	class SkinnedModelComponent : public IComponent
+	class SkinnedModelComponent : public IComponent, public IBonePoseProvider
 	{
 	private:
 		SkeletonProfile m_skeletonProfile;
@@ -109,6 +110,7 @@ namespace HEIN
 		std::vector<SkinnedComputeStream> m_computeStreams;
 		std::vector<CachedMeshPartBinding> m_cachedPartBindings;
 		Microsoft::WRL::ComPtr<ID3D11Buffer> m_cbMatrices;
+		Microsoft::WRL::ComPtr<ID3D11Buffer> m_cbBonePalette;
 		Microsoft::WRL::ComPtr<ID3D11Buffer> m_cbLighting;
 		Microsoft::WRL::ComPtr<ID3D11Buffer> m_cbSkinning;
 		Microsoft::WRL::ComPtr<ID3D11Buffer> m_cbStaticMatrices;
@@ -185,6 +187,21 @@ namespace HEIN
 			const int boneNum,
 			const DirectX::SimpleMath::Matrix& actorWorldMatrix
 		);
+
+		bool IsPoseProviderActive() const noexcept override { return m_isVisible && (m_model != nullptr); }
+		uint32_t GetPoseModelVersion() const noexcept override { return m_modelVersion; }
+		size_t GetPoseBoneCount() const override { return GetBoneCount(); }
+		std::string GetPoseBoneName(int index) const override { return GetBoneName(index); }
+		int FindPoseBoneIndex(const std::wstring& boneName) const override { return GetBoneIndexConst(boneName); }
+		const SkeletonProfile& GetPoseSkeletonProfile() const noexcept override { return m_skeletonProfile; }
+		DirectX::SimpleMath::Vector3 GetPoseBoneWorldPosition(
+			int boneIndex,
+			const DirectX::SimpleMath::Matrix& actorWorld
+		) const override;
+		DirectX::SimpleMath::Matrix GetPoseBoneWorldMatrix(
+			int boneIndex,
+			const DirectX::SimpleMath::Matrix& actorWorld
+		) const override;
 
 		const SkeletonProfile& GetSkeletonProfile() const noexcept { return m_skeletonProfile; }
 		void SetSkeletonProfile(const SkeletonProfile& profile)

@@ -73,5 +73,7 @@ namespace HEIN
 			const DirectX::SimpleMath::Matrix& proj
 		);
 		static void RenderMainPass(GameContext& gameContext, ID3D11DeviceContext* context, const SceneMainPassDesc& desc);
+		static void BeginGpuFrameProfile(GameContext& gameContext, ID3D11DeviceContext* context);
+		static void EndGpuFrameProfile(GameContext& gameContext, ID3D11DeviceContext* context);
 	};
 }

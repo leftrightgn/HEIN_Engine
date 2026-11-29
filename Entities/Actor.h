@@ -1,8 +1,8 @@
 #pragma once
 #include "../Components/IComponent.h"
+#include "../Common/EngineTypes.h"
 #include "Common/json.hpp"
 #include <algorithm>
-#include <cstdint>
 #include <memory>
 #include <string>
 #include <utility>
@@ -21,9 +21,6 @@ namespace HEIN
 		Enviroment = 4,
 		Ghost = 5
 	};
-
-	using ActorID = uint32_t;
-	constexpr ActorID INVALID_ACTOR_ID = 0;
 
 	class IComponent;
 	class ActorManager;
@@ -58,6 +55,7 @@ namespace HEIN
 		float m_localTimeScale = 1.0f;
 		float m_hitstopTimer = 0.0f;
 		float m_unscaledDeltaTime = 0.016f;
+		float m_effectiveDeltaTime = 0.016f;
 
 		// Memory safe Array of Components
 		std::vector<std::unique_ptr<HEIN::IComponent>> m_components;
@@ -67,6 +65,11 @@ namespace HEIN
 		Actor(ActorID id, const std::wstring& tag = L"Actor");
 		~Actor();
 		bool IsDestroying() const noexcept { return m_isDestroying; }
+
+		void BeginFrameTick(float deltaTime);
+		void UpdatePhase(TickPhase phase);
+		void EvaluateAnimationPhase();
+		void LateUpdatePhase(TickPhase phase, float deltaTime);
 
 		void Update(float deltaTime);
 

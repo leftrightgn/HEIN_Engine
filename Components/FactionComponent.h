@@ -53,6 +53,7 @@ namespace HEIN
 
 		void Start() override;
 		void Update(float deltaTime) override;
+		TickPhase GetTickPhase() const noexcept override { return TickPhase::Intent; }
 		std::string GetComponentName() const override { return "FactionComponent"; }
 		nlohmann::json Serialize() override;
 		void Deserialize(const nlohmann::json& data) override;

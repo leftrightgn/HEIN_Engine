@@ -170,7 +170,6 @@ namespace HEIN
         bool m_hasInitialBooted = false;
 
         // Overlay GPU resources
-        std::unique_ptr<DirectX::SpriteBatch> m_spriteBatch;
         std::shared_ptr<DirectX::SpriteFont> m_spriteFont;
         std::wstring m_loadedFontPath = L"";
         Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_whiteTextureSRV;
@@ -187,7 +186,6 @@ namespace HEIN
         std::wstring m_loadedBarNeedlePath;
 
         void EnsureWhiteTexture(ID3D11Device* device);
-        void EnsureSpriteBatch(ID3D11DeviceContext* context);
         void EnsureFont(ID3D11Device* device);
         void EnsureTransitionTexture(ID3D11Device* device, const std::wstring& path);
         void EnsureCustomTexture(ID3D11Device* device, const std::wstring& path, Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>& srv, std::wstring& loadedPath);

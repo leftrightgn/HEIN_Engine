@@ -1046,18 +1046,37 @@ namespace HEIN
 				{
 					const float fps = (io.Framerate > 0.0f) ? io.Framerate : static_cast<float>(gameContext.timer.GetFramesPerSecond());
 					const float frameMs = (fps > 0.001f) ? (1000.0f / fps) : static_cast<float>(gameContext.timer.GetElapsedSeconds() * 1000.0);
-					char fpsBuf[64];
-					snprintf(fpsBuf, sizeof(fpsBuf), "FPS: %.1f (%.2f ms)%s", fps, frameMs, gameContext.uncappedFPS ? " [UNCAPPED]" : "");
+					const auto& ft = gameContext.frameTimings;
+					char fpsBuf[256];
+					char profBuf[320];
+#if defined(_DEBUG)
+					const char* cfgTag = " [DEBUG]";
+#else
+					const char* cfgTag = " [RELEASE]";
+#endif
+					snprintf(fpsBuf, sizeof(fpsBuf), "FPS: %.1f (%.2f ms)%s%s [%s | %s]",
+						fps, frameMs,
+						gameContext.uncappedFPS ? " [UNCAPPED]" : "",
+						cfgTag,
+						gameContext.deviceResources.GetAdapterName(),
+						gameContext.deviceResources.IsTearingAllowed() ? "Tear:ON" : "Tear:OFF");
+					snprintf(profBuf, sizeof(profBuf), "CPU Upd:%.2f Rnd:%.2f UI:%.2f Pres:%.2f | GPU Tot:%.2f (Sh:%.2f Z:%.2f 3D:%.2f PP:%.2f 2D:%.2f)",
+						ft.updateMs, ft.sceneRenderMs, ft.imguiMs, ft.presentMs,
+						ft.gpuTotalMs, ft.gpuShadowMs, ft.gpuDepthMs, ft.gpu3DMs, ft.gpuPostMs, ft.gpu2DMs);
 					ImVec2 textSize = ImGui::CalcTextSize(fpsBuf);
+					ImVec2 profSize = ImGui::CalcTextSize(profBuf);
+					const float boxW = (textSize.x > profSize.x) ? textSize.x : profSize.x;
+					const float boxH = textSize.y + profSize.y + 4.0f;
 					ImVec2 badgePos(contentPos.x + 10.0f, contentPos.y + bannerH + 6.0f);
 					dl->AddRectFilled(
 						ImVec2(badgePos.x - 5.0f, badgePos.y - 3.0f),
-						ImVec2(badgePos.x + textSize.x + 5.0f, badgePos.y + textSize.y + 3.0f),
+						ImVec2(badgePos.x + boxW + 5.0f, badgePos.y + boxH + 3.0f),
 						IM_COL32(15, 17, 22, 200),
 						4.0f
 					);
 					ImU32 col = (fps >= 58.0f) ? IM_COL32(80, 235, 110, 255) : ((fps >= 30.0f) ? IM_COL32(255, 205, 70, 255) : IM_COL32(255, 85, 85, 255));
 					dl->AddText(badgePos, col, fpsBuf);
+					dl->AddText(ImVec2(badgePos.x, badgePos.y + textSize.y + 2.0f), IM_COL32(200, 215, 235, 240), profBuf);
 				}
 
 				// Draw 3D ImGuizmo inside Scene View window drawlist
@@ -1102,19 +1121,38 @@ namespace HEIN
 				{
 					const float fps = (io.Framerate > 0.0f) ? io.Framerate : static_cast<float>(gameContext.timer.GetFramesPerSecond());
 					const float frameMs = (fps > 0.001f) ? (1000.0f / fps) : static_cast<float>(gameContext.timer.GetElapsedSeconds() * 1000.0);
-					char fpsBuf[64];
-					snprintf(fpsBuf, sizeof(fpsBuf), "FPS: %.1f (%.2f ms)%s", fps, frameMs, gameContext.uncappedFPS ? " [UNCAPPED]" : "");
+					const auto& ft = gameContext.frameTimings;
+					char fpsBuf[256];
+					char profBuf[320];
+#if defined(_DEBUG)
+					const char* cfgTag = " [DEBUG]";
+#else
+					const char* cfgTag = " [RELEASE]";
+#endif
+					snprintf(fpsBuf, sizeof(fpsBuf), "FPS: %.1f (%.2f ms)%s%s [%s | %s]",
+						fps, frameMs,
+						gameContext.uncappedFPS ? " [UNCAPPED]" : "",
+						cfgTag,
+						gameContext.deviceResources.GetAdapterName(),
+						gameContext.deviceResources.IsTearingAllowed() ? "Tear:ON" : "Tear:OFF");
+					snprintf(profBuf, sizeof(profBuf), "CPU Upd:%.2f Rnd:%.2f UI:%.2f Pres:%.2f | GPU Tot:%.2f (Sh:%.2f Z:%.2f 3D:%.2f PP:%.2f 2D:%.2f)",
+						ft.updateMs, ft.sceneRenderMs, ft.imguiMs, ft.presentMs,
+						ft.gpuTotalMs, ft.gpuShadowMs, ft.gpuDepthMs, ft.gpu3DMs, ft.gpuPostMs, ft.gpu2DMs);
 					ImDrawList* gameDl = ImGui::GetWindowDrawList();
 					ImVec2 textSize = ImGui::CalcTextSize(fpsBuf);
+					ImVec2 profSize = ImGui::CalcTextSize(profBuf);
+					const float boxW = (textSize.x > profSize.x) ? textSize.x : profSize.x;
+					const float boxH = textSize.y + profSize.y + 4.0f;
 					ImVec2 badgePos(contentPos.x + 10.0f, contentPos.y + 8.0f);
 					gameDl->AddRectFilled(
 						ImVec2(badgePos.x - 5.0f, badgePos.y - 3.0f),
-						ImVec2(badgePos.x + textSize.x + 5.0f, badgePos.y + textSize.y + 3.0f),
+						ImVec2(badgePos.x + boxW + 5.0f, badgePos.y + boxH + 3.0f),
 						IM_COL32(15, 17, 22, 200),
 						4.0f
 					);
 					ImU32 col = (fps >= 58.0f) ? IM_COL32(80, 235, 110, 255) : ((fps >= 30.0f) ? IM_COL32(255, 205, 70, 255) : IM_COL32(255, 85, 85, 255));
 					gameDl->AddText(badgePos, col, fpsBuf);
+					gameDl->AddText(ImVec2(badgePos.x, badgePos.y + textSize.y + 2.0f), IM_COL32(200, 215, 235, 240), profBuf);
 				}
 
 				bool playBtnHovered = false;

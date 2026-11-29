@@ -110,14 +110,6 @@ namespace HEIN
         }
     }
 
-    void SceneManager::EnsureSpriteBatch(ID3D11DeviceContext* context)
-    {
-        if (!m_spriteBatch && context)
-        {
-            m_spriteBatch = std::make_unique<DirectX::SpriteBatch>(context);
-        }
-    }
-
     void SceneManager::EnsureFont(ID3D11Device* device)
     {
         if (!device) return;
@@ -1018,9 +1010,10 @@ namespace HEIN
         }
     }
 
-    void SceneManager::RenderLoadingBar(GameContext& /*context*/, const D3D11_VIEWPORT& vp, float alpha)
+    void SceneManager::RenderLoadingBar(GameContext& context, const D3D11_VIEWPORT& vp, float alpha)
     {
-        if (!m_currentTransitionDesc.showLoadingBar || !m_whiteTextureSRV || !m_spriteBatch) return;
+        DirectX::SpriteBatch* spriteBatch = context.spriteBatch;
+        if (!m_currentTransitionDesc.showLoadingBar || !m_whiteTextureSRV || !spriteBatch) return;
 
         float uiScale = std::min(vp.Width / 1280.0f, vp.Height / 720.0f);
 
@@ -1055,7 +1048,7 @@ namespace HEIN
             r.top = static_cast<LONG>(y);
             r.right = static_cast<LONG>(std::max(x + 1.0f, x + w));
             r.bottom = static_cast<LONG>(std::max(y + 1.0f, y + h));
-            m_spriteBatch->Draw(m_whiteTextureSRV.Get(), r, nullptr, col);
+            spriteBatch->Draw(m_whiteTextureSRV.Get(), r, nullptr, col);
         };
 
         // Determine orientation primary axes
@@ -1132,7 +1125,7 @@ namespace HEIN
                 RECT r = { static_cast<LONG>(trackX), static_cast<LONG>(trackY),
                            static_cast<LONG>(trackX + (isHorizontal ? length : thickness)),
                            static_cast<LONG>(trackY + (isHorizontal ? thickness : length)) };
-                m_spriteBatch->Draw(m_barTrackSRV.Get(), r, nullptr, trackCol);
+                spriteBatch->Draw(m_barTrackSRV.Get(), r, nullptr, trackCol);
             }
             else
             {
@@ -1171,7 +1164,7 @@ namespace HEIN
                 {
                     RECT r = { static_cast<LONG>(fillX), static_cast<LONG>(fillY),
                                static_cast<LONG>(fillX + fillW), static_cast<LONG>(fillY + fillH) };
-                    m_spriteBatch->Draw(m_barFillSRV.Get(), r, nullptr, fillCol);
+                    spriteBatch->Draw(m_barFillSRV.Get(), r, nullptr, fillCol);
                 }
                 else
                 {
@@ -1219,7 +1212,7 @@ namespace HEIN
                     {
                         RECT r = { static_cast<LONG>(needleX - needleThick * 0.5f), static_cast<LONG>(anchorY - needleLen * 0.5f),
                                    static_cast<LONG>(needleX + needleThick * 0.5f), static_cast<LONG>(anchorY + needleLen * 0.5f) };
-                        m_spriteBatch->Draw(m_barNeedleSRV.Get(), r, nullptr, needleCol);
+                        spriteBatch->Draw(m_barNeedleSRV.Get(), r, nullptr, needleCol);
                     }
                     else
                     {
@@ -1238,7 +1231,7 @@ namespace HEIN
                     {
                         RECT r = { static_cast<LONG>(anchorX - needleLen * 0.5f), static_cast<LONG>(needleY - needleThick * 0.5f),
                                    static_cast<LONG>(anchorX + needleLen * 0.5f), static_cast<LONG>(needleY + needleThick * 0.5f) };
-                        m_spriteBatch->Draw(m_barNeedleSRV.Get(), r, nullptr, needleCol);
+                        spriteBatch->Draw(m_barNeedleSRV.Get(), r, nullptr, needleCol);
                     }
                     else
                     {
@@ -1265,13 +1258,14 @@ namespace HEIN
             }
 
             float percentScale = m_currentTransitionDesc.percentageFontSize * m_currentTransitionDesc.fontSize * uiScale;
-            m_spriteFont->DrawString(m_spriteBatch.get(), pBuf, DirectX::SimpleMath::Vector2(textX, textY), textCol, 0.0f, DirectX::SimpleMath::Vector2::Zero, percentScale);
+            m_spriteFont->DrawString(spriteBatch, pBuf, DirectX::SimpleMath::Vector2(textX, textY), textCol, 0.0f, DirectX::SimpleMath::Vector2::Zero, percentScale);
         }
     }
 
-    void SceneManager::RenderTips(GameContext& /*context*/, const D3D11_VIEWPORT& vp, float alpha)
+    void SceneManager::RenderTips(GameContext& context, const D3D11_VIEWPORT& vp, float alpha)
     {
-        if (!m_currentTransitionDesc.showTips || m_currentTransitionDesc.tips.empty() || !m_spriteFont || !m_spriteBatch) return;
+        DirectX::SpriteBatch* spriteBatch = context.spriteBatch;
+        if (!m_currentTransitionDesc.showTips || m_currentTransitionDesc.tips.empty() || !m_spriteFont || !spriteBatch) return;
 
         float uiScale = std::min(vp.Width / 1280.0f, vp.Height / 720.0f);
 
@@ -1289,7 +1283,7 @@ namespace HEIN
         float titleY = std::floor(baseY + m_currentTransitionDesc.tipTitleOffset.y * uiScale + 0.5f);
         DirectX::SimpleMath::Vector4 titleCol = m_currentTransitionDesc.tipTitleColor;
         titleCol.w *= alpha;
-        m_spriteFont->DrawString(m_spriteBatch.get(), tip.title.c_str(), DirectX::SimpleMath::Vector2(titleX, titleY), titleCol, 0.0f, DirectX::SimpleMath::Vector2::Zero, titleScale);
+        m_spriteFont->DrawString(spriteBatch, tip.title.c_str(), DirectX::SimpleMath::Vector2(titleX, titleY), titleCol, 0.0f, DirectX::SimpleMath::Vector2::Zero, titleScale);
 
         // Render Configurable Divider Line
         if (m_currentTransitionDesc.showTipLine && m_whiteTextureSRV)
@@ -1307,7 +1301,7 @@ namespace HEIN
 
             DirectX::SimpleMath::Vector4 lineCol = m_currentTransitionDesc.tipLineColor;
             lineCol.w *= alpha;
-            m_spriteBatch->Draw(m_whiteTextureSRV.Get(), lineRect, nullptr, lineCol);
+            spriteBatch->Draw(m_whiteTextureSRV.Get(), lineRect, nullptr, lineCol);
         }
 
         // Render Tip Explain (Description)
@@ -1315,7 +1309,7 @@ namespace HEIN
         float descY = std::floor(baseY + m_currentTransitionDesc.tipDescOffset.y * uiScale + 0.5f);
         DirectX::SimpleMath::Vector4 descCol = m_currentTransitionDesc.tipDescColor;
         descCol.w *= alpha;
-        m_spriteFont->DrawString(m_spriteBatch.get(), tip.description.c_str(), DirectX::SimpleMath::Vector2(descX, descY), descCol, 0.0f, DirectX::SimpleMath::Vector2::Zero, descScale);
+        m_spriteFont->DrawString(spriteBatch, tip.description.c_str(), DirectX::SimpleMath::Vector2(descX, descY), descCol, 0.0f, DirectX::SimpleMath::Vector2::Zero, descScale);
     }
 
     void SceneManager::Render(GameContext& context)
@@ -1357,7 +1351,6 @@ namespace HEIN
         if (!device || !d3dContext) return;
 
         EnsureWhiteTexture(device);
-        EnsureSpriteBatch(d3dContext);
         EnsureFont(device);
 
         if (!m_currentTransitionDesc.texturePath.empty())
@@ -1421,14 +1414,14 @@ namespace HEIN
             pSourceRect = &sourceRect;
         }
 
-        if (m_spriteBatch)
+        if (DirectX::SpriteBatch* spriteBatch = context.spriteBatch)
         {
-            m_spriteBatch->Begin(DirectX::SpriteSortMode_Deferred, context.commonStates.NonPremultiplied());
+            spriteBatch->Begin(DirectX::SpriteSortMode_Deferred, context.commonStates.NonPremultiplied());
 
             // Draw background overlay
             if (drawSRV)
             {
-                m_spriteBatch->Draw(drawSRV, destRect, pSourceRect, drawColor);
+                spriteBatch->Draw(drawSRV, destRect, pSourceRect, drawColor);
             }
 
             // Draw Elden Ring Loading Bar
@@ -1437,7 +1430,7 @@ namespace HEIN
             // Draw Lore / Gameplay Tips
             RenderTips(context, targetViewport, m_transitionAlpha);
 
-            m_spriteBatch->End();
+            spriteBatch->End();
 
             // Restore D3D11 pipeline states after SpriteBatch
             d3dContext->OMSetBlendState(context.commonStates.Opaque(), nullptr, 0xFFFFFFFF);

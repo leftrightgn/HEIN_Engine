@@ -8,6 +8,7 @@
 namespace HEIN
 {
 	class ColliderComponent;
+	class ICollisionShapeProvider;
 	class LightComponent;
 	class FogComponent;
 	class StaticModelComponent;
@@ -25,7 +26,7 @@ namespace HEIN
 		TerrainComponent* terrain = nullptr;
 		ParticleComponent* particle = nullptr;
 		LightComponent* light = nullptr;
-		std::vector<ColliderComponent*> colliders;
+		std::vector<ICollisionShapeProvider*> shapeProviders;
 		float sqDistToCam = 0.0f;
 		bool isGhost = false;
 		bool canCull = false;
@@ -135,6 +136,11 @@ namespace HEIN
 		Actor* GetActorByName(const std::wstring& name);
 		Actor* GetFirstActorByType(ActorType type) const;
 		std::vector<Actor*> GetActorsByType(ActorType type) const;
+
+		void BeginFrameTickAll(float deltaTime);
+		void UpdatePhaseAll(TickPhase phase);
+		void EvaluateAnimationsAll();
+		void LateUpdatePhaseAll(TickPhase phase, float deltaTime);
 
 		void UpdateAll(float deltaTime);
 

@@ -68,6 +68,8 @@ namespace DX
         UINT                    GetBackBufferCount() const noexcept     { return m_backBufferCount; }
         DXGI_COLOR_SPACE_TYPE   GetColorSpace() const noexcept          { return m_colorSpace; }
         unsigned int            GetDeviceOptions() const noexcept       { return m_options; }
+        const char*             GetAdapterName() const noexcept         { return m_adapterName; }
+        bool                    IsTearingAllowed() const noexcept       { return (m_options & c_AllowTearing) != 0u; }
 
         // Performance events
         void PIXBeginEvent(_In_z_ const wchar_t* name)
@@ -120,6 +122,7 @@ namespace DX
         // DeviceResources options (see flags above)
         unsigned int                                    m_options;
         bool                                            m_uncappedFPS;
+        char                                            m_adapterName[128] = "Unknown GPU";
 
         // The IDeviceNotify can be held directly as it owns the DeviceResources.
         IDeviceNotify*                                  m_deviceNotify;

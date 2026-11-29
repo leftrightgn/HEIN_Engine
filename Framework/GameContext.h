@@ -8,11 +8,13 @@
 //--------------------------------------------------------------------------------------
 #pragma once
 
-#include "Common/DeviceResources.h"
-#include "Common/EventManager.h"
-#include "Common/StepTimer.h"
-#include "DebugingTools/DebugCollisionRenderer.h"
-#include "DebugingTools/DebugRenderer.h"
+#include "../Common/DeviceResources.h"
+#include "../Common/EventManager.h"
+#include "../Common/StepTimer.h"
+#include "../Common/EngineTypes.h"
+#include "../DebugingTools/DebugCollisionRenderer.h"
+#include "../DebugingTools/DebugRenderer.h"
+#include "SpriteBatch.h"
 
 namespace HEIN { 
 	struct CachedLightingEnvironment;
@@ -53,6 +55,9 @@ struct GameContext
 
 	/// @brief Common states
 	DirectX::CommonStates& commonStates;
+
+	/// @brief Shared 2D SpriteBatch owned by Game so UI components never allocate duplicates.
+	DirectX::SpriteBatch* spriteBatch = nullptr;
 
 
 	/// @brief Current mouse state
@@ -102,11 +107,40 @@ struct GameContext
 	/// @brief Whether Game View has captured input focus in editor play mode
 	bool isGameViewFocused = false;
 	/// @brief Currently controlled or active camera-viewer ActorID for HUD and targeting
-	uint32_t activeViewerActorID = 0;
+	HEIN::ActorID activeViewerActorID = HEIN::INVALID_ACTOR_ID;
 	/// @brief Editor-only selected ActorID whose ScreenSpace HUD is previewed in Game View
-	uint32_t previewHudActorID = 0;
+	HEIN::ActorID previewHudActorID = HEIN::INVALID_ACTOR_ID;
 	bool showAllCharacterHudsInEditor = false;
 	/// @brief Set by any editor panel/studio to trigger an immediate scene save on this frame
 	bool requestQuickSaveScene = false;
+
+	/// @brief Exponentially smoothed per-phase CPU/Present timings in milliseconds
+	struct FrameTimingStats
+	{
+		float updateMs = 0.0f;
+		float simActorMs = 0.0f;
+		float simPhysMoveMs = 0.0f;
+		float simLateIKMs = 0.0f;
+		float simPhysColMs = 0.0f;
+		float sceneRenderMs = 0.0f;
+		float renderSkinMs = 0.0f;
+		float renderShadowMs = 0.0f;
+		float renderMainMs = 0.0f;
+		float imguiMs = 0.0f;
+		float presentMs = 0.0f;
+		float gpuTotalMs = 0.0f;
+		float gpuShadowMs = 0.0f;
+		float gpuDepthMs = 0.0f;
+		float gpu3DMs = 0.0f;
+		float gpuPostMs = 0.0f;
+		float gpu2DMs = 0.0f;
+
+		static void SmoothSample(float& dst, double sampleMs) noexcept
+		{
+			const float s = static_cast<float>(sampleMs);
+			dst = (dst <= 0.0001f) ? s : (dst * 0.90f + s * 0.10f);
+		}
+	};
+	FrameTimingStats frameTimings = {};
 };
 

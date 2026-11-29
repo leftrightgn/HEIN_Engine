@@ -353,12 +353,6 @@ void HEIN::UIButtonComponent::Initialize(GameContext& gameContext, const wchar_t
     if (pressedTex) m_pressedTexPath = pressedTex;
 
     ID3D11Device* device = gameContext.deviceResources.GetD3DDevice();
-    ID3D11DeviceContext* context = gameContext.deviceResources.GetD3DDeviceContext();
-
-    if (!m_spriteBatch)
-    {
-        m_spriteBatch = std::make_unique<DirectX::SpriteBatch>(context);
-    }
 
     auto loadTexture = [device](const std::wstring& path, Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>& srv)
     {
@@ -610,9 +604,10 @@ void HEIN::UIButtonComponent::Draw(GameContext& gameContext, const DirectX::Simp
     float renderSizeY = m_size.y * m_lastScaleY;
 
     ID3D11Device* device = gameContext.deviceResources.GetD3DDevice();
+    DirectX::SpriteBatch* spriteBatch = gameContext.spriteBatch;
 
     // Texture Pass: custom textures only when assigned or explicitly requested
-    if ((m_elementType == UIElementType::Button || m_elementType == UIElementType::Image) && m_spriteBatch)
+    if ((m_elementType == UIElementType::Button || m_elementType == UIElementType::Image) && spriteBatch)
     {
         ID3D11ShaderResourceView* textureToDraw = m_normalTexture.Get();
 
@@ -635,15 +630,15 @@ void HEIN::UIButtonComponent::Draw(GameContext& gameContext, const DirectX::Simp
             DirectX::SimpleMath::Vector4 tint = m_tintColor;
 
             gameContext.deviceResources.GetD3DDeviceContext()->OMSetDepthStencilState(gameContext.commonStates.DepthNone(), 0);
-            m_spriteBatch->Begin(DirectX::SpriteSortMode_Deferred, gameContext.commonStates.NonPremultiplied());
-            m_spriteBatch->Draw(textureToDraw, drawRect, nullptr, tint);
-            m_spriteBatch->End();
+            spriteBatch->Begin(DirectX::SpriteSortMode_Deferred, gameContext.commonStates.NonPremultiplied());
+            spriteBatch->Draw(textureToDraw, drawRect, nullptr, tint);
+            spriteBatch->End();
             gameContext.deviceResources.GetD3DDeviceContext()->OMSetDepthStencilState(gameContext.commonStates.DepthDefault(), 0);
         }
     }
 
     // Elden Ring Light-Up Horizontal Beam Pass
-    if (m_elementType == UIElementType::Button && m_useEldenStyle && m_hoverProgress > 0.001f && m_spriteBatch)
+    if (m_elementType == UIElementType::Button && m_useEldenStyle && m_hoverProgress > 0.001f && spriteBatch)
     {
         auto flareTex = GetOrCreateEldenGlowTexture(device);
         if (flareTex)
@@ -669,9 +664,9 @@ void HEIN::UIButtonComponent::Draw(GameContext& gameContext, const DirectX::Simp
             flareColor.w *= std::clamp(m_hoverProgress * pulse, 0.0f, 1.0f);
 
             gameContext.deviceResources.GetD3DDeviceContext()->OMSetDepthStencilState(gameContext.commonStates.DepthNone(), 0);
-            m_spriteBatch->Begin(DirectX::SpriteSortMode_Deferred, gameContext.commonStates.NonPremultiplied());
-            m_spriteBatch->Draw(flareTex.Get(), flareRect, nullptr, flareColor);
-            m_spriteBatch->End();
+            spriteBatch->Begin(DirectX::SpriteSortMode_Deferred, gameContext.commonStates.NonPremultiplied());
+            spriteBatch->Draw(flareTex.Get(), flareRect, nullptr, flareColor);
+            spriteBatch->End();
             gameContext.deviceResources.GetD3DDeviceContext()->OMSetDepthStencilState(gameContext.commonStates.DepthDefault(), 0);
         }
     }
@@ -687,7 +682,7 @@ void HEIN::UIButtonComponent::Draw(GameContext& gameContext, const DirectX::Simp
             activeTextColor = DirectX::SimpleMath::Vector4::Lerp(m_normalTextColor, m_hoverTextColor, m_hoverProgress);
         }
 
-        if (m_spriteFont && m_spriteBatch)
+        if (m_spriteFont && spriteBatch)
         {
             std::wstring wtext = StringUtils::ToWString(m_text);
 
@@ -721,10 +716,10 @@ void HEIN::UIButtonComponent::Draw(GameContext& gameContext, const DirectX::Simp
             float pulse = 0.88f + 0.12f * std::sin(m_animTime * 3.5f);
 
             gameContext.deviceResources.GetD3DDeviceContext()->OMSetDepthStencilState(gameContext.commonStates.DepthNone(), 0);
-            m_spriteBatch->Begin(DirectX::SpriteSortMode_Deferred, gameContext.commonStates.NonPremultiplied());
+            spriteBatch->Begin(DirectX::SpriteSortMode_Deferred, gameContext.commonStates.NonPremultiplied());
 
             // Soft shadow pass behind text
-            m_spriteFont->DrawString(m_spriteBatch.get(), wtext.c_str(),
+            m_spriteFont->DrawString(spriteBatch, wtext.c_str(),
                 DirectX::SimpleMath::Vector2(textPos.x + shadowOff, textPos.y + shadowOff),
                 shadowCol, 0.0f, DirectX::SimpleMath::Vector2::Zero, fontScale);
 
@@ -735,16 +730,16 @@ void HEIN::UIButtonComponent::Draw(GameContext& gameContext, const DirectX::Simp
                 glowPassColor.w *= (0.28f * m_hoverProgress * pulse);
 
                 float bloomSpread = std::max(1.0f, std::floor(1.0f * uiScale + 0.5f));
-                m_spriteFont->DrawString(m_spriteBatch.get(), wtext.c_str(),
+                m_spriteFont->DrawString(spriteBatch, wtext.c_str(),
                     DirectX::SimpleMath::Vector2(textPos.x - bloomSpread, textPos.y),
                     glowPassColor, 0.0f, DirectX::SimpleMath::Vector2::Zero, fontScale);
-                m_spriteFont->DrawString(m_spriteBatch.get(), wtext.c_str(),
+                m_spriteFont->DrawString(spriteBatch, wtext.c_str(),
                     DirectX::SimpleMath::Vector2(textPos.x + bloomSpread, textPos.y),
                     glowPassColor, 0.0f, DirectX::SimpleMath::Vector2::Zero, fontScale);
-                m_spriteFont->DrawString(m_spriteBatch.get(), wtext.c_str(),
+                m_spriteFont->DrawString(spriteBatch, wtext.c_str(),
                     DirectX::SimpleMath::Vector2(textPos.x, textPos.y - bloomSpread),
                     glowPassColor, 0.0f, DirectX::SimpleMath::Vector2::Zero, fontScale);
-                m_spriteFont->DrawString(m_spriteBatch.get(), wtext.c_str(),
+                m_spriteFont->DrawString(spriteBatch, wtext.c_str(),
                     DirectX::SimpleMath::Vector2(textPos.x, textPos.y + bloomSpread),
                     glowPassColor, 0.0f, DirectX::SimpleMath::Vector2::Zero, fontScale);
 
@@ -769,21 +764,21 @@ void HEIN::UIButtonComponent::Draw(GameContext& gameContext, const DirectX::Simp
                         DirectX::SimpleMath::Vector4 dGlow = m_glowColor;
                         dGlow.w *= (0.35f * m_hoverProgress * pulse);
                         DirectX::SimpleMath::Vector2 dGlowScale(diamondSide * 1.5f, diamondSide * 1.5f);
-                        m_spriteBatch->Draw(whiteTex.Get(), leftMarkerPos, nullptr, dGlow, 0.785398f, dOrigin, dGlowScale);
-                        m_spriteBatch->Draw(whiteTex.Get(), rightMarkerPos, nullptr, dGlow, 0.785398f, dOrigin, dGlowScale);
+                        spriteBatch->Draw(whiteTex.Get(), leftMarkerPos, nullptr, dGlow, 0.785398f, dOrigin, dGlowScale);
+                        spriteBatch->Draw(whiteTex.Get(), rightMarkerPos, nullptr, dGlow, 0.785398f, dOrigin, dGlowScale);
 
                         // Sharp diamond core
-                        m_spriteBatch->Draw(whiteTex.Get(), leftMarkerPos, nullptr, diamondColor, 0.785398f, dOrigin, dScale);
-                        m_spriteBatch->Draw(whiteTex.Get(), rightMarkerPos, nullptr, diamondColor, 0.785398f, dOrigin, dScale);
+                        spriteBatch->Draw(whiteTex.Get(), leftMarkerPos, nullptr, diamondColor, 0.785398f, dOrigin, dScale);
+                        spriteBatch->Draw(whiteTex.Get(), rightMarkerPos, nullptr, diamondColor, 0.785398f, dOrigin, dScale);
                     }
                 }
             }
 
             // Razor-sharp foreground text
-            m_spriteFont->DrawString(m_spriteBatch.get(), wtext.c_str(),
+            m_spriteFont->DrawString(spriteBatch, wtext.c_str(),
                 textPos, activeTextColor, 0.0f, DirectX::SimpleMath::Vector2::Zero, fontScale);
 
-            m_spriteBatch->End();
+            spriteBatch->End();
             gameContext.deviceResources.GetD3DDeviceContext()->OMSetDepthStencilState(gameContext.commonStates.DepthDefault(), 0);
         }
         else
@@ -1204,7 +1199,7 @@ void HEIN::UIButtonComponent::OnInspectorGUI(GameContext& gameContext)
                     if (m_owner && ImGui::Button("+ Attach SoundComponent with UI Button Preset"))
                     {
                         soundComp = m_owner->AddComponent<SoundComponent>();
-                        soundComp->ApplyUIButtonPreset();
+                        soundComp->ApplyPreset("UIButton");
                         soundComp->Start();
                     }
                 }

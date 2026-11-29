@@ -141,6 +141,9 @@ private:
     /// @brief Common states
     std::unique_ptr<DirectX::CommonStates> m_states;
 
+    /// @brief Shared 2D SpriteBatch passed to all UI components via GameContext
+    std::unique_ptr<DirectX::SpriteBatch> m_sharedSpriteBatch;
+
     /// @brief Game context
     std::optional<GameContext> m_gameContext;
 

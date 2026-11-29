@@ -1567,6 +1567,20 @@ namespace HEIN
 					computePipelineBound = false;
 					if (binding.mesh && binding.mesh != lastLegacyMesh && m_cbMatrices)
 					{
+						// Lazily allocate the 16 KB bone palette CB only if legacy VS skinning is actually invoked.
+						if (!m_cbBonePalette)
+						{
+							if (ID3D11Device* dev = gameContext.deviceResources.GetD3DDevice())
+							{
+								D3D11_BUFFER_DESC boneDesc = {};
+								boneDesc.Usage = D3D11_USAGE_DYNAMIC;
+								boneDesc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+								boneDesc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+								boneDesc.ByteWidth = sizeof(CB_BonePalette);
+								dev->CreateBuffer(&boneDesc, nullptr, m_cbBonePalette.ReleaseAndGetAddressOf());
+							}
+						}
+
 						D3D11_MAPPED_SUBRESOURCE mapped;
 						if (SUCCEEDED(context->Map(m_cbMatrices.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
 						{
@@ -1574,13 +1588,18 @@ namespace HEIN
 							cb->World = XMMatrixTranspose(world);
 							cb->WorldViewProj = XMMatrixTranspose(world * view * proj);
 							cb->LightViewProj = XMMatrixTranspose(lightVP);
+							context->Unmap(m_cbMatrices.Get(), 0);
+						}
+						if (m_cbBonePalette && SUCCEEDED(context->Map(m_cbBonePalette.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
+						{
+							CB_BonePalette* boneCb = static_cast<CB_BonePalette*>(mapped.pData);
 							DirectX::XMMATRIX legacyBones[256];
 							PopulateMeshBonePalette(*binding.mesh, legacyBones);
 							for (size_t i = 0; i < 256; ++i)
 							{
-								cb->BoneTransforms[i] = legacyBones[i];
+								boneCb->BoneTransforms[i] = legacyBones[i];
 							}
-							context->Unmap(m_cbMatrices.Get(), 0);
+							context->Unmap(m_cbBonePalette.Get(), 0);
 						}
 						lastLegacyMesh = binding.mesh;
 					}
@@ -1594,6 +1613,10 @@ namespace HEIN
 					context->VSSetShader(m_vertexShader.Get(), nullptr, 0);
 					context->PSSetShader(m_pixelShader.Get(), nullptr, 0);
 					context->VSSetConstantBuffers(0, 1, m_cbMatrices.GetAddressOf());
+					if (m_cbBonePalette)
+					{
+						context->VSSetConstantBuffers(2, 1, m_cbBonePalette.GetAddressOf());
+					}
 					context->PSSetConstantBuffers(1, 1, m_cbLighting.GetAddressOf());
 					ID3D11SamplerState* mySamplers[] = { m_samplerState.Get() };
 					context->PSSetSamplers(0, 1, mySamplers);
@@ -1741,6 +1764,20 @@ namespace HEIN
 				computePipelineBound = false;
 				if (binding.mesh && binding.mesh != lastLegacyMesh && m_cbMatrices)
 				{
+					if (!m_cbBonePalette)
+					{
+						ID3D11Device* dev = gameContext.deviceResources.GetD3DDevice();
+						if (dev)
+						{
+							D3D11_BUFFER_DESC boneDesc = {};
+							boneDesc.Usage = D3D11_USAGE_DYNAMIC;
+							boneDesc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+							boneDesc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+							boneDesc.ByteWidth = sizeof(CB_BonePalette);
+							dev->CreateBuffer(&boneDesc, nullptr, m_cbBonePalette.ReleaseAndGetAddressOf());
+						}
+					}
+
 					D3D11_MAPPED_SUBRESOURCE mapped;
 					if (SUCCEEDED(context->Map(m_cbMatrices.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
 					{
@@ -1748,13 +1785,18 @@ namespace HEIN
 						cb->WorldViewProj = XMMatrixTranspose(worldMatrix * lightViewProj);
 						cb->World = DirectX::XMMatrixIdentity();
 						cb->LightViewProj = DirectX::XMMatrixIdentity();
+						context->Unmap(m_cbMatrices.Get(), 0);
+					}
+					if (m_cbBonePalette && SUCCEEDED(context->Map(m_cbBonePalette.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
+					{
+						CB_BonePalette* boneCb = static_cast<CB_BonePalette*>(mapped.pData);
 						DirectX::XMMATRIX legacyBones[256];
 						PopulateMeshBonePalette(*binding.mesh, legacyBones);
 						for (size_t i = 0; i < 256; ++i)
 						{
-							cb->BoneTransforms[i] = legacyBones[i];
+							boneCb->BoneTransforms[i] = legacyBones[i];
 						}
-						context->Unmap(m_cbMatrices.Get(), 0);
+						context->Unmap(m_cbBonePalette.Get(), 0);
 					}
 					lastLegacyMesh = binding.mesh;
 				}
@@ -1773,6 +1815,10 @@ namespace HEIN
 				context->IASetInputLayout(m_inputLayout.Get());
 				context->VSSetShader(m_vertexShader.Get(), nullptr, 0);
 				context->PSSetShader(nullptr, nullptr, 0); // DEPTH ONLY PASS
+				if (m_cbBonePalette)
+				{
+					context->VSSetConstantBuffers(2, 1, m_cbBonePalette.GetAddressOf());
+				}
 				context->VSSetConstantBuffers(0, 1, m_cbMatrices.GetAddressOf());
 			}
 
@@ -1856,6 +1902,33 @@ namespace HEIN
 		DirectX::SimpleMath::Matrix finalWorldMatrix = boneMatrix * actorWorldMatrix;
 
 		return finalWorldMatrix;
+	}
+
+	DirectX::SimpleMath::Vector3 SkinnedModelComponent::GetPoseBoneWorldPosition(
+		int boneIndex,
+		const DirectX::SimpleMath::Matrix& actorWorld
+	) const
+	{
+		if (!m_model || !m_drawBones || boneIndex < 0 || static_cast<size_t>(boneIndex) >= m_model->bones.size())
+		{
+			return DirectX::SimpleMath::Vector3::Zero;
+		}
+		const DirectX::SimpleMath::Matrix boneMatrix = m_drawBones[boneIndex];
+		const DirectX::SimpleMath::Matrix finalWorldMatrix = boneMatrix * actorWorld;
+		return finalWorldMatrix.Translation();
+	}
+
+	DirectX::SimpleMath::Matrix SkinnedModelComponent::GetPoseBoneWorldMatrix(
+		int boneIndex,
+		const DirectX::SimpleMath::Matrix& actorWorld
+	) const
+	{
+		if (!m_model || !m_drawBones || boneIndex < 0 || static_cast<size_t>(boneIndex) >= m_model->bones.size())
+		{
+			return DirectX::SimpleMath::Matrix::Identity;
+		}
+		const DirectX::SimpleMath::Matrix boneMatrix = m_drawBones[boneIndex];
+		return boneMatrix * actorWorld;
 	}
 
 	void SkinnedModelComponent::RefreshSkeletonProfileFromModel()

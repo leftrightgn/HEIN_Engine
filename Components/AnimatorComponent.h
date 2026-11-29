@@ -63,6 +63,13 @@ namespace HEIN
 		float targetWeight = 0.0f;
 		float blendSpeed = 6.0f;
 		double playbackTime = 0.0;
+		DX::AnimationSDKMESH* prevClip = nullptr;
+		double prevPlaybackTime = 0.0;
+		bool prevLooping = true;
+		bool prevFreezePlayback = false;
+		double prevFrozenTime = 0.0;
+		float clipBlendTimer = 0.0f;
+		float clipBlendDuration = 0.0f;
 		std::vector<BoneRotationOffset> boneOffsets;
 	};
 
@@ -129,6 +136,7 @@ namespace HEIN
 		AnimationPose m_additiveRefPose;
 		AnimationPose m_additiveDeltaPose;
 		AnimationPose m_poseLayerSamplePose;
+		AnimationPose m_poseLayerPrevPose;
 		AnimationPose m_poseLayerRefPose;
 		AnimationPose m_poseLayerDeltaPose;
 		AnimationPose m_finalPose;
@@ -186,10 +194,12 @@ namespace HEIN
 		std::vector<StancePoseProfile> m_stanceProfiles;
 		std::string m_activeStanceProfileId;
 		bool m_stanceSuppressed = false;
+		bool m_keepStanceInAction = false;
 		StancePreviewMode m_stancePreviewMode = StancePreviewMode::Auto;
 		float m_smoothedWalkAlpha = 0.0f;
 		float m_smoothedRunAlpha = 0.0f;
 		float m_smoothedMeshSpaceWeight = 0.0f;
+		int m_stanceBand = 0;
 		BoneMaskAsset m_stanceIdleMask;
 		BoneMaskAsset m_stanceWalkMask;
 		BoneMaskAsset m_stanceRunMask;
@@ -201,6 +211,8 @@ namespace HEIN
 		HumanoidBone m_cachedStanceRuleBone = HumanoidBone::Hips;
 		size_t m_cachedStanceMaskBoneCount = 0;
 		size_t m_cachedStanceRuleBoneCount = 0;
+		bool m_cachedStanceFeatherSpine = false;
+		bool m_cachedStanceRuleFeatherSpine = false;
 		bool m_hasSmoothedStanceMask = false;
 
 #if HEIN_WITH_EDITOR
@@ -241,6 +253,7 @@ namespace HEIN
 			BoneMaskAsset stanceMask;
 			HumanoidBone cachedMaskBone = HumanoidBone::Hips;
 			size_t cachedMaskBoneCount = 0;
+			bool cachedFeatherSpine = false;
 		};
 		AnimationStudioState m_studio;
 
@@ -265,13 +278,21 @@ namespace HEIN
 		void UpdateStanceLayer(float deltaTime, bool snapImmediate);
 		void EvaluateAnimationInternal(float deltaTime, bool snapStance);
 
-		void LoadAnimationInternal(const std::string& name, const wchar_t* animPath, bool isBaseSetClip);
+		void LoadAnimationInternal(
+			const std::string& name,
+			const wchar_t* animPath,
+			bool isBaseSetClip,
+			bool deferSlotRebuild = false,
+			const std::shared_ptr<const SkeletonRetargeter>& sharedRetargeter = nullptr,
+			bool allowAutoRetarget = true
+		);
 		void RebuildClipSlots();
 		void CrossfadeAnimationInternal(DX::AnimationSDKMESH* requestedAnim, float duration, bool forceRestart);
 		DX::AnimationSDKMESH* FindAnimationWithPrefix(const std::string& name, std::string* outResolvedName = nullptr) const;
 		void ResizePoseBuffers(size_t boneCount);
 		void CaptureFinalPoseSnapshot(AnimationPose& outPose) const;
 		void BuildSubtreeMaskAsset(HumanoidBone splitBone, const std::string& maskAssetName, BoneMaskAsset& outMask) const;
+		void BuildStanceMaskAsset(HumanoidBone splitBone, bool featherSpine, const std::string& maskAssetName, BoneMaskAsset& outMask) const;
 		void RebuildOverlayMask(HumanoidBone splitBone);
 		bool ShouldLockAndExtractRootMotion(const DX::AnimationSDKMESH* anim) const;
 		DirectX::SimpleMath::Vector3 ExtractClipRootMotionDelta(
@@ -287,6 +308,7 @@ namespace HEIN
 		AnimatorComponent(Actor* owner);
 
 		void Update(float /*deltaTime*/) override {}
+		TickPhase GetTickPhase() const noexcept override { return TickPhase::Animation; }
 		void EvaluateAnimation(float deltaTime);
 		void EvaluateImmediate();
 		void DriveLocomotionImmediate(float deltaTime = 0.0f);
@@ -440,6 +462,8 @@ namespace HEIN
 		const std::string& GetActiveStanceId() const noexcept { return m_activeStanceProfileId; }
 		void SetStanceSuppressed(bool suppressed) noexcept { m_stanceSuppressed = suppressed; }
 		bool IsStanceSuppressed() const noexcept { return m_stanceSuppressed; }
+		void SetKeepStanceInAction(bool keep) noexcept { m_keepStanceInAction = keep; }
+		bool IsKeepingStanceInAction() const noexcept { return m_keepStanceInAction; }
 		void SetStancePreviewMode(StancePreviewMode mode) noexcept { m_stancePreviewMode = mode; }
 		StancePreviewMode GetStancePreviewMode() const noexcept { return m_stancePreviewMode; }
 		void AddOrUpdateStanceProfile(const StancePoseProfile& profile);

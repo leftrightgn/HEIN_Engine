@@ -174,6 +174,14 @@ void DeviceResources::CreateDeviceResources()
 
     ComPtr<IDXGIAdapter1> adapter;
     GetHardwareAdapter(adapter.GetAddressOf());
+    if (adapter)
+    {
+        DXGI_ADAPTER_DESC1 adapterDesc = {};
+        if (SUCCEEDED(adapter->GetDesc1(&adapterDesc)))
+        {
+            snprintf(m_adapterName, sizeof(m_adapterName), "%ls", adapterDesc.Description);
+        }
+    }
 
     // Create the Direct3D 11 API device object and a corresponding context.
     ComPtr<ID3D11Device> device;

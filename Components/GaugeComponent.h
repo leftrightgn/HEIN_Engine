@@ -242,7 +242,6 @@ namespace HEIN
         static constexpr float kMaxColorChannelValue = 255.0f;
         static constexpr UINT  kDefaultMaxAnisotropy = 16;
 
-        std::unique_ptr<DirectX::SpriteBatch> m_spriteBatch;
         Microsoft::WRL::ComPtr<ID3D11PixelShader> m_gaugePixelShader;
         Microsoft::WRL::ComPtr<ID3D11Buffer> m_gaugeCB;
         Microsoft::WRL::ComPtr<ID3D11SamplerState> m_gaugeSampler;
