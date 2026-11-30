@@ -22,6 +22,9 @@
     <ClCompile Include="Components\FoliageComponent.cpp">
       <Filter>Components</Filter>
     </ClCompile>
+    <ClCompile Include="Assets\AssetRegistry.cpp">
+      <Filter>Assets</Filter>
+    </ClCompile>
     <ClCompile Include="DebugingTools\EditorUtils.cpp">
       <Filter>DebugingTools</Filter>
     </ClCompile>
@@ -118,6 +121,12 @@
     </ClInclude>
     <ClInclude Include="Components\FoliageComponent.h">
       <Filter>Components</Filter>
+    </ClInclude>
+    <ClInclude Include="Assets\AssetTypes.h">
+      <Filter>Assets</Filter>
+    </ClInclude>
+    <ClInclude Include="Assets\AssetRegistry.h">
+      <Filter>Assets</Filter>
     </ClInclude>
     <ClInclude Include="DebugingTools\EditorUtils.h">
       <Filter>DebugingTools</Filter>
@@ -309,6 +318,9 @@
   <ItemGroup>
     <Filter Include="Animation">
       <UniqueIdentifier>{2a6b7318-8c4f-4d8e-9b41-4c2f9e8a1b30}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Assets">
+      <UniqueIdentifier>{7b4d9a21-5e32-4c88-9b7a-1d3e6f80c241}</UniqueIdentifier>
     </Filter>
     <Filter Include="DirectXTK_Utilities">
       <UniqueIdentifier>{c86a2feb-a710-4e0f-8e6f-fabd949787bc}</UniqueIdentifier>

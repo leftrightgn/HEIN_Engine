@@ -5,6 +5,7 @@
 #pragma once
 
 #include "GameContext.h"
+#include "Assets/AssetRegistry.h"
 #include "Common/DeviceResources.h"
 #include "Common/EventManager.h"
 #include "Common/InputManager.h"
@@ -165,4 +166,6 @@ private:
     /// @brief Process memory profiler
     HEIN::MemoryProfiler m_memoryProfiler;
 
+    /// @brief Central GUID-backed asset registry mounted on Resources/
+    HEIN::AssetRegistry m_assetRegistry;
 };

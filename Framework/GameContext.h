@@ -16,7 +16,8 @@
 #include "../DebugingTools/DebugRenderer.h"
 #include "SpriteBatch.h"
 
-namespace HEIN { 
+namespace HEIN
+{
 	struct CachedLightingEnvironment;
 	class CameraController; 
 	class InputManager;
@@ -24,6 +25,7 @@ namespace HEIN {
 	class SceneManager;
 	class ShadowSystem;
 	class ActorManager;
+	class AssetRegistry;
 	class PostProcessSystem;
 	class MemoryProfiler;
 }
@@ -88,6 +90,7 @@ struct GameContext
 	HEIN::SceneManager* sceneManager = nullptr;
 
 	HEIN::ActorManager* actorManager = nullptr;
+	HEIN::AssetRegistry* assetRegistry = nullptr;
 	HEIN::ShadowSystem* shadowSystem = nullptr;
 	const HEIN::CachedLightingEnvironment* lightingOverride = nullptr;
 	HEIN::PostProcessSystem* postProcessSystem = nullptr;
@@ -104,6 +107,7 @@ struct GameContext
 	bool enableFrustumCulling = true;
 	bool uncappedFPS = false;
 	bool showFPS = true;
+	bool showPerfWindow = false;
 	/// @brief Whether Game View has captured input focus in editor play mode
 	bool isGameViewFocused = false;
 	/// @brief Currently controlled or active camera-viewer ActorID for HUD and targeting

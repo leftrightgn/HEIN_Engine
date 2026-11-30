@@ -282,6 +282,8 @@
     <ClInclude Include="System\PostProcessSystem.h" />
     <ClInclude Include="System\SceneRenderer.h" />
     <ClInclude Include="System\AudioSystem.h" />
+    <ClInclude Include="Assets\AssetTypes.h" />
+    <ClInclude Include="Assets\AssetRegistry.h" />
     <ClInclude Include="DebugingTools\EditorUtils.h" />
     <ClInclude Include="Factory\ComponentFactory.h" />
     <ClInclude Include="pch.h" />
@@ -308,6 +310,7 @@
     <ClCompile Include="System\SceneRenderer.cpp" />
     <ClCompile Include="System\AudioSystem.cpp" />
     <ClCompile Include="Components\LightComponent.cpp" />
+    <ClCompile Include="Assets\AssetRegistry.cpp" />
     <ClCompile Include="DebugingTools\EditorUtils.cpp" />
     <ClCompile Include="pch.cpp">
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">Create</PrecompiledHeader>

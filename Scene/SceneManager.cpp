@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "SceneManager.h"
+#include "Assets/AssetRegistry.h"
 #include "Message/Messenger.h"
 #include "Components/SkinnedModelComponent.h"
 #include "Components/StaticModelComponent.h"
@@ -33,26 +34,9 @@ namespace
     {
         namespace fs = std::filesystem;
         std::error_code ec;
-        std::string target = "Resources/Data/SceneTransition.json";
-        if (!fs::exists("Resources", ec) && fs::exists("Dual/Resources", ec))
-        {
-            target = "Dual/Resources/Data/SceneTransition.json";
-        }
+        std::string target = HEIN::AssetRegistry::ResolveWritePath("Resources/Data/SceneTransition.json");
         fs::create_directories(fs::path(target).parent_path(), ec);
         return target;
-    }
-}
-
-namespace
-{
-    std::string WStringToUtf8(const std::wstring& wstr)
-    {
-        return HEIN::StringUtils::ToString(wstr);
-    }
-
-    std::wstring Utf8ToWString(const std::string& str)
-    {
-        return HEIN::StringUtils::ToWString(str);
     }
 }
 
@@ -219,28 +203,12 @@ namespace HEIN
         m_loadedTexturePath = path;
         m_textureDimensions = DirectX::SimpleMath::Vector2(0.0f, 0.0f);
 
-        std::vector<std::wstring> candidates = {
-            path,
-            L"Resources/" + path,
-            L"Dual/Resources/" + path,
-            L"../Dual/Resources/" + path
-        };
-
-        std::wstring clean = path;
-        if (clean.rfind(L"Dual/", 0) == 0)
-        {
-            candidates.push_back(clean.substr(5));
-        }
-
+        const std::wstring resolvedPath = AssetRegistry::ResolvePathW(path);
         Microsoft::WRL::ComPtr<ID3D11Resource> res;
-        HRESULT hr = E_FAIL;
-        for (const auto& candidate : candidates)
+        HRESULT hr = DirectX::CreateDDSTextureFromFile(device, resolvedPath.c_str(), res.ReleaseAndGetAddressOf(), m_transitionTextureSRV.ReleaseAndGetAddressOf());
+        if (FAILED(hr) && resolvedPath != path)
         {
-            hr = DirectX::CreateDDSTextureFromFile(device, candidate.c_str(), res.ReleaseAndGetAddressOf(), m_transitionTextureSRV.ReleaseAndGetAddressOf());
-            if (SUCCEEDED(hr))
-            {
-                break;
-            }
+            hr = DirectX::CreateDDSTextureFromFile(device, path.c_str(), res.ReleaseAndGetAddressOf(), m_transitionTextureSRV.ReleaseAndGetAddressOf());
         }
 
         if (SUCCEEDED(hr) && res)
@@ -263,17 +231,11 @@ namespace HEIN
         srv.Reset();
         loadedPath = path;
 
-        std::vector<std::wstring> candidates = {
-            path,
-            L"Resources/" + path,
-            L"Dual/Resources/" + path,
-            L"../Dual/Resources/" + path
-        };
-
-        for (const auto& candidate : candidates)
+        const std::wstring resolvedPath = AssetRegistry::ResolvePathW(path);
+        HRESULT hr = DirectX::CreateDDSTextureFromFile(device, resolvedPath.c_str(), nullptr, srv.ReleaseAndGetAddressOf());
+        if (FAILED(hr) && resolvedPath != path)
         {
-            HRESULT hr = DirectX::CreateDDSTextureFromFile(device, candidate.c_str(), nullptr, srv.ReleaseAndGetAddressOf());
-            if (SUCCEEDED(hr)) break;
+            DirectX::CreateDDSTextureFromFile(device, path.c_str(), nullptr, srv.ReleaseAndGetAddressOf());
         }
     }
 
@@ -412,20 +374,13 @@ namespace HEIN
 
     bool SceneManager::LoadTransitionConfig(const std::string& path)
     {
-        std::vector<std::string> candidates = {
-            path,
-            "Resources/Data/SceneTransition.json",
-            "Dual/Resources/Data/SceneTransition.json",
-            "../Dual/Resources/Data/SceneTransition.json"
-        };
-
-        std::ifstream file;
-        for (const auto& candidate : candidates)
+        const std::string resolvedPrimary = AssetRegistry::ResolvePath(path);
+        const std::string resolvedDefault = AssetRegistry::ResolvePath("Resources/Data/SceneTransition.json");
+        std::ifstream file(resolvedPrimary);
+        if (!file.is_open() && resolvedDefault != resolvedPrimary)
         {
-            file.open(candidate);
-            if (file.is_open()) break;
+            file.open(resolvedDefault);
         }
-
         if (!file.is_open()) return false;
 
         try
@@ -435,7 +390,7 @@ namespace HEIN
 
             if (j.contains("TexturePath"))
             {
-                m_defaultTransitionDesc.texturePath = Utf8ToWString(j["TexturePath"].get<std::string>());
+                m_defaultTransitionDesc.texturePath = HEIN::StringUtils::ToWString(j["TexturePath"].get<std::string>());
             }
             if (j.contains("FadeOutDuration")) m_defaultTransitionDesc.fadeOutDuration = j["FadeOutDuration"].get<float>();
             if (j.contains("MinLoadingHoldDuration"))
@@ -517,19 +472,19 @@ namespace HEIN
 
             if (j.contains("BarTrackTexturePath"))
             {
-                m_defaultTransitionDesc.barTrackTexturePath = Utf8ToWString(j["BarTrackTexturePath"].get<std::string>());
+                m_defaultTransitionDesc.barTrackTexturePath = HEIN::StringUtils::ToWString(j["BarTrackTexturePath"].get<std::string>());
             }
             if (j.contains("BarFillTexturePath"))
             {
-                m_defaultTransitionDesc.barFillTexturePath = Utf8ToWString(j["BarFillTexturePath"].get<std::string>());
+                m_defaultTransitionDesc.barFillTexturePath = HEIN::StringUtils::ToWString(j["BarFillTexturePath"].get<std::string>());
             }
             if (j.contains("BarNeedleTexturePath"))
             {
-                m_defaultTransitionDesc.barNeedleTexturePath = Utf8ToWString(j["BarNeedleTexturePath"].get<std::string>());
+                m_defaultTransitionDesc.barNeedleTexturePath = HEIN::StringUtils::ToWString(j["BarNeedleTexturePath"].get<std::string>());
             }
             if (j.contains("SpriteFontPath"))
             {
-                m_defaultTransitionDesc.spriteFontPath = Utf8ToWString(j["SpriteFontPath"].get<std::string>());
+                m_defaultTransitionDesc.spriteFontPath = HEIN::StringUtils::ToWString(j["SpriteFontPath"].get<std::string>());
                 if (!m_defaultTransitionDesc.spriteFontPath.empty() && !UIButtonComponent::DoesFontExist(m_defaultTransitionDesc.spriteFontPath))
                 {
                     m_defaultTransitionDesc.spriteFontPath = L"";
@@ -631,7 +586,7 @@ namespace HEIN
         try
         {
             nlohmann::json j;
-            j["TexturePath"] = WStringToUtf8(m_defaultTransitionDesc.texturePath);
+            j["TexturePath"] = HEIN::StringUtils::ToString(m_defaultTransitionDesc.texturePath);
             j["FadeOutDuration"] = m_defaultTransitionDesc.fadeOutDuration;
             j["MinLoadingHoldDuration"] = m_defaultTransitionDesc.minLoadingHoldDuration;
             j["HoldDuration"] = m_defaultTransitionDesc.minLoadingHoldDuration;
@@ -683,15 +638,15 @@ namespace HEIN
                 m_defaultTransitionDesc.barNeedleColor.w
             };
 
-            j["BarTrackTexturePath"] = WStringToUtf8(m_defaultTransitionDesc.barTrackTexturePath);
-            j["BarFillTexturePath"] = WStringToUtf8(m_defaultTransitionDesc.barFillTexturePath);
-            j["BarNeedleTexturePath"] = WStringToUtf8(m_defaultTransitionDesc.barNeedleTexturePath);
+            j["BarTrackTexturePath"] = HEIN::StringUtils::ToString(m_defaultTransitionDesc.barTrackTexturePath);
+            j["BarFillTexturePath"] = HEIN::StringUtils::ToString(m_defaultTransitionDesc.barFillTexturePath);
+            j["BarNeedleTexturePath"] = HEIN::StringUtils::ToString(m_defaultTransitionDesc.barNeedleTexturePath);
             std::wstring fontToSave = m_defaultTransitionDesc.spriteFontPath;
             if (!fontToSave.empty() && !UIButtonComponent::DoesFontExist(fontToSave))
             {
                 fontToSave = L"";
             }
-            j["SpriteFontPath"] = WStringToUtf8(fontToSave);
+            j["SpriteFontPath"] = HEIN::StringUtils::ToString(fontToSave);
             j["FontSize"] = m_defaultTransitionDesc.fontSize;
             j["TitleFontSize"] = m_defaultTransitionDesc.titleFontSize;
             j["DescFontSize"] = m_defaultTransitionDesc.descFontSize;

@@ -1,4 +1,5 @@
 #pragma once
+#include "Assets/AssetRegistry.h"
 #include "Effect/Skybox.h"
 #include "Entities/ActorManager.h"
 #include "Framework/GameContext.h"
@@ -23,7 +24,7 @@ namespace HEIN
 		bool enableSkybox = true;
 		bool resetAudioOnEnter = true;
 		bool resetMessengerOnEnter = true;
-		std::wstring skyboxTexturePath = L"Resources/Textures/cloudyskybox.dds";
+		std::wstring skyboxTexturePath;
 	};
 
 	/**
@@ -82,10 +83,11 @@ namespace HEIN
 				}
 			}
 
-			if (config.enableSkybox)
+			if (config.enableSkybox && !config.skyboxTexturePath.empty())
 			{
 				skybox = std::make_unique<Skybox>();
-				skybox->Initialize(gameContext, config.skyboxTexturePath.c_str());
+				const std::wstring resolvedSky = AssetRegistry::ResolvePathW(config.skyboxTexturePath);
+				skybox->Initialize(gameContext, resolvedSky.c_str());
 			}
 			else
 			{

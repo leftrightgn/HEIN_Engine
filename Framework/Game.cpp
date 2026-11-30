@@ -92,6 +92,7 @@ Game::~Game()
     FlushDeviceCleanupCallbacks();
     HEIN::Messenger::DestroyInstance();
     HEIN::AudioSystem::DestroyInstance();
+    m_assetRegistry.Shutdown();
     m_memoryProfiler.Shutdown();
 #if HEIN_WITH_EDITOR
     ImGui_ImplDX11_Shutdown();
@@ -131,6 +132,8 @@ void Game::Initialize(HWND window, int width, int height)
     );
 
     HEIN::Messenger::ResetTermination();
+    m_assetRegistry.Initialize();
+    m_gameContext->assetRegistry = &m_assetRegistry;
     m_gameContext->spriteBatch = m_sharedSpriteBatch.get();
     m_gameContext->inputManager = &m_inputManager;
     m_gameContext->debugRenderer = &m_debugRenderer;
@@ -202,6 +205,10 @@ void Game::Update(DX::StepTimer const& timer)
     // キーボードトラッカーの更新
     auto keyboard = Keyboard::Get().GetState();
     m_keyboardTracker.Update(keyboard);
+    if (m_gameContext && m_keyboardTracker.pressed.F2)
+    {
+        m_gameContext->showPerfWindow = !m_gameContext->showPerfWindow;
+    }
  
     // マウスボタントラッカーの更新
     auto mouse = Mouse::Get().GetState();
@@ -311,6 +318,80 @@ void Game::Render()
                 fg->AddText(badgePos, fpsColor, fpsBuf);
                 fg->AddText(ImVec2(badgePos.x, badgePos.y + textSize.y + 2.0f), IM_COL32(200, 215, 235, 240), profBuf);
             }
+        }
+    }
+
+    // Toggleable high-visibility Performance Profiler window (F2 in fullscreen gameplay or Editor mode).
+    if (m_gameContext && m_gameContext->showPerfWindow)
+    {
+        static float s_fpsHistory[120] = {};
+        static int s_fpsHistoryIdx = 0;
+        ImGuiIO& perfIo = ImGui::GetIO();
+        const float fps = (perfIo.Framerate > 0.0f) ? perfIo.Framerate : static_cast<float>(m_timer.GetFramesPerSecond());
+        const float frameMs = (fps > 0.001f) ? (1000.0f / fps) : static_cast<float>(m_timer.GetElapsedSeconds() * 1000.0);
+        s_fpsHistory[s_fpsHistoryIdx] = fps;
+        s_fpsHistoryIdx = (s_fpsHistoryIdx + 1) % 120;
+
+        ImGuiWindowFlags perfFlags = ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings;
+        if (!m_gameContext->isEditorMode)
+        {
+            // Keep gameplay input pass-through so the overlay never steals mouse or camera focus during F3 play.
+            perfFlags |= ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav;
+            if (ImGuiViewport* mainVp = ImGui::GetMainViewport())
+            {
+                ImGui::SetNextWindowPos(ImVec2(mainVp->Pos.x + mainVp->Size.x - 420.0f, mainVp->Pos.y + 18.0f), ImGuiCond_Always);
+            }
+        }
+        else
+        {
+            ImGui::SetNextWindowPos(ImVec2(40.0f, 120.0f), ImGuiCond_FirstUseEver);
+        }
+
+        ImGui::SetNextWindowBgAlpha(0.86f);
+        bool openFlag = m_gameContext->showPerfWindow;
+        if (ImGui::Begin("Performance Profiler [F2]", m_gameContext->isEditorMode ? &openFlag : nullptr, perfFlags))
+        {
+            ImGui::SetWindowFontScale(1.22f);
+            const auto& ft = m_gameContext->frameTimings;
+            const ImVec4 fpsCol = (fps >= 58.0f) ? ImVec4(0.30f, 0.95f, 0.45f, 1.0f)
+                : ((fps >= 30.0f) ? ImVec4(1.0f, 0.82f, 0.25f, 1.0f) : ImVec4(1.0f, 0.35f, 0.35f, 1.0f));
+            ImGui::TextColored(fpsCol, "%.1f FPS  (%.2f ms)  %s", fps, frameMs, m_gameContext->uncappedFPS ? "[UNCAPPED]" : "[VSYNC]");
+            ImGui::TextColored(ImVec4(0.72f, 0.84f, 0.98f, 1.0f), "%s | %s",
+                m_deviceResources->GetAdapterName(),
+                m_deviceResources->IsTearingAllowed() ? "Tear:ON" : "Tear:OFF");
+
+            float maxFps = 120.0f;
+            for (float v : s_fpsHistory)
+            {
+                if (v > maxFps) maxFps = v;
+            }
+            ImGui::PlotLines("##FpsPlot", s_fpsHistory, 120, s_fpsHistoryIdx, nullptr, 0.0f, maxFps * 1.15f, ImVec2(370.0f, 54.0f));
+            ImGui::Separator();
+
+            const float refMs = (frameMs > 1.0f) ? frameMs : 16.67f;
+            auto drawMetricBar = [refMs](const char* name, float ms, const ImVec4& col)
+            {
+                ImGui::PushStyleColor(ImGuiCol_PlotHistogram, col);
+                char overlay[64];
+                snprintf(overlay, sizeof(overlay), "%s: %.2f ms", name, ms);
+                ImGui::ProgressBar(std::clamp(ms / refMs, 0.0f, 1.0f), ImVec2(370.0f, 18.0f), overlay);
+                ImGui::PopStyleColor();
+            };
+
+            drawMetricBar("CPU Update ", ft.updateMs, ImVec4(0.28f, 0.68f, 0.95f, 1.0f));
+            drawMetricBar("CPU Submit ", ft.sceneRenderMs + ft.imguiMs, ImVec4(0.36f, 0.80f, 0.72f, 1.0f));
+            drawMetricBar("PresentWait", ft.presentMs, ImVec4(0.92f, 0.62f, 0.22f, 1.0f));
+            ImGui::Separator();
+            drawMetricBar("GPU Total  ", ft.gpuTotalMs, ImVec4(0.95f, 0.38f, 0.35f, 1.0f));
+            ImGui::Text("  Shadow: %.2f  Z-Pre: %.2f  3D: %.2f", ft.gpuShadowMs, ft.gpuDepthMs, ft.gpu3DMs);
+            ImGui::Text("  Post:   %.2f  2D/UI: %.2f", ft.gpuPostMs, ft.gpu2DMs);
+            ImGui::TextDisabled("  Sim -> Act:%.2f PM:%.2f IK:%.2f Col:%.2f", ft.simActorMs, ft.simPhysMoveMs, ft.simLateIKMs, ft.simPhysColMs);
+            ImGui::SetWindowFontScale(1.0f);
+        }
+        ImGui::End();
+        if (m_gameContext->isEditorMode)
+        {
+            m_gameContext->showPerfWindow = openFlag;
         }
     }
     ImGui::Render();
@@ -490,11 +571,13 @@ void Game::SetEditorApplication(bool isEditor) noexcept
     ImGuiIO& io = ImGui::GetIO();
     if (isEditor)
     {
+        io.IniFilename = "imgui.ini";
         io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
         io.ConfigFlags |= ImGuiConfigFlags_ViewportsEnable;
     }
     else
     {
+        io.IniFilename = nullptr;
         io.ConfigFlags &= ~ImGuiConfigFlags_DockingEnable;
         io.ConfigFlags &= ~ImGuiConfigFlags_ViewportsEnable;
     }
