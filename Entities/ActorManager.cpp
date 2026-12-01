@@ -1,5 +1,8 @@
 #include "pch.h"
 #include "ActorManager.h"
+#include "Assets/AssetRegistry.h"
+#include "Assets/PrefabAsset.h"
+#include "Common/StringUtils.h"
 #include "Components/ColliderComponent/ColliderComponent.h"
 #include "System/ColliderPrimitives.h"
 #include "Components/SocketAttachmentComponent.h"
@@ -905,6 +908,245 @@ HEIN::Actor* HEIN::ActorManager::DuplicateActor(Actor* sourceActor, GameContext&
     m_componentCacheDirty = true;
     m_renderProxiesDirty = true;
     return rootCopy;
+}
+
+static HEIN::Actor* InstantiatePrefabNodeRecursive(
+    HEIN::ActorManager& manager,
+    const nlohmann::json& nodeData,
+    HEIN::ActorID parentID,
+    HEIN::ActorRemapTable& remap,
+    std::vector<HEIN::Actor*>& outSpawnedActors
+)
+{
+    if (!nodeData.is_object()) return nullptr;
+
+    std::wstring baseTag = L"PrefabActor";
+    if (nodeData.contains("Name") && nodeData["Name"].is_string())
+    {
+        baseTag = HEIN::StringUtils::ToWString(nodeData["Name"].get<std::string>());
+    }
+    std::wstring uniqueTag = baseTag;
+    int suffix = 1;
+    while (manager.GetActorByName(uniqueTag) != nullptr)
+    {
+        uniqueTag = baseTag + L"_" + std::to_wstring(suffix++);
+    }
+
+    HEIN::Actor* newActor = manager.CreateActor(uniqueTag);
+    if (!newActor) return nullptr;
+
+    // Record original serialized ID/tag mappings so internal weapon/child references rewire cleanly.
+    if (nodeData.contains("ID") && nodeData["ID"].is_number_unsigned())
+    {
+        remap.idMap[nodeData["ID"].get<HEIN::ActorID>()] = newActor->GetID();
+    }
+    remap.tagMap[baseTag] = uniqueTag;
+
+    nlohmann::json singleNodeJson = nodeData;
+    singleNodeJson.erase("Children");
+    singleNodeJson["Name"] = HEIN::StringUtils::ToString(uniqueTag);
+    newActor->Deserialize(singleNodeJson, &manager);
+
+    if (parentID != HEIN::INVALID_ACTOR_ID)
+    {
+        if (HEIN::Actor* parent = manager.GetActor(parentID))
+        {
+            newActor->SetParent(parent->GetID());
+            parent->AddChild(newActor->GetID());
+        }
+    }
+
+    outSpawnedActors.push_back(newActor);
+
+    if (nodeData.contains("Children") && nodeData["Children"].is_array())
+    {
+        for (const auto& childJson : nodeData["Children"])
+        {
+            InstantiatePrefabNodeRecursive(manager, childJson, newActor->GetID(), remap, outSpawnedActors);
+        }
+    }
+
+    return newActor;
+}
+
+HEIN::Actor* HEIN::ActorManager::InstantiatePrefab(
+    const AssetRef& prefabRef,
+    GameContext& gameContext,
+    const DirectX::SimpleMath::Vector3* worldSpawnPos,
+    ActorID parentID
+)
+{
+    AssetRegistry* registry = gameContext.assetRegistry ? gameContext.assetRegistry : AssetRegistry::GetActiveInstance();
+    if (!registry) return nullptr;
+
+    nlohmann::json prefabJson;
+    if (!PrefabAsset::LoadPrefabJson(prefabRef, *registry, prefabJson))
+    {
+        return nullptr;
+    }
+
+    ActorRemapTable remap;
+    std::vector<Actor*> spawnedActors;
+    Actor* rootActor = InstantiatePrefabNodeRecursive(*this, prefabJson["RootActor"], parentID, remap, spawnedActors);
+    if (!rootActor) return nullptr;
+
+    // Record canonical prefab lineage on the root actor so the Editor can apply overrides back to disk.
+    std::string resolvedVirtualPath = prefabRef.cachedPath;
+    if (prefabRef.id != INVALID_ASSET_ID)
+    {
+        if (const AssetMetadata* meta = registry->FindByID(prefabRef.id))
+        {
+            resolvedVirtualPath = meta->virtualPath;
+        }
+    }
+    else if (!resolvedVirtualPath.empty())
+    {
+        if (const AssetMetadata* meta = registry->FindByPath(resolvedVirtualPath))
+        {
+            resolvedVirtualPath = meta->virtualPath;
+        }
+    }
+    std::wstring originalRootTag = rootActor->GetTag();
+    if (prefabJson["RootActor"].contains("Name") && prefabJson["RootActor"]["Name"].is_string())
+    {
+        originalRootTag = StringUtils::ToWString(prefabJson["RootActor"]["Name"].get<std::string>());
+    }
+    rootActor->SetSourcePrefab(resolvedVirtualPath, originalRootTag);
+
+    if (worldSpawnPos != nullptr)
+    {
+        if (auto* tr = rootActor->GetComponent<TransformComponent>())
+        {
+            tr->SetPosition(*worldSpawnPos);
+        }
+    }
+
+    // Rewire internal OwnerID and component actor references across the newly spawned hierarchy.
+    for (Actor* spawned : spawnedActors)
+    {
+        const ActorID curOwner = spawned->GetOwnerID();
+        if (remap.HasID(curOwner))
+        {
+            spawned->SetOwnerID(remap.RemapID(curOwner));
+        }
+        else if (spawned->GetParentID() != INVALID_ACTOR_ID)
+        {
+            spawned->SetOwnerID(spawned->GetParentID());
+        }
+        else
+        {
+            spawned->SetOwnerID(INVALID_ACTOR_ID);
+        }
+        spawned->RemapComponentActorReferences(remap);
+    }
+
+    for (Actor* spawned : spawnedActors)
+    {
+        spawned->InitializeAfterDeserialize(gameContext);
+        spawned->Start();
+    }
+
+    UpdateAllHierarchies();
+    m_componentCacheDirty = true;
+    m_renderProxiesDirty = true;
+    return rootActor;
+}
+
+bool HEIN::ActorManager::SaveActorAsPrefab(
+    Actor* rootActor,
+    GameContext& gameContext,
+    const std::string& virtualPath,
+    AssetID* outAssetID,
+    std::string* outError
+)
+{
+    AssetRegistry* registry = gameContext.assetRegistry ? gameContext.assetRegistry : AssetRegistry::GetActiveInstance();
+    if (!registry)
+    {
+        if (outError) *outError = "AssetRegistry is not initialized.";
+        return false;
+    }
+    return PrefabAsset::SaveActorTreeToPrefab(rootActor, *this, *registry, virtualPath, outAssetID, outError);
+}
+
+HEIN::Actor* HEIN::ActorManager::FindPrefabRoot(Actor* actor) const
+{
+    Actor* cur = actor;
+    int guard = 0;
+    while (cur != nullptr && guard++ < 64)
+    {
+        if (cur->HasSourcePrefab())
+        {
+            return cur;
+        }
+        const ActorID parentID = cur->GetParentID();
+        if (parentID == INVALID_ACTOR_ID) break;
+        auto it = m_actors.find(parentID);
+        cur = (it != m_actors.end()) ? it->second.get() : nullptr;
+    }
+    return nullptr;
+}
+
+static void RestorePrefabSocketTagsRecursive(
+    HEIN::ActorManager& manager,
+    HEIN::Actor* node,
+    const std::wstring& fromTag,
+    const std::wstring& toTag,
+    std::vector<std::pair<HEIN::SocketAttachmentComponent*, std::wstring>>& savedTags
+)
+{
+    if (!node) return;
+    if (auto* sock = node->GetComponent<HEIN::SocketAttachmentComponent>())
+    {
+        if (sock->GetOwnerTag() == fromTag)
+        {
+            savedTags.emplace_back(sock, sock->GetOwnerTag());
+            sock->SetOwnerTag(toTag);
+        }
+    }
+    for (HEIN::ActorID childID : node->GetChildren())
+    {
+        RestorePrefabSocketTagsRecursive(manager, manager.GetActor(childID), fromTag, toTag, savedTags);
+    }
+}
+
+bool HEIN::ActorManager::ApplyActorToSourcePrefab(
+    Actor* anyActorInPrefab,
+    GameContext& gameContext,
+    std::string* outError
+)
+{
+    Actor* prefabRoot = FindPrefabRoot(anyActorInPrefab);
+    if (!prefabRoot)
+    {
+        if (outError) *outError = "Selected actor is not linked to a source prefab.";
+        return false;
+    }
+
+    // Temporarily strip runtime deduplication suffixes (e.g. Paragon_Minion_1 -> Paragon_Minion) while serializing.
+    const std::wstring runtimeTag = prefabRoot->GetTag();
+    const std::wstring cleanTag = prefabRoot->GetSourcePrefabRootTag().empty()
+        ? runtimeTag
+        : prefabRoot->GetSourcePrefabRootTag();
+    std::vector<std::pair<SocketAttachmentComponent*, std::wstring>> savedSocketTags;
+
+    if (cleanTag != runtimeTag)
+    {
+        prefabRoot->SetTag(cleanTag);
+        RestorePrefabSocketTagsRecursive(*this, prefabRoot, runtimeTag, cleanTag, savedSocketTags);
+    }
+
+    const bool ok = SaveActorAsPrefab(prefabRoot, gameContext, prefabRoot->GetSourcePrefabPath(), nullptr, outError);
+
+    if (cleanTag != runtimeTag)
+    {
+        prefabRoot->SetTag(runtimeTag);
+        for (auto& [sock, prevTag] : savedSocketTags)
+        {
+            if (sock) sock->SetOwnerTag(prevTag);
+        }
+    }
+    return ok;
 }
 
 void HEIN::ActorManager::ClearAllActors()

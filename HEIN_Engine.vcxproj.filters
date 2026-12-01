@@ -25,6 +25,9 @@
     <ClCompile Include="Assets\AssetRegistry.cpp">
       <Filter>Assets</Filter>
     </ClCompile>
+    <ClCompile Include="Assets\PrefabAsset.cpp">
+      <Filter>Assets</Filter>
+    </ClCompile>
     <ClCompile Include="DebugingTools\EditorUtils.cpp">
       <Filter>DebugingTools</Filter>
     </ClCompile>
@@ -126,6 +129,9 @@
       <Filter>Assets</Filter>
     </ClInclude>
     <ClInclude Include="Assets\AssetRegistry.h">
+      <Filter>Assets</Filter>
+    </ClInclude>
+    <ClInclude Include="Assets\PrefabAsset.h">
       <Filter>Assets</Filter>
     </ClInclude>
     <ClInclude Include="DebugingTools\EditorUtils.h">

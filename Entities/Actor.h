@@ -61,6 +61,10 @@ namespace HEIN
 		std::vector<std::unique_ptr<HEIN::IComponent>> m_components;
 		std::wstring m_tag;
 
+		// Optional lineage back to the source .prefab.json asset when spawned via InstantiatePrefab.
+		std::string m_sourcePrefabPath;
+		std::wstring m_sourcePrefabRootTag;
+
 	public:
 		Actor(ActorID id, const std::wstring& tag = L"Actor");
 		~Actor();
@@ -273,6 +277,15 @@ namespace HEIN
 		int GetActiveSkinnedModelIndex() const { return m_activeSkinnedModelIndex; }
 		void SetActiveSkinnedModelIndex(int index);
 		void ToggleSkinnedModel();
+
+		void SetSourcePrefab(const std::string& virtualPath, const std::wstring& rootTag)
+		{
+			m_sourcePrefabPath = virtualPath;
+			m_sourcePrefabRootTag = rootTag;
+		}
+		const std::string& GetSourcePrefabPath() const noexcept { return m_sourcePrefabPath; }
+		const std::wstring& GetSourcePrefabRootTag() const noexcept { return m_sourcePrefabRootTag; }
+		bool HasSourcePrefab() const noexcept { return !m_sourcePrefabPath.empty(); }
 
 	};
 

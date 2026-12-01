@@ -1,5 +1,6 @@
 #pragma once
 #include "Entities/Actor.h"
+#include "Assets/AssetTypes.h"
 #include "Common/ShaderStructures.h"
 #include <cstdint>
 #include <typeindex>
@@ -201,6 +202,31 @@ namespace HEIN
 		void InitializeAfterDeserialize(GameContext& gameContext);
 
 		Actor* DuplicateActor(Actor* sourceActor, GameContext& gameContext, ActorID newParentID = INVALID_ACTOR_ID);
+
+		Actor* InstantiatePrefab(
+			const AssetRef& prefabRef,
+			GameContext& gameContext,
+			const DirectX::SimpleMath::Vector3* worldSpawnPos = nullptr,
+			ActorID parentID = INVALID_ACTOR_ID
+		);
+
+		bool SaveActorAsPrefab(
+			Actor* rootActor,
+			GameContext& gameContext,
+			const std::string& virtualPath,
+			AssetID* outAssetID = nullptr,
+			std::string* outError = nullptr
+		);
+
+		// Walks parent links upward to locate the owning prefab root actor (if spawned from a prefab).
+		Actor* FindPrefabRoot(Actor* actor) const;
+
+		// Writes the owning prefab root hierarchy cleanly back to its source .prefab.json asset.
+		bool ApplyActorToSourcePrefab(
+			Actor* anyActorInPrefab,
+			GameContext& gameContext,
+			std::string* outError = nullptr
+		);
 
 		void SetParent(ActorID childID, ActorID newParentID, bool keepWorldTransform = true);
 		bool IsDescendantOf(ActorID potentialChild, ActorID potentialParent) const;
