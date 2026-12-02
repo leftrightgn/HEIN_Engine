@@ -28,6 +28,12 @@
     <ClCompile Include="Assets\PrefabAsset.cpp">
       <Filter>Assets</Filter>
     </ClCompile>
+    <ClCompile Include="DebugingTools\AssetPickerWidget.cpp">
+      <Filter>DebugingTools</Filter>
+    </ClCompile>
+    <ClCompile Include="DebugingTools\ContentBrowserPanel.cpp">
+      <Filter>DebugingTools</Filter>
+    </ClCompile>
     <ClCompile Include="DebugingTools\EditorUtils.cpp">
       <Filter>DebugingTools</Filter>
     </ClCompile>
@@ -133,6 +139,12 @@
     </ClInclude>
     <ClInclude Include="Assets\PrefabAsset.h">
       <Filter>Assets</Filter>
+    </ClInclude>
+    <ClInclude Include="DebugingTools\AssetPickerWidget.h">
+      <Filter>DebugingTools</Filter>
+    </ClInclude>
+    <ClInclude Include="DebugingTools\ContentBrowserPanel.h">
+      <Filter>DebugingTools</Filter>
     </ClInclude>
     <ClInclude Include="DebugingTools\EditorUtils.h">
       <Filter>DebugingTools</Filter>

@@ -2,6 +2,11 @@
 #if HEIN_WITH_EDITOR
 #include "pch.h"
 #include "DebugUIManager.h"
+#include "Assets/AssetRegistry.h"
+#include "Assets/PrefabAsset.h"
+#include "Common/StringUtils.h"
+#include "DebugingTools/AssetPickerWidget.h"
+#include "System/PhysicsSystem.h"
 #include "ImGui/imgui_internal.h"
 #include <Components/StaticModelComponent.h>
 #include <Camera/ICameraMode.h>
@@ -17,6 +22,7 @@
 #include <Components/ColliderComponent/MeshColliderComponent.h>
 #include <Factory/ComponentFactory.h>
 #include <Components/UIButtonComponent.h>
+#include <Components/UIComponent.h>
 #include <Components/GaugeComponent.h>
 #include <Components/HudVisibility.h>
 #include <Components/AnimatorComponent.h>
@@ -82,8 +88,84 @@ namespace HEIN
 		return first2DGizmo;
 	}
 
+	static DirectX::SimpleMath::Vector3 ComputeSceneDropWorldPosition(
+		const ImVec2& mouseScreenPos,
+		const ImVec2& vpPos,
+		const ImVec2& vpSize,
+		const DirectX::SimpleMath::Matrix& view,
+		const DirectX::SimpleMath::Matrix& proj,
+		ActorManager& manager
+	)
+	{
+		// Unproject viewport mouse coordinates into a world-space picking ray.
+		const float ndcX = ((mouseScreenPos.x - vpPos.x) / std::max(1.0f, vpSize.x)) * 2.0f - 1.0f;
+		const float ndcY = 1.0f - ((mouseScreenPos.y - vpPos.y) / std::max(1.0f, vpSize.y)) * 2.0f;
+		const DirectX::SimpleMath::Matrix invViewProj = (view * proj).Invert();
+		const DirectX::SimpleMath::Vector3 nearPt = DirectX::SimpleMath::Vector3::Transform(DirectX::SimpleMath::Vector3(ndcX, ndcY, 0.0f), invViewProj);
+		const DirectX::SimpleMath::Vector3 farPt = DirectX::SimpleMath::Vector3::Transform(DirectX::SimpleMath::Vector3(ndcX, ndcY, 1.0f), invViewProj);
+		DirectX::SimpleMath::Vector3 rayDir = farPt - nearPt;
+		if (rayDir.LengthSquared() < 1e-6f) return DirectX::SimpleMath::Vector3::Zero;
+		rayDir.Normalize();
+
+		RaycastHit hit;
+		if (PhysicsSystem::Raycast(manager, nearPt, rayDir, 500.0f, CollisionLayer::Layer_Environment | CollisionLayer::Layer_Ground | CollisionLayer::Layer_Default, hit))
+		{
+			return hit.point;
+		}
+		if (std::abs(rayDir.y) > 0.001f)
+		{
+			const float t = -nearPt.y / rayDir.y;
+			if (t > 0.0f && t < 300.0f) return nearPt + rayDir * t;
+		}
+		return nearPt + rayDir * 15.0f;
+	}
+
+	static Actor* SpawnDroppedMeshActor(
+		ActorManager& manager,
+		GameContext& gameContext,
+		const std::string& virtualPath,
+		bool isSkinned,
+		const DirectX::SimpleMath::Vector3& spawnPos
+	)
+	{
+		const std::filesystem::path p(virtualPath);
+		const std::wstring baseName = StringUtils::ToWString(p.stem().string());
+		std::wstring uniqueName = baseName.empty() ? L"MeshActor" : baseName;
+		int suffix = 1;
+		while (manager.GetActorByName(uniqueName) != nullptr)
+		{
+			uniqueName = baseName + L"_" + std::to_wstring(suffix++);
+		}
+
+		Actor* actor = manager.CreateActor(uniqueName);
+		if (!actor) return nullptr;
+
+		auto* tr = actor->AddComponent<TransformComponent>();
+		if (tr) tr->SetPosition(spawnPos);
+
+		const std::wstring wModelPath = StringUtils::ToWString(virtualPath);
+		const std::wstring wTexDir = StringUtils::ToWString(p.parent_path().generic_string() + "/");
+		if (isSkinned)
+		{
+			auto* sk = actor->AddComponent<SkinnedModelComponent>();
+			if (sk) sk->Initialize(gameContext, wModelPath.c_str(), wTexDir.c_str());
+			actor->AddComponent<AnimatorComponent>();
+		}
+		else
+		{
+			auto* st = actor->AddComponent<StaticModelComponent>();
+			if (st) st->Initialize(gameContext, wModelPath.c_str(), wTexDir.c_str());
+		}
+
+		actor->Start();
+		manager.UpdateAllHierarchies();
+		manager.InvalidateComponentCache();
+		return actor;
+	}
+
 	DebugUIManager::~DebugUIManager()
 	{
+		m_contentBrowser.ReleaseGPUResources();
 		g_ActiveGizmoTarget = nullptr;
 		s_activeVpX = 0.0f;
 		s_activeVpY = 0.0f;
@@ -524,6 +606,38 @@ namespace HEIN
 				}
 			}
 
+			if (Actor* prefabRoot = manager.FindPrefabRoot(actor))
+			{
+				if (ImGui::MenuItem("Apply to Source Prefab"))
+				{
+					std::string err;
+					if (manager.ApplyActorToSourcePrefab(prefabRoot, gameContext, &err))
+					{
+						m_contentBrowser.NotifyStatus("Applied overrides to " + prefabRoot->GetSourcePrefabPath());
+					}
+					else
+					{
+						m_contentBrowser.NotifyStatus("Prefab apply failed: " + err);
+					}
+				}
+			}
+
+			if (ImGui::MenuItem("Save As Prefab..."))
+			{
+				const std::string actorName = StringUtils::ToString(actor->GetTag());
+				const std::string prefabPath = "Resources/Prefabs/" + (actorName.empty() ? "Actor" : actorName) + ".prefab.json";
+				std::string err;
+				if (manager.SaveActorAsPrefab(actor, gameContext, prefabPath, nullptr, &err))
+				{
+					m_contentBrowser.SetCurrentFolder("Resources/Prefabs");
+					m_contentBrowser.NotifyStatus("Saved prefab: " + prefabPath);
+				}
+				else
+				{
+					m_contentBrowser.NotifyStatus("Prefab save failed: " + err);
+				}
+			}
+
 			if (ImGui::MenuItem("Delete Actor"))
 			{
 				actorToDelete = actor->GetID();
@@ -601,12 +715,14 @@ namespace HEIN
 			ImGuiID dockTop = ImGui::DockBuilderSplitNode(dockMain, ImGuiDir_Up, 0.08f, nullptr, &dockMain);
 			ImGuiID dockLeft = ImGui::DockBuilderSplitNode(dockMain, ImGuiDir_Left, 0.16f, nullptr, &dockMain);
 			ImGuiID dockRight = ImGui::DockBuilderSplitNode(dockMain, ImGuiDir_Right, 0.25f, nullptr, &dockMain);
+			ImGuiID dockBottom = ImGui::DockBuilderSplitNode(dockMain, ImGuiDir_Down, 0.26f, nullptr, &dockMain);
 
 			ImGuiID dockCenterLeft = ImGui::DockBuilderSplitNode(dockMain, ImGuiDir_Left, 0.5f, nullptr, &dockMain);
 
 			ImGui::DockBuilderDockWindow("ToolBar", dockTop);
 			ImGui::DockBuilderDockWindow("Hierarchy", dockLeft);
 			ImGui::DockBuilderDockWindow("Inspector", dockRight);
+			ImGui::DockBuilderDockWindow("Content Browser", dockBottom);
 			ImGui::DockBuilderDockWindow("Scene View", dockCenterLeft);
 			ImGui::DockBuilderDockWindow("Game View", dockMain);
 			ImGui::DockBuilderDockWindow("Particle View", dockMain);
@@ -812,6 +928,17 @@ namespace HEIN
 			newActor->Start();
 			SelectActor(newActor);
 		}
+		SameLineWrap(95.0f);
+		if (ImGui::Button("+ UI Canvas"))
+		{
+			HEIN::Actor* newActor = manager.CreateActor(L"UICanvas");
+			newActor->AddComponent<HEIN::TransformComponent>();
+			auto* ui = newActor->AddComponent<HEIN::UIComponent>();
+			ui->AddGauge("Health", { 60.0f, 60.0f }, { 240.0f, 24.0f }, "Health");
+			newActor->Start();
+			SelectActor(newActor);
+			g_ActiveGizmoTarget = ui;
+		}
 		SameLineWrap(90.0f);
 		if (ImGui::Button("+ UI Button"))
 		{
@@ -907,8 +1034,6 @@ namespace HEIN
 		}
 		ImGui::PopStyleColor(2);
 
-		SameLineWrap(105.0f);
-		ImGui::Checkbox("PiP Preview", &m_showViewportPreview);
 		SameLineWrap(115.0f);
 		ImGui::Checkbox("Show Colliders", &m_showColliders);
 		SameLineWrap(85.0f);
@@ -922,6 +1047,10 @@ namespace HEIN
 		}
 		SameLineWrap(90.0f);
 		ImGui::Checkbox("Show FPS", &gameContext.showFPS);
+		SameLineWrap(125.0f);
+		ImGui::Checkbox("Perf Panel (F2)", &gameContext.showPerfWindow);
+		SameLineWrap(130.0f);
+		ImGui::Checkbox("Content Browser", &m_showContentBrowser);
 
 		if (gameContext.showFPS)
 		{
@@ -1019,6 +1148,52 @@ namespace HEIN
 					    ImGui::IsItemClicked(ImGuiMouseButton_Middle))
 					{
 						ImGui::SetWindowFocus();
+					}
+
+					// Accept assets dragged from Content Browser directly into the 3D Scene View.
+					if (ImGui::BeginDragDropTarget())
+					{
+						if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(HEIN_ASSET_DRAG_PAYLOAD))
+						{
+							if (payload->DataSize == sizeof(AssetDragPayload))
+							{
+								const auto* drag = static_cast<const AssetDragPayload*>(payload->Data);
+								const DirectX::SimpleMath::Vector3 dropPos = ComputeSceneDropWorldPosition(
+									ImGui::GetMousePos(), contentPos, contentSize, sceneView, sceneProj, manager);
+
+								if (drag->type == AssetType::Prefab)
+								{
+									AssetRef ref{ drag->id, drag->virtualPath };
+									if (Actor* spawned = manager.InstantiatePrefab(ref, gameContext, &dropPos))
+									{
+										SelectActor(spawned);
+										m_contentBrowser.NotifyStatus(std::string("Spawned prefab: ") + drag->virtualPath);
+									}
+								}
+								else if (drag->type == AssetType::StaticMesh)
+								{
+									if (Actor* spawned = SpawnDroppedMeshActor(manager, gameContext, drag->virtualPath, false, dropPos))
+									{
+										SelectActor(spawned);
+										m_contentBrowser.NotifyStatus(std::string("Spawned static mesh: ") + drag->virtualPath);
+									}
+								}
+								else if (drag->type == AssetType::SkinnedMesh)
+								{
+									if (Actor* spawned = SpawnDroppedMeshActor(manager, gameContext, drag->virtualPath, true, dropPos))
+									{
+										SelectActor(spawned);
+										m_contentBrowser.NotifyStatus(std::string("Spawned skinned mesh: ") + drag->virtualPath);
+									}
+								}
+								else if (drag->type == AssetType::Scene)
+								{
+									m_requestedSceneAssetPath = drag->virtualPath;
+									currentAction = EditorAction::LoadSceneAssetRequested;
+								}
+							}
+						}
+						ImGui::EndDragDropTarget();
 					}
 				}
 
@@ -1639,6 +1814,40 @@ namespace HEIN
 						m_selectedActor->SetActive(isAct);
 					}
 
+					if (m_selectedActor)
+					{
+						if (Actor* prefabRoot = manager.FindPrefabRoot(m_selectedActor))
+						{
+							const std::string& prefabPath = prefabRoot->GetSourcePrefabPath();
+							ImGui::TextColored(ImVec4(0.32f, 0.86f, 0.54f, 1.0f), "Prefab: %s", prefabPath.c_str());
+							ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.18f, 0.52f, 0.34f, 1.0f));
+							ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.24f, 0.66f, 0.42f, 1.0f));
+							if (ImGui::Button("Apply to Prefab"))
+							{
+								// Writes live overrides straight to the source .prefab.json (works in Edit Mode and while paused in Play Mode).
+								std::string err;
+								if (manager.ApplyActorToSourcePrefab(prefabRoot, gameContext, &err))
+								{
+									m_contentBrowser.NotifyStatus("Applied overrides to " + prefabPath);
+								}
+								else
+								{
+									m_contentBrowser.NotifyStatus("Prefab apply failed: " + err);
+								}
+							}
+							ImGui::PopStyleColor(2);
+							if (prefabRoot != m_selectedActor)
+							{
+								ImGui::SameLine();
+								if (ImGui::Button("Select Prefab Root"))
+								{
+									SelectActor(prefabRoot);
+								}
+							}
+							ImGui::Separator();
+						}
+					}
+
 					std::wstring wtag = m_selectedActor ? m_selectedActor->GetTag() : L"";
 					std::string narrowTag(wtag.begin(), wtag.end());
 
@@ -1897,10 +2106,6 @@ namespace HEIN
 
 		ImGui::End();
 
-		// Draw the floating, movable and resizable Camera Viewport window
-		DrawViewportWindow(gameContext, true);
-
-
 		if (m_viewportLayout == EditorViewportLayout::SplitSideBySide)
 		{
 			ImDrawList* fg = ImGui::GetForegroundDrawList();
@@ -1958,88 +2163,55 @@ namespace HEIN
 			m_toolbarStatusTimer = 3.0f;
 		}
 
+		if (m_showContentBrowser)
+		{
+			const ContentBrowserAction cbAction = m_contentBrowser.Draw(gameContext, manager, m_selectedActor, &m_showContentBrowser);
+			if (cbAction.kind != ContentBrowserAction::Kind::None)
+			{
+				DirectX::SimpleMath::Vector3 defaultSpawn = DirectX::SimpleMath::Vector3::Zero;
+				if (m_debugCameraController != nullptr)
+				{
+					const DirectX::SimpleMath::Vector3 camFwd = DirectX::SimpleMath::Vector3::Transform(
+						DirectX::SimpleMath::Vector3::Forward, m_debugCameraController->GetRotation());
+					defaultSpawn = m_debugCameraController->GetPosition() + camFwd * 12.0f;
+					defaultSpawn.y = 0.0f;
+				}
+
+				if (cbAction.kind == ContentBrowserAction::Kind::InstantiatePrefab)
+				{
+					AssetRef ref{ cbAction.assetID, cbAction.virtualPath };
+					if (Actor* spawned = manager.InstantiatePrefab(ref, gameContext, &defaultSpawn))
+					{
+						SelectActor(spawned);
+						m_contentBrowser.NotifyStatus("Instantiated prefab: " + cbAction.virtualPath);
+					}
+				}
+				else if (cbAction.kind == ContentBrowserAction::Kind::InstantiateStaticMesh)
+				{
+					if (Actor* spawned = SpawnDroppedMeshActor(manager, gameContext, cbAction.virtualPath, false, defaultSpawn))
+					{
+						SelectActor(spawned);
+						m_contentBrowser.NotifyStatus("Spawned mesh: " + cbAction.virtualPath);
+					}
+				}
+				else if (cbAction.kind == ContentBrowserAction::Kind::InstantiateSkinnedMesh)
+				{
+					if (Actor* spawned = SpawnDroppedMeshActor(manager, gameContext, cbAction.virtualPath, true, defaultSpawn))
+					{
+						SelectActor(spawned);
+						m_contentBrowser.NotifyStatus("Spawned skinned mesh: " + cbAction.virtualPath);
+					}
+				}
+				else if (cbAction.kind == ContentBrowserAction::Kind::OpenScene)
+				{
+					m_requestedSceneAssetPath = cbAction.virtualPath;
+					currentAction = EditorAction::LoadSceneAssetRequested;
+				}
+			}
+		}
+
 		m_resetLayoutRequested = false;
 		return currentAction;
-	}
-
-	void DebugUIManager::DrawViewportWindow(GameContext& gameContext, bool isMagnified)
-	{
-		D3D11_VIEWPORT screenVp = gameContext.deviceResources.GetScreenViewport();
-
-		if (isMagnified)
-		{
-			if (!m_showViewportPreview)
-			{
-				m_isViewportVisibleInUI = false;
-				return;
-			}
-
-			ImGui::SetNextWindowSize(ImVec2(380.0f, 220.0f), ImGuiCond_FirstUseEver);
-			ImGui::SetNextWindowPos(ImVec2(screenVp.Width * 0.10f + 20.0f, screenVp.Height - 240.0f), ImGuiCond_FirstUseEver);
-
-			// Make the window body 100% transparent so the D3D11 3D scene renders crystal clear with NO black overlay!
-			ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
-			ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
-			ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.2f, 0.7f, 1.0f, 0.8f));
-
-			ImGuiWindowFlags winFlags = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
-			if (ImGui::Begin("Camera Viewport (Live Preview)###CameraViewportWin", &m_showViewportPreview, winFlags))
-			{
-				ImVec2 contentMin = ImGui::GetCursorScreenPos();
-				ImVec2 contentSize = ImGui::GetContentRegionAvail();
-
-				if (contentSize.x >= 50.0f && contentSize.y >= 50.0f)
-				{
-					m_viewportPos = DirectX::SimpleMath::Vector2(contentMin.x, contentMin.y);
-					m_viewportSize = DirectX::SimpleMath::Vector2(contentSize.x, contentSize.y);
-					m_isViewportVisibleInUI = true;
-				}
-				else
-				{
-					m_isViewportVisibleInUI = false;
-				}
-			}
-			else
-			{
-				m_isViewportVisibleInUI = false;
-			}
-			ImGui::End();
-			ImGui::PopStyleColor(3);
-		}
-		else
-		{
-			ImGui::SetNextWindowSize(ImVec2(400.0f, 240.0f), ImGuiCond_FirstUseEver);
-			ImGui::SetNextWindowPos(ImVec2(screenVp.Width - 420.0f, 20.0f), ImGuiCond_FirstUseEver);
-
-			// Make the window body 100% transparent so the D3D11 3D scene renders crystal clear with NO black overlay!
-			ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
-			ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
-			ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.2f, 0.7f, 1.0f, 0.8f));
-
-			ImGuiWindowFlags winFlags = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
-			if (ImGui::Begin("Debug Viewport (F2 to Full Editor)###DebugViewportWin", nullptr, winFlags))
-			{
-				ImVec2 contentMin = ImGui::GetCursorScreenPos();
-				ImVec2 contentSize = ImGui::GetContentRegionAvail();
-
-				if (contentSize.x >= 50.0f && contentSize.y >= 50.0f)
-				{
-					m_viewportPos = DirectX::SimpleMath::Vector2(contentMin.x, contentMin.y);
-					m_viewportSize = DirectX::SimpleMath::Vector2(contentSize.x, contentSize.y);
-					m_isViewportVisibleInUI = true;
-				}
-				else
-				{
-					m_isViewportVisibleInUI = false;
-				}
-			}
-			else
-			{
-				m_isViewportVisibleInUI = false;
-			}
-			ImGui::End();
-			ImGui::PopStyleColor(3);
-		}
 	}
 
 	void DebugUIManager::RenderSceneTransitionPanel(GameContext& gameContext)
@@ -2192,10 +2364,6 @@ namespace HEIN
 		ImGui::SameLine();
 		if (ImGui::RadioButton("Static Image", &m_transitionStyleIndex, 1))
 		{
-			if (m_editorTransitionDesc.texturePath.empty())
-			{
-				m_editorTransitionDesc.texturePath = L"Resources/Textures/fade.dds";
-			}
 			m_editorTransitionDesc.columns = 1;
 			m_editorTransitionDesc.rows = 1;
 			m_editorTransitionDesc.totalFrames = 1;
@@ -2203,10 +2371,6 @@ namespace HEIN
 		ImGui::SameLine();
 		if (ImGui::RadioButton("Flipbook Sheet", &m_transitionStyleIndex, 2))
 		{
-			if (m_editorTransitionDesc.texturePath.empty())
-			{
-				m_editorTransitionDesc.texturePath = L"Resources/Textures/transition_sheet.dds";
-			}
 			if (m_editorTransitionDesc.columns <= 1) m_editorTransitionDesc.columns = 4;
 			if (m_editorTransitionDesc.rows <= 1) m_editorTransitionDesc.rows = 4;
 			if (m_editorTransitionDesc.totalFrames <= 1) m_editorTransitionDesc.totalFrames = 16;
@@ -2214,49 +2378,10 @@ namespace HEIN
 
 		ImGui::Separator();
 
-		// Texture File Picker (shown for styles 1 and 2)
+		// Texture Asset Picker (shown for styles 1 and 2)
 		if (m_transitionStyleIndex > 0)
 		{
-			ImGui::Text("Texture Path (.dds):");
-			std::string texturePathStr = StringUtils::ToString(m_editorTransitionDesc.texturePath);
-			char pathBuf[512] = {};
-			strcpy_s(pathBuf, sizeof(pathBuf), texturePathStr.c_str());
-
-			if (ImGui::InputText("##TexturePathInput", pathBuf, sizeof(pathBuf)))
-			{
-				m_editorTransitionDesc.texturePath = StringUtils::ToWString(pathBuf);
-			}
-
-			if (ImGui::Button("Browse .dds..."))
-			{
-				OPENFILENAMEW ofn = {};
-				wchar_t szFile[MAX_PATH] = {};
-				ofn.lStructSize = sizeof(ofn);
-				ofn.hwndOwner = nullptr;
-				ofn.lpstrFile = szFile;
-				ofn.nMaxFile = sizeof(szFile) / sizeof(wchar_t);
-				ofn.lpstrFilter = L"DDS Textures (*.dds)\0*.dds\0All Files (*.*)\0*.*\0";
-				ofn.nFilterIndex = 1;
-				ofn.Flags = OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
-
-				if (GetOpenFileNameW(&ofn))
-				{
-					std::filesystem::path p(szFile);
-					std::wstring ws = p.lexically_normal().wstring();
-					// Find "Resources" or "Dual/Resources"
-					size_t pos = ws.find(L"Resources");
-					if (pos != std::wstring::npos)
-					{
-						ws = ws.substr(pos);
-					}
-					for (wchar_t& c : ws)
-					{
-						if (c == L'\\') c = L'/';
-					}
-					m_editorTransitionDesc.texturePath = ws;
-				}
-			}
-			ImGui::SameLine();
+			AssetPickerWidget::DrawAssetSlotW("Transition Texture", m_editorTransitionDesc.texturePath, AssetType::Texture, gameContext);
 			if (ImGui::Button("Clear to Solid Fade"))
 			{
 				m_editorTransitionDesc.texturePath = L"";

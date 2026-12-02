@@ -2,6 +2,7 @@
 #include "Framework/GameContext.h"
 #include "Entities/Actor.h"
 #include "Scene/SceneManager.h"
+#include "DebugingTools/ContentBrowserPanel.h"
 #if HEIN_WITH_EDITOR
 #include <ImGui/imgui.h>
 #include <ImGui/ImGuizmo.h>
@@ -25,6 +26,7 @@ namespace HEIN
 		SavePressed,
 		AutoSavePressed,
 		LoadPressed,
+		LoadSceneAssetRequested,
 		NewScenePressed,
 		CreateStagePressed
 	};
@@ -54,7 +56,6 @@ namespace HEIN
 	{
 	private:
 		bool m_isVisible = true;
-		bool m_showViewportPreview = false;
 		bool m_isSceneViewActive = true;
 		EditorViewportLayout m_viewportLayout = EditorViewportLayout::SceneViewOnly;
 		bool m_showColliders = true;
@@ -67,9 +68,6 @@ namespace HEIN
 		ImGuizmo::OPERATION m_currentGinzmoOperation = ImGuizmo::TRANSLATE;
 		ImGuizmo::MODE m_currentGinzmo = ImGuizmo::WORLD;
 
-		DirectX::SimpleMath::Vector2 m_viewportPos = DirectX::SimpleMath::Vector2(0.0f, 0.0f);
-		DirectX::SimpleMath::Vector2 m_viewportSize = DirectX::SimpleMath::Vector2(400.0f, 225.0f);
-		bool m_isViewportVisibleInUI = false;
 		float m_hierarchyWidth = 0.0f;
 		float m_inspectorWidth = 0.0f;
 		float m_toolbarHeight = 88.0f;
@@ -107,6 +105,9 @@ namespace HEIN
 		int m_draggingTransitionElement = 0; // 0 = None, 1 = Tip Text, 2 = Loading Bar
 		std::string m_toolbarStatusMessage;
 		float m_toolbarStatusTimer = 0.0f;
+		ContentBrowserPanel m_contentBrowser;
+		bool m_showContentBrowser = true;
+		std::string m_requestedSceneAssetPath;
 
 	public:
 		DebugUIManager() = default;
@@ -135,9 +136,6 @@ namespace HEIN
 
 		bool IsUIVisible() const { return m_isVisible; }
 
-		bool IsViewportPreviewEnabled() const { return m_showViewportPreview; }
-		void SetViewportPreviewEnabled(bool enabled) { m_showViewportPreview = enabled; }
-
 		bool IsSceneViewActive() const { return m_isSceneViewActive; }
 		void SetSceneViewActive(bool active)
 		{
@@ -162,12 +160,10 @@ namespace HEIN
 		bool IsShowUIEnabled() const { return m_showUI; }
 		void SetShowUIEnabled(bool enabled) { m_showUI = enabled; }
 
-		DirectX::SimpleMath::Vector2 GetViewportPos() const { return m_viewportPos; }
-		DirectX::SimpleMath::Vector2 GetViewportSize() const { return m_viewportSize; }
-		bool IsViewportVisibleInUI() const { return m_isViewportVisibleInUI; }
-
 		void SetSelectedActor(HEIN::Actor* actor) { SelectActor(actor); }
 		HEIN::Actor* GetSelectedActor() const { return m_selectedActor; }
+		const std::string& GetRequestedSceneAssetPath() const noexcept { return m_requestedSceneAssetPath; }
+		ContentBrowserPanel& GetContentBrowser() noexcept { return m_contentBrowser; }
 
 		void FocusOnActor(HEIN::Actor* actor);
 		void SelectActor(HEIN::Actor* actor);
@@ -177,8 +173,6 @@ namespace HEIN
 			GameContext& gameContext,
 			HEIN::ActorID& actorToDelete
 		);
-
-		void DrawViewportWindow(GameContext& gameContext, bool isMagnified);
 
 		void Update(
 			const GameContext& gameContext,
@@ -242,11 +236,13 @@ namespace HEIN
 		void SetViewportLayout(EditorViewportLayout) {}
 		void SetSelectedActor(HEIN::Actor*) {}
 		HEIN::Actor* GetSelectedActor() const { return nullptr; }
+		const std::string& GetRequestedSceneAssetPath() const noexcept
+		{
+			static const std::string s_empty;
+			return s_empty;
+		}
 		bool IsGameViewHovered() const { return true; }
 		bool IsSceneViewHovered() const { return false; }
-		DirectX::SimpleMath::Vector2 GetViewportPos() const { return DirectX::SimpleMath::Vector2::Zero; }
-		DirectX::SimpleMath::Vector2 GetViewportSize() const { return DirectX::SimpleMath::Vector2::Zero; }
-		bool IsViewportVisibleInUI() const { return false; }
 		RightPanelMode GetRightPanelMode() const { return RightPanelMode::Inspector; }
 		void SetRightPanelMode(RightPanelMode) {}
 	};

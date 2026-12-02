@@ -1,5 +1,7 @@
 #include "pch.h"
 #include "EditorUtils.h"
+#include "Assets/AssetRegistry.h"
+#include "Common/StringUtils.h"
 #include <windows.h>
 #include <commdlg.h>
 #include <shobjidl.h>
@@ -86,32 +88,19 @@ namespace HEIN
 	{
 		if (path.empty()) return false;
 
-		std::filesystem::path p(path);
-		std::wstring filename = p.filename().wstring();
-
-		std::vector<std::wstring> candidates = {
-			path,
-			std::wstring(L"Dual/") + path,
-			std::wstring(L"../Dual/") + path,
-			std::wstring(L"Resources/Font/") + filename,
-			std::wstring(L"Dual/Resources/Font/") + filename,
-			std::wstring(L"../Dual/Resources/Font/") + filename
-		};
-
-		for (const auto& candidate : candidates)
+		std::error_code ec;
+		const std::wstring resolved = AssetRegistry::ResolvePathW(path);
+		if (!resolved.empty() && std::filesystem::exists(resolved, ec) && std::filesystem::is_regular_file(resolved, ec))
 		{
-			try
-			{
-				if (std::filesystem::exists(candidate) && std::filesystem::is_regular_file(candidate))
-				{
-					return true;
-				}
-			}
-			catch (...)
-			{
-			}
+			return true;
 		}
-		return false;
+		const std::wstring filename = std::filesystem::path(path).filename().wstring();
+		const std::wstring byFontDir = AssetRegistry::ResolvePathW(L"Resources/Font/" + filename);
+		if (!byFontDir.empty() && std::filesystem::exists(byFontDir, ec) && std::filesystem::is_regular_file(byFontDir, ec))
+		{
+			return true;
+		}
+		return std::filesystem::exists(path, ec) && std::filesystem::is_regular_file(path, ec);
 	}
 
 	std::wstring EditorUtils::ImportFontFileToResources(const std::wstring& sourceFilePath)
@@ -126,28 +115,24 @@ namespace HEIN
 				return L"";
 			}
 
-			std::wstring filename = src.filename().wstring();
-			std::wstring relResult = std::wstring(L"Resources/Font/") + filename;
-
-			// Destination candidate folders for Font assets
-			std::vector<std::string> destDirs = {
-				"Resources/Font",
-				"Dual/Resources/Font",
-				"../Dual/Resources/Font"
-			};
-
-			for (const auto& dir : destDirs)
+			if (AssetRegistry* registry = AssetRegistry::GetActiveInstance())
 			{
-				if (std::filesystem::exists(dir) && std::filesystem::is_directory(dir))
+				const AssetID id = registry->ImportExternalFile(src, "Resources/Font");
+				if (const AssetMetadata* meta = registry->FindByID(id))
 				{
-					std::filesystem::path dest = std::filesystem::path(dir) / filename;
-					if (std::filesystem::absolute(src) != std::filesystem::absolute(dest))
-					{
-						std::filesystem::copy_file(src, dest, std::filesystem::copy_options::overwrite_existing);
-					}
+					return StringUtils::ToWString(meta->virtualPath);
 				}
 			}
 
+			const std::wstring filename = src.filename().wstring();
+			const std::wstring relResult = std::wstring(L"Resources/Font/") + filename;
+			const std::filesystem::path dest = AssetRegistry::ResolveWritePath("Resources/Font/" + src.filename().string());
+			std::error_code ec;
+			std::filesystem::create_directories(dest.parent_path(), ec);
+			if (std::filesystem::absolute(src, ec) != std::filesystem::absolute(dest, ec))
+			{
+				std::filesystem::copy_file(src, dest, std::filesystem::copy_options::overwrite_existing, ec);
+			}
 			return relResult;
 		}
 		catch (...)
