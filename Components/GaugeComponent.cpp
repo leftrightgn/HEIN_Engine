@@ -9,6 +9,8 @@
 #include "Components/TransformComponent.h"
 #include "DebugingTools/DebugUIManager.h"
 #include "DebugingTools/EditorUtils.h"
+#include "DebugingTools/AssetPickerWidget.h"
+#include "Assets/AssetRegistry.h"
 #include "Effect/ReadData.h"
 #include "Entities/Actor.h"
 #include "Entities/ActorManager.h"
@@ -162,20 +164,12 @@ void HEIN::GaugeComponent::EnsureGaugeShader(ID3D11Device* device)
         bool loadedCso = false;
         try
         {
-            psData = DX::ReadData(L"Resources/Shaders/GaugeUI_PS.cso");
+            psData = DX::ReadData(AssetRegistry::ResolveShaderPathW(L"GaugeUI_PS.cso").c_str());
             loadedCso = true;
         }
         catch (...)
         {
-            try
-            {
-                psData = DX::ReadData(L"GaugeUI_PS.cso");
-                loadedCso = true;
-            }
-            catch (...)
-            {
-                loadedCso = false;
-            }
+            loadedCso = false;
         }
 
         if (loadedCso && !psData.empty())
@@ -320,11 +314,8 @@ std::shared_ptr<DirectX::SpriteFont> HEIN::GaugeComponent::GetOrCreateFont(ID3D1
     if (it != s_gaugeFontCache.end() && it->second) return it->second;
 
     std::vector<std::wstring> candidates = {
-        path,
-        std::wstring(L"Dual/") + path,
-        std::wstring(L"../Dual/") + path,
-        std::wstring(L"../../Dual/Dual/") + path,
-        std::wstring(L"../") + path
+        AssetRegistry::ResolvePathW(path),
+        path
     };
 
     for (const auto& candidate : candidates)
@@ -1493,22 +1484,14 @@ void HEIN::GaugeComponent::OnInspectorGUI(GameContext& gameContext)
         ImGui::Separator();
         ImGui::Text("Gauge Bars: %d", static_cast<int>(m_bars.size()));
 
-        // Add new bar buttons
+        // Add new bar buttons (clean generic defaults; assign custom textures via Content Browser drag-and-drop)
         if (ImGui::Button("+ Add HP Bar"))
         {
             GaugeBarDef bar;
             bar.name = "HP";
             bar.gaugeType = GaugeType::HP;
             bar.fillColor = { 0.9f, 0.2f, 0.2f, 1.0f };
-            bar.backgroundTexPath = L"Resources/Textures/nborder.dds";
-            bar.borderTexPath = L"Resources/Textures/border.png.dds";
-            bar.fillTexPath = L"Resources/Textures/fill.dds";
-            bar.offset = { 0.0f, -579.0f };
-            bar.size = { 241.0f, 46.0f };
-            bar.fillStartPoint = 0.2173f;
-            bar.fillEndPoint = 1.0f;
-            bar.clipTexture = true;
-            bar.fillTexMatchesFrame = true;
+            bar.size = { 240.0f, 24.0f };
             bar.autoBind = true;
             m_bars.push_back(bar);
         }
@@ -1519,15 +1502,8 @@ void HEIN::GaugeComponent::OnInspectorGUI(GameContext& gameContext)
             bar.name = "Stamina";
             bar.gaugeType = GaugeType::Stamina;
             bar.fillColor = { 0.2f, 0.85f, 0.3f, 1.0f };
-            bar.backgroundTexPath = L"Resources/Textures/nborderg.dds";
-            bar.borderTexPath = L"Resources/Textures/borderg.dds";
-            bar.fillTexPath = L"Resources/Textures/fillg.dds";
-            bar.offset = { 26.0f, -547.0f };
-            bar.size = { 181.0f, 46.0f };
-            bar.fillStartPoint = 0.2173f;
-            bar.fillEndPoint = 1.0f;
-            bar.clipTexture = true;
-            bar.fillTexMatchesFrame = true;
+            bar.offset = { 0.0f, 32.0f };
+            bar.size = { 180.0f, 18.0f };
             bar.autoBind = true;
             m_bars.push_back(bar);
         }
@@ -1704,6 +1680,11 @@ void HEIN::GaugeComponent::OnInspectorGUI(GameContext& gameContext)
 
                 // Background Texture
                 {
+                    if (AssetPickerWidget::DrawAssetSlotW("Background Texture", bar.backgroundTexPath, AssetType::Texture, gameContext))
+                    {
+                        if (bar.backgroundTexPath.empty()) bar.RemoveBackgroundTexture();
+                        else LoadBarTextures(gameContext.deviceResources.GetD3DDevice(), bar);
+                    }
                     std::string pathStr = StringUtils::ToString(bar.backgroundTexPath);
                     if (ImGui::InputText("Background Texture", &pathStr))
                     {
@@ -1736,6 +1717,11 @@ void HEIN::GaugeComponent::OnInspectorGUI(GameContext& gameContext)
 
                 // Fill Texture
                 {
+                    if (AssetPickerWidget::DrawAssetSlotW("Fill Texture", bar.fillTexPath, AssetType::Texture, gameContext))
+                    {
+                        if (bar.fillTexPath.empty()) bar.RemoveFillTexture();
+                        else LoadBarTextures(gameContext.deviceResources.GetD3DDevice(), bar);
+                    }
                     std::string pathStr = StringUtils::ToString(bar.fillTexPath);
                     if (ImGui::InputText("Fill Texture", &pathStr))
                     {
@@ -1885,34 +1871,15 @@ void HEIN::GaugeComponent::OnInspectorGUI(GameContext& gameContext)
                         }
                     }
 
-                    // Resource Presets Dropdown
-                    const char* fontPresets[] = {
-                        "(Default / ImGui Font)",
-                        "Resources/Font/GraenMetal.spritefont",
-                        "Resources/Font/Shadows.spritefont",
-                        "Resources/Font/SegoeUI_18.spritefont"
-                    };
-                    int currentPreset = 0;
-                    for (int pIdx = 1; pIdx < 4; ++pIdx)
+                    // Drag-and-drop SpriteFont picker backed by AssetRegistry
+                    if (AssetPickerWidget::DrawAssetSlotW("SpriteFont Asset", bar.spriteFontPath, AssetType::Font, gameContext))
                     {
-                        std::wstring pW = StringUtils::ToWString(fontPresets[pIdx]);
-
-                        if (bar.spriteFontPath == pW)
+                        if (bar.spriteFontPath.empty())
                         {
-                            currentPreset = pIdx;
-                            break;
-                        }
-                    }
-                    if (ImGui::Combo("Font Preset", &currentPreset, fontPresets, 4))
-                    {
-                        if (currentPreset == 0)
-                        {
-                            bar.spriteFontPath.clear();
-                            bar.spriteFont.reset();
+                            bar.RemoveSpriteFont();
                         }
                         else
                         {
-                            bar.spriteFontPath = StringUtils::ToWString(fontPresets[currentPreset]);
                             LoadBarFont(gameContext.deviceResources.GetD3DDevice(), bar);
                         }
                     }

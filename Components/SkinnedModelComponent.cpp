@@ -9,6 +9,8 @@
 #include "System/ShadowSystem.h"
 #include "System/PostProcessSystem.h"
 #include "DebugingTools/EditorUtils.h"
+#include "DebugingTools/AssetPickerWidget.h"
+#include "Assets/AssetRegistry.h"
 #include "Effect/ReadData.h"
 #include "Entities/Actor.h"
 #include "Entities/ActorManager.h"
@@ -374,7 +376,7 @@ namespace HEIN
 			const char* target,
 			std::vector<uint8_t>& outBytecode)
 		{
-			const std::wstring resPath = std::wstring(L"Resources/Shaders/") + csoName;
+			const std::wstring resPath = AssetRegistry::ResolveShaderPathW(csoName);
 			try
 			{
 				outBytecode = DX::ReadData(resPath.c_str());
@@ -382,15 +384,7 @@ namespace HEIN
 			}
 			catch (...)
 			{
-				try
-				{
-					outBytecode = DX::ReadData(csoName);
-					return !outBytecode.empty();
-				}
-				catch (...)
-				{
-					outBytecode.clear();
-				}
+				outBytecode.clear();
 			}
 
 			Microsoft::WRL::ComPtr<ID3DBlob> blob;
@@ -780,22 +774,13 @@ namespace HEIN
 			bool loadedCso = false;
 			try
 			{
-				vsData = DX::ReadData(L"Resources/Shaders/CustomSkinned_VS.cso");
-				psData = DX::ReadData(L"Resources/Shaders/CustomSkinned_PS.cso");
+				vsData = DX::ReadData(AssetRegistry::ResolveShaderPathW(L"CustomSkinned_VS.cso").c_str());
+				psData = DX::ReadData(AssetRegistry::ResolveShaderPathW(L"CustomSkinned_PS.cso").c_str());
 				loadedCso = true;
 			}
 			catch (...)
 			{
-				try
-				{
-					vsData = DX::ReadData(L"CustomSkinned_VS.cso");
-					psData = DX::ReadData(L"CustomSkinned_PS.cso");
-					loadedCso = true;
-				}
-				catch (...)
-				{
-					loadedCso = false;
-				}
+				loadedCso = false;
 			}
 
 			Microsoft::WRL::ComPtr<ID3DBlob> vsBlob, psBlob, errorBlob;
@@ -2040,6 +2025,12 @@ namespace HEIN
 						m_owner->ToggleSkinnedModel();
 					}
 				}
+			}
+
+			// Drag-and-drop or search-pick any Skinned/Static mesh directly from AssetRegistry.
+			if (AssetPickerWidget::DrawAssetSlotW("Model Asset", m_modelPath, AssetType::SkinnedMesh, gameContext, nullptr, true))
+			{
+				m_needsReload = true;
 			}
 
 			// Model Path Editor

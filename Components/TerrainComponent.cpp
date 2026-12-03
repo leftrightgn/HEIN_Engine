@@ -10,6 +10,7 @@
 #include "DebugingTools/DebugUIManager.h"
 #include "DebugingTools/EditorUtils.h"
 #include "Effect/ReadData.h"
+#include "Assets/AssetRegistry.h"
 #include "Entities/Actor.h"
 #include "Entities/ActorManager.h"
 #include "Framework/GameContext.h"
@@ -27,11 +28,8 @@ static FILE* OpenFileWithFallback(const wchar_t* filename, const wchar_t* mode, 
 	if (!filename || filename[0] == L'\0') return nullptr;
 
 	std::vector<std::wstring> candidates = {
-		filename,
-		std::wstring(L"Dual/") + filename,
-		std::wstring(L"../Dual/") + filename,
-		std::wstring(L"../../Dual/Dual/") + filename,
-		std::wstring(L"../") + filename
+		AssetRegistry::ResolvePathW(filename),
+		filename
 	};
 
 	std::wstring fnStr = filename;
@@ -42,14 +40,10 @@ static FILE* OpenFileWithFallback(const wchar_t* filename, const wchar_t* mode, 
 		std::wstring ext = fnStr.substr(dotPos);
 		if (_wcsicmp(ext.c_str(), L".bmp") == 0)
 		{
-			candidates.push_back(base + L".r16");
-			candidates.push_back(L"Dual/" + base + L".r16");
-			candidates.push_back(L"../Dual/" + base + L".r16");
+			candidates.push_back(AssetRegistry::ResolvePathW(base + L".r16"));
 			if (base.find(L"_with_road") == std::wstring::npos)
 			{
-				candidates.push_back(base + L"_with_road.bmp");
-				candidates.push_back(L"Dual/" + base + L"_with_road.bmp");
-				candidates.push_back(L"../Dual/" + base + L"_with_road.bmp");
+				candidates.push_back(AssetRegistry::ResolvePathW(base + L"_with_road.bmp"));
 			}
 		}
 	}
@@ -146,7 +140,7 @@ bool HEIN::TerrainComponent::Initialize(
 		return false;
 	}
 
-	// All terrain textures go through the shared texture cache (handles ../Dual/ fallbacks
+	// All terrain textures go through the shared texture cache (handles AssetRegistry resolution
 	// and lets multiple terrains share the same SRV instead of loading the file twice).
 	m_texture.Reset();
 	if (!m_textureFilename.empty())
@@ -176,22 +170,13 @@ bool HEIN::TerrainComponent::Initialize(
 	bool loadedCso = false;
 	try
 	{
-		vsData = DX::ReadData(L"Resources/Shaders/Terrain_VS.cso");
-		psData = DX::ReadData(L"Resources/Shaders/Terrain_PS.cso");
+		vsData = DX::ReadData(AssetRegistry::ResolveShaderPathW(L"Terrain_VS.cso").c_str());
+		psData = DX::ReadData(AssetRegistry::ResolveShaderPathW(L"Terrain_PS.cso").c_str());
 		loadedCso = true;
 	}
 	catch (...)
 	{
-		try
-		{
-			vsData = DX::ReadData(L"Terrain_VS.cso");
-			psData = DX::ReadData(L"Terrain_PS.cso");
-			loadedCso = true;
-		}
-		catch (...)
-		{
-			loadedCso = false;
-		}
+		loadedCso = false;
 	}
 
 	Microsoft::WRL::ComPtr<ID3DBlob> vertexShaderBlob;

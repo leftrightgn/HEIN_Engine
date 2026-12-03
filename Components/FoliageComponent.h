@@ -144,10 +144,10 @@ namespace HEIN
 		int m_maskHeight = 0;
 		bool m_grassGenerated = false;
 
-		std::wstring m_foliageTexturePath = L"Dual/Resources/Textures/grass_diffuse.dds";
-		std::wstring m_noiseTexturePath = L"Dual/Resources/Textures/waternoise.dds";
-		std::wstring m_colorMapTexturePath = L"Dual/Resources/Textures/colormap.bmp";
-		std::wstring m_grassMaskTexturePath = L"Dual/Resources/Textures/grass_mask.dds";
+		std::wstring m_foliageTexturePath;
+		std::wstring m_noiseTexturePath;
+		std::wstring m_colorMapTexturePath;
+		std::wstring m_grassMaskTexturePath;
 		std::string m_foliageDataPath = "Resources/Data/FoliageData.json";
 		std::string m_binaryDataPath = "Resources/Data/FoliageData.bin";
 
@@ -171,7 +171,7 @@ namespace HEIN
 		// Editor Brush Settings
 		bool m_brushActive = true;
 		BrushMode m_brushMode = BrushMode::Paint;
-		int m_selectedTypeIndex = 0; // 0: Grass, 1: Flower, 2: Tree
+		int m_selectedTypeIndex = 0; // Active brush foliage category (Grass, Flower, or Tree)
 		float m_brushRadius = 5.0f;
 		int m_brushDensity = 12;
 		float m_minSpacing = 0.35f;

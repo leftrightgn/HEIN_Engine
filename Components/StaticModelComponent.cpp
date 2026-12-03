@@ -12,6 +12,8 @@
 #include "System/ShadowSystem.h"
 #include "System/PostProcessSystem.h"
 #include "DebugingTools/EditorUtils.h"
+#include "DebugingTools/AssetPickerWidget.h"
+#include "Assets/AssetRegistry.h"
 #include "Effect/ReadData.h"
 #include "Entities/Actor.h"
 #include "Entities/ActorManager.h"
@@ -253,22 +255,30 @@ namespace HEIN
             }
         }
 
+        // Check central AssetRegistry first so virtual paths resolve without redundant directory probing.
+        if (AssetRegistry* registry = AssetRegistry::GetActiveInstance())
+        {
+            const std::wstring resolved = registry->ResolveDiskPathW(path);
+            std::error_code regEc;
+            if (!resolved.empty() && std::filesystem::exists(resolved, regEc))
+            {
+                if (LoadOrGetCachedFileTexture(device, resolved, aliasKey, textureView, maxTextureDimension))
+                {
+                    return true;
+                }
+            }
+        }
+
         std::filesystem::path rawP(path);
         std::wstring filenameOnly = rawP.filename().wstring();
 
         std::vector<std::wstring> candidates = {
-            path,
-            L"Dual/" + path,
-            L"../Dual/" + path,
-            L"../../Dual/Dual/" + path,
-            L"../" + path,
-            L"../../" + path
+            AssetRegistry::ResolvePathW(path),
+            path
         };
         if (!filenameOnly.empty())
         {
-            candidates.push_back(L"Resources/Textures/" + filenameOnly);
-            candidates.push_back(L"Dual/Resources/Textures/" + filenameOnly);
-            candidates.push_back(L"../Dual/Resources/Textures/" + filenameOnly);
+            candidates.push_back(AssetRegistry::ResolvePathW(L"Resources/Textures/" + filenameOnly));
         }
 
         std::error_code ec;
@@ -536,22 +546,13 @@ void HEIN::StaticModelComponent::InitializeShaders(ID3D11Device* device)
         std::vector<uint8_t> vsData, psData;
         try
         {
-            vsData = DX::ReadData(L"Resources/Shaders/StaticModel_VS.cso");
-            psData = DX::ReadData(L"Resources/Shaders/StaticModel_PS.cso");
+            vsData = DX::ReadData(AssetRegistry::ResolveShaderPathW(L"StaticModel_VS.cso").c_str());
+            psData = DX::ReadData(AssetRegistry::ResolveShaderPathW(L"StaticModel_PS.cso").c_str());
             loadedCso = true;
         }
         catch (...)
         {
-            try
-            {
-                vsData = DX::ReadData(L"StaticModel_VS.cso");
-                psData = DX::ReadData(L"StaticModel_PS.cso");
-                loadedCso = true;
-            }
-            catch (...)
-            {
-                loadedCso = false;
-            }
+            loadedCso = false;
         }
 
         Microsoft::WRL::ComPtr<ID3DBlob> vsBlob, psBlob, errorBlob;
@@ -1358,6 +1359,12 @@ void HEIN::StaticModelComponent::OnInspectorGUI(GameContext& gameContext)
         ImGui::Checkbox("Visible", &m_isVisible);
         ImGui::SameLine();
         ImGui::Checkbox("Cast Shadow", &m_castShadows);
+
+        // Drag-and-drop or search-pick any Static/Skinned mesh directly from AssetRegistry.
+        if (AssetPickerWidget::DrawAssetSlotW("Model Asset", m_modelPath, AssetType::StaticMesh, gameContext, nullptr, true))
+        {
+            m_needsReload = true;
+        }
 
         // Model Path Editor
         std::string modelPathStr = StringUtils::ToString(m_modelPath);

@@ -274,6 +274,7 @@
     <ClInclude Include="Components\TerrainComponent.h" />
     <ClInclude Include="Components\GaugeComponent.h" />
     <ClInclude Include="Components\UIButtonComponent.h" />
+    <ClInclude Include="Components\UIComponent.h" />
     <ClInclude Include="Components\ParticleComponent.h" />
     <ClInclude Include="Components\SoundComponent.h" />
     <ClInclude Include="Components\PostProcessVolumeComponent.h" />
@@ -305,6 +306,7 @@
     <ClCompile Include="Components\TerrainComponent.cpp" />
     <ClCompile Include="Components\GaugeComponent.cpp" />
     <ClCompile Include="Components\UIButtonComponent.cpp" />
+    <ClCompile Include="Components\UIComponent.cpp" />
     <ClCompile Include="Components\ParticleComponent.cpp" />
     <ClCompile Include="Components\SoundComponent.cpp" />
     <ClCompile Include="Components\PostProcessVolumeComponent.cpp" />

@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "MeshColliderComponent.h"
+#include "Assets/AssetRegistry.h"
 #include "DebugingTools/EditorUtils.h"
 #include "Framework/GameContext.h"
 #if HEIN_WITH_EDITOR
@@ -32,10 +33,11 @@ void HEIN::MeshColliderComponent::LoadFromObj(const wchar_t* filePath, ID3D11Dev
 
 	if (m_objPath.empty()) return;
 
-	std::ifstream file(m_objPath);
-	if (!file.is_open())
+	const std::wstring resolvedObjPath = AssetRegistry::ResolvePathW(m_objPath);
+	std::ifstream file(resolvedObjPath);
+	if (!file.is_open() && resolvedObjPath != m_objPath)
 	{
-		file.open(L"Dual/" + m_objPath);
+		file.open(m_objPath);
 	}
 	if (!file.is_open()) return;
 

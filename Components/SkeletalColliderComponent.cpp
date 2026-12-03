@@ -2,6 +2,7 @@
 #include "Components/SkeletalColliderComponent.h"
 #include "Common/IBonePoseProvider.h"
 #include "Common/StringUtils.h"
+#include "Assets/AssetRegistry.h"
 #include "DebugingTools/DebugCollisionRenderer.h"
 #include "DebugingTools/DebugUIManager.h"
 #include "Entities/Actor.h"
@@ -64,27 +65,23 @@ static bool ResolveExistingPresetPath(const std::string& path, std::string& outR
 {
 	if (path.empty()) return false;
 	std::error_code ec;
-	const std::string candidates[3] = { path, "Dual/" + path, "../Dual/" + path };
-	for (const std::string& cand : candidates)
+	const std::string resolved = AssetRegistry::ResolvePath(path);
+	if (!resolved.empty() && std::filesystem::exists(resolved, ec))
 	{
-		if (std::filesystem::exists(cand, ec))
-		{
-			outResolved = cand;
-			return true;
-		}
+		outResolved = resolved;
+		return true;
+	}
+	if (std::filesystem::exists(path, ec))
+	{
+		outResolved = path;
+		return true;
 	}
 	return false;
 }
 
 static std::string ResolveWritePresetPath(const std::string& path)
 {
-	std::error_code ec;
-	if (std::filesystem::exists("Dual", ec) && std::filesystem::is_directory("Dual", ec) &&
-		path.rfind("Dual/", 0) != 0 && path.rfind("Dual\\", 0) != 0)
-	{
-		return "Dual/" + path;
-	}
-	return path;
+	return AssetRegistry::ResolveWritePath(path);
 }
 
 static void DrawCapsuleWireframe(

@@ -11,6 +11,8 @@
 #include "Entities/Actor.h"
 #include "DebugingTools/DebugUIManager.h"
 #include "DebugingTools/EditorUtils.h"
+#include "DebugingTools/AssetPickerWidget.h"
+#include "Assets/AssetRegistry.h"
 #if HEIN_WITH_EDITOR
 #include "ImGui/imgui.h"
 #include "ImGui/imgui_stdlib.h"
@@ -163,49 +165,34 @@ void HEIN::UIButtonComponent::RefreshDiscoveredFonts()
         }
     }
 
-    // Dynamic scanning of font directories on disk
-    std::vector<std::string> searchDirs = {
-        "Resources/Font",
-        "Dual/Resources/Font",
-        "../Dual/Resources/Font"
-    };
-
-    for (const auto& dir : searchDirs)
+    // Populate font list from central AssetRegistry instead of scanning hardcoded project directories.
+    if (HEIN::AssetRegistry* registry = HEIN::AssetRegistry::GetActiveInstance())
     {
-        if (std::filesystem::exists(dir) && std::filesystem::is_directory(dir))
+        for (const HEIN::AssetMetadata* meta : registry->GetAssetsByType(HEIN::AssetType::Font))
         {
-            try
+            if (!meta) continue;
+            const std::wstring relPath = HEIN::StringUtils::ToWString(meta->virtualPath);
+            if (std::find(s_discoveredFontPaths.begin(), s_discoveredFontPaths.end(), relPath) == s_discoveredFontPaths.end())
             {
-                for (const auto& entry : std::filesystem::directory_iterator(dir))
-                {
-                    if (entry.is_regular_file() && entry.path().extension() == ".spritefont")
-                    {
-                        std::wstring relPath = entry.path().wstring();
-                        for (auto& ch : relPath) { if (ch == L'\\') ch = L'/'; }
-                        auto pos = relPath.find(L"Resources/Font/");
-                        if (pos != std::wstring::npos)
-                        {
-                            relPath = relPath.substr(pos);
-                        }
-
-                        bool alreadyDiscovered = false;
-                        for (const auto& existing : s_discoveredFontPaths)
-                        {
-                            if (existing == relPath)
-                            {
-                                alreadyDiscovered = true;
-                                break;
-                            }
-                        }
-                        if (!alreadyDiscovered)
-                        {
-                            s_discoveredFontPaths.push_back(relPath);
-                        }
-                    }
-                }
+                s_discoveredFontPaths.push_back(relPath);
             }
-            catch (...)
+        }
+        return;
+    }
+
+    const std::string fallbackDir = HEIN::AssetRegistry::ResolvePath("Resources/Font");
+    std::error_code ec;
+    if (std::filesystem::exists(fallbackDir, ec) && std::filesystem::is_directory(fallbackDir, ec))
+    {
+        for (const auto& entry : std::filesystem::directory_iterator(fallbackDir, ec))
+        {
+            if (entry.is_regular_file(ec) && entry.path().extension() == ".spritefont")
             {
+                const std::wstring relPath = L"Resources/Font/" + entry.path().filename().wstring();
+                if (std::find(s_discoveredFontPaths.begin(), s_discoveredFontPaths.end(), relPath) == s_discoveredFontPaths.end())
+                {
+                    s_discoveredFontPaths.push_back(relPath);
+                }
             }
         }
     }
@@ -255,12 +242,9 @@ std::shared_ptr<DirectX::SpriteFont> HEIN::UIButtonComponent::GetOrCreateFont(ID
     std::wstring filename = p.filename().wstring();
 
     std::vector<std::wstring> candidates = {
-        path,
-        std::wstring(L"Dual/") + path,
-        std::wstring(L"../Dual/") + path,
-        std::wstring(L"Resources/Font/") + filename,
-        std::wstring(L"Dual/Resources/Font/") + filename,
-        std::wstring(L"../Dual/Resources/Font/") + filename
+        HEIN::AssetRegistry::ResolvePathW(path),
+        HEIN::AssetRegistry::ResolvePathW(L"Resources/Font/" + filename),
+        path
     };
 
     for (const auto& candidate : candidates)
@@ -1264,6 +1248,18 @@ void HEIN::UIButtonComponent::OnInspectorGUI(GameContext& gameContext)
             }
             ImGui::DragFloat("Font Size / Scale", &m_fontSize, 0.02f, 0.1f, 10.0f, "%.2fx");
             ImGui::DragFloat2("Text Offset (X, Y)", &m_textOffset.x, 1.0f);
+
+            if (AssetPickerWidget::DrawAssetSlotW("SpriteFont Asset (Drop / Pick)", m_spriteFontPath, AssetType::Font, gameContext))
+            {
+                if (m_spriteFontPath.empty())
+                {
+                    m_spriteFont.reset();
+                }
+                else
+                {
+                    LoadFont(gameContext.deviceResources.GetD3DDevice(), m_spriteFontPath);
+                }
+            }
 
             // Dynamically refresh discovered font paths and prune any deleted files from the list
             RefreshDiscoveredFonts();

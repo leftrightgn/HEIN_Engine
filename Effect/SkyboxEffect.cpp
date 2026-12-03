@@ -12,6 +12,7 @@
 #include "DirectXHelpers.h"
 #include "GraphicsMemory.h"
 #include "ReadData.h"
+#include "Assets/AssetRegistry.h"
 #include <stdexcept>
 
 using namespace DirectX;
@@ -29,14 +30,14 @@ SkyboxEffect::SkyboxEffect(_In_ ID3D11Device* device) :
 {
     static_assert((sizeof(SkyboxEffect::SkyboxEffectConstants) % 16) == 0, "CB size alignment");
 
-    // Get shaders
-    m_vsBlob = DX::ReadData(L"Resources/Shaders/SkyboxEffect_VS.cso");
+    // Get shaders through the central AssetRegistry shader resolver
+    m_vsBlob = DX::ReadData(HEIN::AssetRegistry::ResolveShaderPathW(L"SkyboxEffect_VS.cso").c_str());
 
     DX::ThrowIfFailed(
         device->CreateVertexShader(m_vsBlob.data(), m_vsBlob.size(),
             nullptr, m_vs.ReleaseAndGetAddressOf()));
 
-    auto psBlob = DX::ReadData(L"Resources/Shaders/SkyboxEffect_PS.cso");
+    auto psBlob = DX::ReadData(HEIN::AssetRegistry::ResolveShaderPathW(L"SkyboxEffect_PS.cso").c_str());
 
     DX::ThrowIfFailed(
         device->CreatePixelShader(psBlob.data(), psBlob.size(),

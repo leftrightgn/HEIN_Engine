@@ -10,6 +10,7 @@
 #include "Components/TerrainComponent.h"
 #include "Components/TransformComponent.h"
 #include "DebugingTools/DebugRenderer.h"
+#include "Assets/AssetRegistry.h"
 #include "Effect/ReadData.h"
 #include "Entities/Actor.h"
 #include "Entities/ActorManager.h"
@@ -224,22 +225,13 @@ namespace HEIN
 		bool loadedCso = false;
 		try
 		{
-			vsData = DX::ReadData(L"Resources/Shaders/Foliage_VS.cso");
-			psData = DX::ReadData(L"Resources/Shaders/Foliage_PS.cso");
+			vsData = DX::ReadData(AssetRegistry::ResolveShaderPathW(L"Foliage_VS.cso").c_str());
+			psData = DX::ReadData(AssetRegistry::ResolveShaderPathW(L"Foliage_PS.cso").c_str());
 			loadedCso = true;
 		}
 		catch (...)
 		{
-			try
-			{
-				vsData = DX::ReadData(L"Foliage_VS.cso");
-				psData = DX::ReadData(L"Foliage_PS.cso");
-				loadedCso = true;
-			}
-			catch (...)
-			{
-				loadedCso = false;
-			}
+			loadedCso = false;
 		}
 
 		Microsoft::WRL::ComPtr<ID3DBlob> vsBlob, psBlob, errorBlob;
@@ -708,15 +700,15 @@ namespace HEIN
 			return true;
 		}
 
+		const std::wstring filenameOnly = std::filesystem::path(path).filename().wstring();
 		std::vector<std::wstring> candidates = {
-			path,
-			L"../" + path,
-			L"../../" + path,
-			L"../Dual/" + path,
-			L"Dual/" + path,
-			L"Resources/Textures/" + path.substr(path.find_last_of(L"/\\") + 1),
-			L"../Dual/Resources/Textures/" + path.substr(path.find_last_of(L"/\\") + 1)
+			AssetRegistry::ResolvePathW(path),
+			path
 		};
+		if (!filenameOnly.empty())
+		{
+			candidates.push_back(AssetRegistry::ResolvePathW(L"Resources/Textures/" + filenameOnly));
+		}
 
 		for (const auto& testPath : candidates)
 		{
@@ -1713,50 +1705,30 @@ void FoliageComponent::OnInspectorGUI(GameContext& /*gameContext*/) {}
 	std::string FoliageComponent::ResolveDataPath(const std::string& path, bool forWriting) const
 	{
 		namespace fs = std::filesystem;
+		if (path.empty()) return path;
+
+		const std::string filename = fs::path(path).filename().string();
+		const std::string canonicalVirtual = (path.find('/') == std::string::npos && path.find('\\') == std::string::npos)
+			? ("Resources/Data/" + filename)
+			: path;
+
+		if (forWriting)
+		{
+			return AssetRegistry::ResolveWritePath(canonicalVirtual);
+		}
+
 		std::error_code ec;
-
-		if (!forWriting)
+		const std::string resolved = AssetRegistry::ResolvePath(canonicalVirtual);
+		if (!resolved.empty() && fs::exists(resolved, ec))
 		{
-			std::vector<std::string> candidates = {
-				path,
-				"Dual/Resources/Data/" + fs::path(path).filename().string(),
-				"Resources/Data/" + fs::path(path).filename().string(),
-				"Dual/" + path,
-				"../Dual/Resources/Data/" + fs::path(path).filename().string(),
-				"../" + path,
-				"../../" + path
-			};
-
-			for (const auto& testPath : candidates)
-			{
-				if (fs::exists(testPath, ec))
-				{
-					return testPath;
-				}
-			}
-			return path;
+			return resolved;
 		}
-		else
+		const std::string byDataDir = AssetRegistry::ResolvePath("Resources/Data/" + filename);
+		if (!byDataDir.empty() && fs::exists(byDataDir, ec))
 		{
-			std::vector<std::string> candidates = {
-				path,
-				"Dual/Resources/Data/" + fs::path(path).filename().string(),
-				"Resources/Data/" + fs::path(path).filename().string(),
-				"Dual/" + path,
-				"../Dual/Resources/Data/" + fs::path(path).filename().string()
-			};
-
-			for (const auto& testPath : candidates)
-			{
-				fs::path p(testPath);
-				fs::path parent = p.parent_path();
-				if (!parent.empty() && fs::exists(parent, ec))
-				{
-					return testPath;
-				}
-			}
-			return path;
+			return byDataDir;
 		}
+		return path;
 	}
 
 	bool FoliageComponent::SaveInstancesToJson(const std::string& path)
@@ -1959,47 +1931,7 @@ void FoliageComponent::OnInspectorGUI(GameContext& /*gameContext*/) {}
 
 	std::string FoliageComponent::ResolveBinaryPath(const std::string& path, bool forWriting) const
 	{
-		namespace fs = std::filesystem;
-		std::error_code ec;
-
-		if (!forWriting)
-		{
-			std::vector<std::string> candidates = {
-				path,
-				"Dual/Resources/Data/" + path,
-				"../Dual/Resources/Data/" + path,
-				"../" + path,
-				"../../" + path
-			};
-
-			for (const auto& testPath : candidates)
-			{
-				if (fs::exists(testPath, ec))
-				{
-					return testPath;
-				}
-			}
-			return path;
-		}
-		else
-		{
-			std::vector<std::string> candidates = {
-				path,
-				"Dual/Resources/Data/" + path,
-				"../Dual/Resources/Data/" + path
-			};
-
-			for (const auto& testPath : candidates)
-			{
-				fs::path p(testPath);
-				fs::path parent = p.parent_path();
-				if (parent.empty() || fs::exists(parent, ec))
-				{
-					return testPath;
-				}
-			}
-			return path;
-		}
+		return ResolveDataPath(path, forWriting);
 	}
 
 	bool FoliageComponent::SaveInstancesToBinary(const std::string& path)

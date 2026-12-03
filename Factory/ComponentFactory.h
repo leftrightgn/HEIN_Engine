@@ -26,6 +26,7 @@
 #include "Components/TerrainComponent.h"
 #include "Components/TransformComponent.h"
 #include "Components/UIButtonComponent.h"
+#include "Components/UIComponent.h"
 #include "Components/ParticleComponent.h"
 #include "Components/SoundComponent.h"
 #include "Components/PostProcessVolumeComponent.h"
@@ -153,6 +154,7 @@ namespace HEIN
 			RegisterComponent<OBBColliderComponent>("OBBColliderComponent");
 			RegisterComponent<SphereColliderComponent>("SphereColliderComponent");
 			RegisterComponent<UIButtonComponent>("UIButtonComponent");
+			RegisterComponent<UIComponent>("UIComponent");
 			RegisterComponent<TerrainComponent>("TerrainComponent");
 			RegisterComponent<TerrainColliderComponent>("TerrainColliderComponent");
 			RegisterComponent<LightComponent>("LightComponent");
