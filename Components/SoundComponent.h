@@ -1,5 +1,6 @@
 #pragma once
 #include "Components/IComponent.h"
+#include "Assets/AssetTypes.h"
 #include "System/AudioSystem.h"
 #include <functional>
 #include <map>
@@ -15,6 +16,7 @@ namespace HEIN
 	struct SoundCueEntry
 	{
 		std::string cueName = "NewCue";
+		AssetID assetID = INVALID_ASSET_ID;
 		std::string filePath = "";
 		AudioBus bus = AudioBus::CombatSFX;
 		float volume = 1.0f;
@@ -48,6 +50,8 @@ namespace HEIN
 		using PresetCallback = std::function<void(SoundComponent&)>;
 
 	private:
+		std::string m_soundBankPath;
+		AssetID m_soundBankAssetID = INVALID_ASSET_ID;
 		std::vector<SoundCueEntry> m_cues;
 		bool m_hasTriggeredPlayOnStart = false;
 
@@ -72,8 +76,14 @@ namespace HEIN
 
 		// - Primary Cue Playback API
 		bool PlayCue(const std::string& cueName, float volumeMultiplier = 1.0f);
+		bool PlayEvent(const std::string& eventKey, float volumeMultiplier = 1.0f);
 		bool PlayCueOrFallbackPath(const std::string& cueNameOrFilePath, AudioBus defaultBus = AudioBus::CombatSFX, float volumeMultiplier = 1.0f);
 		void StopCue(const std::string& cueName, float fadeOutDuration = 0.5f);
+
+		// Data-driven SoundBank (.soundbank.json) authoring and loading.
+		bool LoadSoundBank(const std::string& soundBankPath, bool clearExisting = false);
+		bool SaveSoundBank(const std::string& soundBankPath) const;
+		const std::string& GetSoundBankPath() const noexcept { return m_soundBankPath; }
 
 		// Plays the cue mapped to eventKey, or falls back to a caller-supplied audio file path if unmapped.
 		bool PlayEventCue(

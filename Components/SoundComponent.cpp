@@ -1,7 +1,9 @@
 #include "pch.h"
 #include "Components/SoundComponent.h"
+#include "Assets/AssetRegistry.h"
 #include "Components/TransformComponent.h"
 #include "DebugingTools/EditorUtils.h"
+#include "DebugingTools/AssetPickerWidget.h"
 #include "Entities/Actor.h"
 #include "Framework/GameContext.h"
 #if HEIN_WITH_EDITOR
@@ -11,14 +13,10 @@
 #include <algorithm>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 
 namespace HEIN
 {
-	static std::string WideToUtf8Str(const std::wstring& wstr)
-	{
-		return StringUtils::ToString(wstr);
-	}
-
 	SoundComponent::SoundComponent(Actor* owner)
 		: IComponent(owner)
 	{
@@ -92,12 +90,33 @@ namespace HEIN
 		}
 	}
 
+	// Resolve GUID first via AssetRegistry so renamed or moved audio files keep working automatically.
+	static std::string ResolveCueAudioPath(const SoundCueEntry& entry)
+	{
+		if (entry.assetID != INVALID_ASSET_ID)
+		{
+			if (AssetRegistry* registry = AssetRegistry::GetActiveInstance())
+			{
+				if (const AssetMetadata* meta = registry->FindByID(entry.assetID))
+				{
+					return meta->virtualPath;
+				}
+			}
+		}
+		return entry.filePath;
+	}
+
 	bool SoundComponent::PlayCue(const std::string& cueName, float volumeMultiplier)
 	{
 		if (cueName.empty()) return false;
 
 		const SoundCueEntry* entry = FindCue(cueName);
-		if (!entry || entry->filePath.empty())
+		if (!entry)
+		{
+			return false;
+		}
+		const std::string resolvedCuePath = ResolveCueAudioPath(*entry);
+		if (resolvedCuePath.empty())
 		{
 			return false;
 		}
@@ -114,12 +133,12 @@ namespace HEIN
 			{
 				audio->TriggerSidechainDuck(entry->ducking);
 			}
-			return audio->PlayBGM(entry->filePath, finalVol, finalPitch, entry->crossfadeDuration, entry->isLooping, false);
+			return audio->PlayBGM(resolvedCuePath, finalVol, finalPitch, entry->crossfadeDuration, entry->isLooping, false);
 		}
 
 		HEIN::ActorID ownerID = (m_owner != nullptr) ? m_owner->GetID() : INVALID_ACTOR_ID;
 		return audio->PlayCue(
-			entry->filePath,
+			resolvedCuePath,
 			entry->bus,
 			finalVol,
 			finalPitch,
@@ -132,6 +151,17 @@ namespace HEIN
 			ownerID,
 			entry->cueName
 		);
+	}
+
+	bool SoundComponent::PlayEvent(const std::string& eventKey, float volumeMultiplier)
+	{
+		if (eventKey.empty()) return false;
+		const std::string& mappedCue = GetEventCue(eventKey);
+		if (!mappedCue.empty() && PlayCue(mappedCue, volumeMultiplier))
+		{
+			return true;
+		}
+		return PlayCue(eventKey, volumeMultiplier);
 	}
 
 	bool SoundComponent::PlayCueOrFallbackPath(const std::string& cueNameOrFilePath, AudioBus defaultBus, float volumeMultiplier)
@@ -345,13 +375,182 @@ namespace HEIN
 	}
 	void SoundComponent::CopyConfigurationFrom(const SoundComponent& other)
 	{
+		m_soundBankPath = other.m_soundBankPath;
+		m_soundBankAssetID = other.m_soundBankAssetID;
 		m_cues = other.m_cues;
 		m_eventCueMap = other.m_eventCueMap;
+	}
+
+	static nlohmann::json SerializeCueEntry(const SoundCueEntry& cue)
+	{
+		nlohmann::json cJson;
+		cJson["CueName"] = cue.cueName;
+		cJson["FilePath"] = cue.filePath;
+		if (cue.assetID != INVALID_ASSET_ID)
+		{
+			cJson["AudioAsset"] = AssetRef{ cue.assetID, cue.filePath }.Serialize();
+		}
+		cJson["Bus"] = AudioSystem::AudioBusToString(cue.bus);
+		cJson["Volume"] = cue.volume;
+		cJson["Pitch"] = cue.pitch;
+		cJson["PitchVariance"] = cue.pitchVariance;
+		cJson["IsLooping"] = cue.isLooping;
+		cJson["PlayOnStart"] = cue.playOnStart;
+		cJson["CrossfadeDuration"] = cue.crossfadeDuration;
+		cJson["Is3D"] = cue.is3D;
+		cJson["MinDistance"] = cue.minDistance;
+		cJson["MaxDistance"] = cue.maxDistance;
+		cJson["DuckEnabled"] = cue.ducking.enabled;
+		cJson["DuckTargetBus"] = AudioSystem::AudioBusToString(cue.ducking.targetBus);
+		cJson["DuckTargetVolume"] = cue.ducking.targetVolume;
+		cJson["DuckAttackSpeed"] = cue.ducking.attackSpeed;
+		cJson["DuckHoldDuration"] = cue.ducking.holdDuration;
+		cJson["DuckReleaseSpeed"] = cue.ducking.releaseSpeed;
+		return cJson;
+	}
+
+	static SoundCueEntry DeserializeCueEntry(const nlohmann::json& cJson)
+	{
+		SoundCueEntry cue;
+		cue.cueName = cJson.value("CueName", "NewCue");
+		if (cJson.contains("AudioAsset"))
+		{
+			AssetRef ref;
+			ref.Deserialize(cJson["AudioAsset"]);
+			cue.assetID = ref.id;
+			cue.filePath = ref.cachedPath;
+		}
+		if (cue.filePath.empty())
+		{
+			cue.filePath = cJson.value("FilePath", "");
+		}
+		if (cue.assetID == INVALID_ASSET_ID && !cue.filePath.empty())
+		{
+			if (AssetRegistry* registry = AssetRegistry::GetActiveInstance())
+			{
+				if (const AssetMetadata* meta = registry->FindByPath(cue.filePath))
+				{
+					cue.assetID = meta->id;
+				}
+			}
+		}
+		cue.bus = AudioSystem::StringToAudioBus(cJson.value("Bus", "CombatSFX"));
+		cue.volume = cJson.value("Volume", 1.0f);
+		cue.pitch = cJson.value("Pitch", 0.0f);
+		cue.pitchVariance = cJson.value("PitchVariance", 0.04f);
+		cue.isLooping = cJson.value("IsLooping", false);
+		cue.playOnStart = cJson.value("PlayOnStart", false);
+		cue.crossfadeDuration = cJson.value("CrossfadeDuration", 1.2f);
+		cue.is3D = cJson.value("Is3D", false);
+		cue.minDistance = cJson.value("MinDistance", 15.0f);
+		cue.maxDistance = cJson.value("MaxDistance", 160.0f);
+		cue.ducking.enabled = cJson.value("DuckEnabled", false);
+		cue.ducking.targetBus = AudioSystem::StringToAudioBus(cJson.value("DuckTargetBus", "BGM"));
+		cue.ducking.targetVolume = cJson.value("DuckTargetVolume", 0.25f);
+		cue.ducking.attackSpeed = cJson.value("DuckAttackSpeed", 28.0f);
+		cue.ducking.holdDuration = cJson.value("DuckHoldDuration", 0.30f);
+		cue.ducking.releaseSpeed = cJson.value("DuckReleaseSpeed", 3.2f);
+		return cue;
+	}
+
+	bool SoundComponent::LoadSoundBank(const std::string& soundBankPath, bool clearExisting)
+	{
+		if (soundBankPath.empty()) return false;
+		const std::string resolvedPath = AssetRegistry::ResolvePath(soundBankPath);
+		std::ifstream in(resolvedPath);
+		if (!in.is_open() && resolvedPath != soundBankPath)
+		{
+			in.open(soundBankPath);
+		}
+		if (!in.is_open()) return false;
+
+		try
+		{
+			nlohmann::json bankJson;
+			in >> bankJson;
+			if (!bankJson.is_object()) return false;
+
+			m_soundBankPath = NormalizeVirtualPath(soundBankPath);
+			if (AssetRegistry* registry = AssetRegistry::GetActiveInstance())
+			{
+				if (const AssetMetadata* meta = registry->FindByPath(m_soundBankPath))
+				{
+					m_soundBankAssetID = meta->id;
+					m_soundBankPath = meta->virtualPath;
+				}
+			}
+
+			if (clearExisting)
+			{
+				m_cues.clear();
+				m_eventCueMap.clear();
+			}
+
+			if (bankJson.contains("EventCueMap") && bankJson["EventCueMap"].is_object())
+			{
+				for (auto it = bankJson["EventCueMap"].begin(); it != bankJson["EventCueMap"].end(); ++it)
+				{
+					if (it.value().is_string())
+					{
+						m_eventCueMap[it.key()] = it.value().get<std::string>();
+					}
+				}
+			}
+			if (bankJson.contains("Cues") && bankJson["Cues"].is_array())
+			{
+				for (const auto& cJson : bankJson["Cues"])
+				{
+					AddOrUpdateCue(DeserializeCueEntry(cJson));
+				}
+			}
+			return true;
+		}
+		catch (...)
+		{
+			return false;
+		}
+	}
+
+	bool SoundComponent::SaveSoundBank(const std::string& soundBankPath) const
+	{
+		if (soundBankPath.empty()) return false;
+		const std::string targetPath = AssetRegistry::ResolveWritePath(soundBankPath);
+		std::error_code ec;
+		std::filesystem::create_directories(std::filesystem::path(targetPath).parent_path(), ec);
+
+		nlohmann::json bankJson;
+		nlohmann::json eventMapJson = nlohmann::json::object();
+		for (const auto& kv : m_eventCueMap)
+		{
+			eventMapJson[kv.first] = kv.second;
+		}
+		bankJson["EventCueMap"] = eventMapJson;
+		bankJson["Cues"] = nlohmann::json::array();
+		for (const auto& cue : m_cues)
+		{
+			bankJson["Cues"].push_back(SerializeCueEntry(cue));
+		}
+
+		std::ofstream out(targetPath);
+		if (!out.is_open()) return false;
+		out << bankJson.dump(2);
+		out.close();
+
+		if (AssetRegistry* registry = AssetRegistry::GetActiveInstance())
+		{
+			registry->GetOrRegisterPath(soundBankPath);
+		}
+		return true;
 	}
 
 	nlohmann::json SoundComponent::Serialize()
 	{
 		nlohmann::json data = IComponent::Serialize();
+		if (!m_soundBankPath.empty() || m_soundBankAssetID != INVALID_ASSET_ID)
+		{
+			data["SoundBankAsset"] = AssetRef{ m_soundBankAssetID, m_soundBankPath }.Serialize();
+		}
+
 		nlohmann::json eventMapJson = nlohmann::json::object();
 		for (const auto& kv : m_eventCueMap)
 		{
@@ -362,26 +561,7 @@ namespace HEIN
 		data["Cues"] = nlohmann::json::array();
 		for (const auto& cue : m_cues)
 		{
-			nlohmann::json cJson;
-			cJson["CueName"] = cue.cueName;
-			cJson["FilePath"] = cue.filePath;
-			cJson["Bus"] = AudioSystem::AudioBusToString(cue.bus);
-			cJson["Volume"] = cue.volume;
-			cJson["Pitch"] = cue.pitch;
-			cJson["PitchVariance"] = cue.pitchVariance;
-			cJson["IsLooping"] = cue.isLooping;
-			cJson["PlayOnStart"] = cue.playOnStart;
-			cJson["CrossfadeDuration"] = cue.crossfadeDuration;
-			cJson["Is3D"] = cue.is3D;
-			cJson["MinDistance"] = cue.minDistance;
-			cJson["MaxDistance"] = cue.maxDistance;
-			cJson["DuckEnabled"] = cue.ducking.enabled;
-			cJson["DuckTargetBus"] = AudioSystem::AudioBusToString(cue.ducking.targetBus);
-			cJson["DuckTargetVolume"] = cue.ducking.targetVolume;
-			cJson["DuckAttackSpeed"] = cue.ducking.attackSpeed;
-			cJson["DuckHoldDuration"] = cue.ducking.holdDuration;
-			cJson["DuckReleaseSpeed"] = cue.ducking.releaseSpeed;
-			data["Cues"].push_back(cJson);
+			data["Cues"].push_back(SerializeCueEntry(cue));
 		}
 		return data;
 	}
@@ -390,7 +570,34 @@ namespace HEIN
 	{
 		IComponent::Deserialize(data);
 
+		m_soundBankPath.clear();
+		m_soundBankAssetID = INVALID_ASSET_ID;
 		m_eventCueMap.clear();
+		m_cues.clear();
+
+		// Load referenced SoundBank first so per-actor EventCueMap and Cues below cleanly override it.
+		if (data.contains("SoundBankAsset"))
+		{
+			AssetRef bankRef;
+			bankRef.Deserialize(data["SoundBankAsset"]);
+			m_soundBankAssetID = bankRef.id;
+			m_soundBankPath = bankRef.cachedPath;
+			if (m_soundBankAssetID != INVALID_ASSET_ID)
+			{
+				if (AssetRegistry* registry = AssetRegistry::GetActiveInstance())
+				{
+					if (const AssetMetadata* meta = registry->FindByID(m_soundBankAssetID))
+					{
+						m_soundBankPath = meta->virtualPath;
+					}
+				}
+			}
+			if (!m_soundBankPath.empty())
+			{
+				LoadSoundBank(m_soundBankPath, true);
+			}
+		}
+
 		if (data.contains("EventCueMap") && data["EventCueMap"].is_object())
 		{
 			for (auto it = data["EventCueMap"].begin(); it != data["EventCueMap"].end(); ++it)
@@ -401,43 +608,19 @@ namespace HEIN
 				}
 			}
 		}
-		// Backwards-compatible load for legacy scene files that stored individual impact cue keys.
+
+		// Legacy plain-key compatibility for older scene JSONs without hardcoding any game cue name.
 		if (data.contains("ParryClashCue") && data["ParryClashCue"].is_string()) m_eventCueMap["ParryClash"] = data["ParryClashCue"].get<std::string>();
 		if (data.contains("BlockGuardCue") && data["BlockGuardCue"].is_string()) m_eventCueMap["BlockGuard"] = data["BlockGuardCue"].get<std::string>();
 		if (data.contains("GuardBreakCue") && data["GuardBreakCue"].is_string()) m_eventCueMap["GuardBreak"] = data["GuardBreakCue"].get<std::string>();
 		if (data.contains("FleshHitCue") && data["FleshHitCue"].is_string()) m_eventCueMap["FleshHit"] = data["FleshHitCue"].get<std::string>();
-		if (data.contains("HeavyHitCue") && data["HeavyHitCue"].is_string())
-		{
-			std::string heavy = data["HeavyHitCue"].get<std::string>();
-			if (heavy == "Slash_Heavy") heavy = "Hit_Flesh";
-			m_eventCueMap["HeavyHit"] = heavy;
-		}
+		if (data.contains("HeavyHitCue") && data["HeavyHitCue"].is_string()) m_eventCueMap["HeavyHit"] = data["HeavyHitCue"].get<std::string>();
 
-		m_cues.clear();
 		if (data.contains("Cues") && data["Cues"].is_array())
 		{
 			for (const auto& cJson : data["Cues"])
 			{
-				SoundCueEntry cue;
-				cue.cueName = cJson.value("CueName", "NewCue");
-				cue.filePath = cJson.value("FilePath", "");
-				cue.bus = AudioSystem::StringToAudioBus(cJson.value("Bus", "CombatSFX"));
-				cue.volume = cJson.value("Volume", 1.0f);
-				cue.pitch = cJson.value("Pitch", 0.0f);
-				cue.pitchVariance = cJson.value("PitchVariance", 0.04f);
-				cue.isLooping = cJson.value("IsLooping", false);
-				cue.playOnStart = cJson.value("PlayOnStart", false);
-				cue.crossfadeDuration = cJson.value("CrossfadeDuration", 1.2f);
-				cue.is3D = cJson.value("Is3D", false);
-				cue.minDistance = cJson.value("MinDistance", 15.0f);
-				cue.maxDistance = cJson.value("MaxDistance", 160.0f);
-				cue.ducking.enabled = cJson.value("DuckEnabled", false);
-				cue.ducking.targetBus = AudioSystem::StringToAudioBus(cJson.value("DuckTargetBus", "BGM"));
-				cue.ducking.targetVolume = cJson.value("DuckTargetVolume", 0.25f);
-				cue.ducking.attackSpeed = cJson.value("DuckAttackSpeed", 28.0f);
-				cue.ducking.holdDuration = cJson.value("DuckHoldDuration", 0.30f);
-				cue.ducking.releaseSpeed = cJson.value("DuckReleaseSpeed", 3.2f);
-				m_cues.push_back(cue);
+				AddOrUpdateCue(DeserializeCueEntry(cJson));
 			}
 		}
 	}
@@ -445,11 +628,45 @@ namespace HEIN
 #if HEIN_WITH_EDITOR
 	void SoundComponent::OnInspectorGUI(GameContext& gameContext)
 	{
-		HWND windowHandle = gameContext.deviceResources.GetWindow();
 		AudioSystem* audio = AudioSystem::GetInstance();
 
-		if (ImGui::CollapsingHeader("Sound Component (BGM, Combat SFX & Sidechain Ducking)", ImGuiTreeNodeFlags_DefaultOpen))
+		if (ImGui::CollapsingHeader("Sound Component (SoundBank, Cues & Sidechain Ducking)", ImGuiTreeNodeFlags_DefaultOpen))
 		{
+			// Data-driven SoundBank asset slot (drag-and-drop .soundbank.json from Content Browser).
+			if (AssetPickerWidget::DrawAssetSlot("SoundBank Asset", m_soundBankPath, AssetType::SoundBank, gameContext))
+			{
+				if (!m_soundBankPath.empty())
+				{
+					LoadSoundBank(m_soundBankPath, true);
+				}
+				else
+				{
+					m_soundBankAssetID = INVALID_ASSET_ID;
+				}
+			}
+			if (!m_soundBankPath.empty())
+			{
+				if (ImGui::SmallButton("Reload Bank"))
+				{
+					LoadSoundBank(m_soundBankPath, true);
+				}
+				ImGui::SameLine();
+				if (ImGui::SmallButton("Save Bank"))
+				{
+					SaveSoundBank(m_soundBankPath);
+				}
+			}
+			else if (!m_cues.empty() && ImGui::SmallButton("Save Cues As SoundBank..."))
+			{
+				std::string actorName = m_owner ? StringUtils::ToString(m_owner->GetTag()) : "Actor";
+				if (actorName.empty()) actorName = "Actor";
+				const std::string defaultBankPath = "Resources/Data/Audio/" + actorName + ".soundbank.json";
+				if (SaveSoundBank(defaultBankPath))
+				{
+					m_soundBankPath = defaultBankPath;
+				}
+			}
+
 			// - Dynamically registered actor audio presets (supplied by the active game module)
 			const auto& presets = GetPresetRegistry();
 			if (!presets.empty())
@@ -538,7 +755,6 @@ namespace HEIN
 				m_cues.push_back(newEntry);
 			}
 
-			const auto& discoveredFiles = AudioSystem::GetDiscoveredAudioFiles();
 			const char* busNames[] = { "Master", "BGM", "Ambient", "CombatSFX", "CharacterSFX", "UISFX" };
 
 			int cueToDelete = -1;
@@ -571,34 +787,12 @@ namespace HEIN
 				{
 					ImGui::InputText("Cue Name (ID)", &cue.cueName);
 
-					// - Discovered .wav file dropdown + File Browser
-					if (!discoveredFiles.empty())
+					if (AssetPickerWidget::DrawAssetSlot("Audio Asset", cue.filePath, AssetType::Audio, gameContext))
 					{
-						if (ImGui::BeginCombo("Audio Asset (.wav)", cue.filePath.empty() ? "<Select .wav>" : cue.filePath.c_str()))
+						if (AssetRegistry* registry = gameContext.assetRegistry ? gameContext.assetRegistry : AssetRegistry::GetActiveInstance())
 						{
-							for (const auto& f : discoveredFiles)
-							{
-								bool isSel = (cue.filePath == f);
-								if (ImGui::Selectable(f.c_str(), isSel))
-								{
-									cue.filePath = f;
-								}
-								if (isSel) ImGui::SetItemDefaultFocus();
-							}
-							ImGui::EndCombo();
-						}
-					}
-					ImGui::InputText("File Path", &cue.filePath);
-					ImGui::SameLine();
-					if (ImGui::Button("Browse..."))
-					{
-						std::wstring selected = EditorUtils::OpenFileDialog(L"WAV Audio Files\0*.wav\0All Files\0*.*\0", windowHandle);
-						if (!selected.empty())
-						{
-							std::wstring rel = EditorUtils::MakeRelativePath(selected);
-							cue.filePath = WideToUtf8Str(rel);
-							for (char& ch : cue.filePath) { if (ch == '\\') ch = '/'; }
-							AudioSystem::RefreshDiscoveredAudioFiles();
+							const AssetMetadata* meta = registry->FindByPath(cue.filePath);
+							cue.assetID = meta ? meta->id : INVALID_ASSET_ID;
 						}
 					}
 

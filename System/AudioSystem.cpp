@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "System/AudioSystem.h"
+#include "Assets/AssetRegistry.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -9,7 +10,6 @@
 namespace HEIN
 {
 	static constexpr float kHalfPi = 1.57079632679f;
-	static constexpr float kTwoPi = 6.28318530718f;
 	static constexpr float kMinRetriggerInterval = 0.035f;
 
 	static std::string NormalizeSlashes(const std::string& path)
@@ -20,63 +20,6 @@ namespace HEIN
 			if (ch == '\\') ch = '/';
 		}
 		return result;
-	}
-
-	static std::wstring Utf8ToWide(const std::string& str)
-	{
-		return StringUtils::ToWString(str);
-	}
-
-	static void WriteSynthesizedWavFile(const std::filesystem::path& filePath, const std::vector<int16_t>& samples, uint32_t sampleRate = 44100)
-	{
-		std::error_code ec;
-		if (std::filesystem::exists(filePath, ec))
-		{
-			return;
-		}
-		std::filesystem::create_directories(filePath.parent_path(), ec);
-
-		std::ofstream out(filePath, std::ios::binary);
-		if (!out.is_open()) return;
-
-		uint16_t numChannels = 1;
-		uint16_t bitsPerSample = 16;
-		uint32_t byteRate = sampleRate * numChannels * (bitsPerSample / 8);
-		uint16_t blockAlign = numChannels * (bitsPerSample / 8);
-		uint32_t dataChunkSize = static_cast<uint32_t>(samples.size() * sizeof(int16_t));
-		uint32_t riffChunkSize = 36 + dataChunkSize;
-
-		out.write("RIFF", 4);
-		out.write(reinterpret_cast<const char*>(&riffChunkSize), 4);
-		out.write("WAVE", 4);
-		out.write("fmt ", 4);
-		uint32_t fmtChunkSize = 16;
-		uint16_t audioFormat = 1;
-		out.write(reinterpret_cast<const char*>(&fmtChunkSize), 4);
-		out.write(reinterpret_cast<const char*>(&audioFormat), 2);
-		out.write(reinterpret_cast<const char*>(&numChannels), 2);
-		out.write(reinterpret_cast<const char*>(&sampleRate), 4);
-		out.write(reinterpret_cast<const char*>(&byteRate), 4);
-		out.write(reinterpret_cast<const char*>(&blockAlign), 2);
-		out.write(reinterpret_cast<const char*>(&bitsPerSample), 2);
-		out.write("data", 4);
-		out.write(reinterpret_cast<const char*>(&dataChunkSize), 4);
-		if (!samples.empty())
-		{
-			out.write(reinterpret_cast<const char*>(samples.data()), dataChunkSize);
-		}
-	}
-
-	static float PseudoNoise(uint32_t& seed)
-	{
-		seed = seed * 1664525u + 1013904223u;
-		return (static_cast<float>((seed >> 8) & 0xFFFF) / 32767.5f) - 1.0f;
-	}
-
-	static int16_t FloatToPcm16(float v)
-	{
-		float clamped = std::clamp(v, -1.0f, 1.0f);
-		return static_cast<int16_t>(clamped * 32000.0f);
 	}
 
 	AudioSystem::~AudioSystem()
@@ -130,13 +73,9 @@ namespace HEIN
 		m_buses[static_cast<size_t>(AudioBus::CharacterSFX)].baseVolume = 0.90f;
 		m_buses[static_cast<size_t>(AudioBus::UISFX)].baseVolume = 0.90f;
 
-		// - Ensure the audio directory exists without regenerating or overwriting user-deleted .wav files
+		// Ensure the audio directory exists inside the active content root without hardcoding any project folder.
 		std::error_code ec;
-		std::filesystem::path audioDir = "Resources/Audio";
-		if (!std::filesystem::exists("Resources", ec) && std::filesystem::exists("Dual/Resources", ec))
-		{
-			audioDir = "Dual/Resources/Audio";
-		}
+		const std::filesystem::path audioDir = AssetRegistry::ResolveWritePath("Resources/Audio");
 		std::filesystem::create_directories(audioDir, ec);
 
 		try
@@ -230,292 +169,19 @@ namespace HEIN
 		m_isInitialized = false;
 	}
 
-	void AudioSystem::EnsureDefaultAudioAssets()
+	std::string AudioSystem::ResolveAudioFilePath(const AssetRef& audioRef) const
 	{
+		if (!audioRef.IsValid()) return "";
 		std::error_code ec;
-
-		std::filesystem::path audioDir = "Resources/Audio";
-		if (!std::filesystem::exists("Resources", ec) && std::filesystem::exists("Dual/Resources", ec))
+		if (AssetRegistry* registry = AssetRegistry::GetActiveInstance())
 		{
-			audioDir = "Dual/Resources/Audio";
-		}
-		std::filesystem::create_directories(audioDir, ec);
-
-		constexpr uint32_t sr = 44100;
-
-		// - Clash_Parry.wav: High-impact steel blade clash + harmonic ring out
-		if (!std::filesystem::exists(audioDir / "Clash_Parry.wav", ec))
-		{
-			size_t count = static_cast<size_t>(sr * 0.75f);
-			std::vector<int16_t> pcm(count);
-			uint32_t seed = 1337u;
-			for (size_t i = 0; i < count; ++i)
+			const std::filesystem::path resolved = registry->ResolveDiskPath(audioRef);
+			if (!resolved.empty() && std::filesystem::is_regular_file(resolved, ec))
 			{
-				float t = static_cast<float>(i) / static_cast<float>(sr);
-				float transientEnv = std::exp(-t * 42.0f);
-				float ringEnv = std::exp(-t * 4.8f);
-				float shimmerEnv = std::exp(-t * 8.5f);
-
-				float metalRing =
-					0.36f * std::sin(kTwoPi * 1480.0f * t + 0.4f * std::sin(kTwoPi * 2960.0f * t)) +
-					0.28f * std::sin(kTwoPi * 2215.0f * t) +
-					0.20f * std::sin(kTwoPi * 3340.0f * t) +
-					0.14f * std::sin(kTwoPi * 4720.0f * t) * shimmerEnv;
-
-				float lowImpact = 0.45f * std::sin(kTwoPi * (190.0f * std::exp(-t * 14.0f) + 65.0f) * t) * transientEnv;
-				float sparkNoise = 0.55f * PseudoNoise(seed) * transientEnv;
-
-				pcm[i] = FloatToPcm16((metalRing * ringEnv + lowImpact + sparkNoise) * 0.88f);
+				return NormalizeSlashes(resolved.generic_string());
 			}
-			WriteSynthesizedWavFile(audioDir / "Clash_Parry.wav", pcm, sr);
 		}
-
-		// - Guard_Block.wav: Heavy shield metallic thud + short steel resonance
-		if (!std::filesystem::exists(audioDir / "Guard_Block.wav", ec))
-		{
-			size_t count = static_cast<size_t>(sr * 0.42f);
-			std::vector<int16_t> pcm(count);
-			uint32_t seed = 2026u;
-			for (size_t i = 0; i < count; ++i)
-			{
-				float t = static_cast<float>(i) / static_cast<float>(sr);
-				float thudEnv = std::exp(-t * 24.0f);
-				float metalEnv = std::exp(-t * 11.5f);
-
-				float thud = 0.58f * std::sin(kTwoPi * (145.0f * std::exp(-t * 10.0f) + 55.0f) * t) * thudEnv;
-				float steel = (0.30f * std::sin(kTwoPi * 860.0f * t) + 0.22f * std::sin(kTwoPi * 1290.0f * t)) * metalEnv;
-				float grit = 0.35f * PseudoNoise(seed) * std::exp(-t * 38.0f);
-
-				pcm[i] = FloatToPcm16((thud + steel + grit) * 0.85f);
-			}
-			WriteSynthesizedWavFile(audioDir / "Guard_Block.wav", pcm, sr);
-		}
-
-		// - Guard_Break.wav: Heavy shattering stance-break impact
-		if (!std::filesystem::exists(audioDir / "Guard_Break.wav", ec))
-		{
-			size_t count = static_cast<size_t>(sr * 0.85f);
-			std::vector<int16_t> pcm(count);
-			uint32_t seed = 4096u;
-			for (size_t i = 0; i < count; ++i)
-			{
-				float t = static_cast<float>(i) / static_cast<float>(sr);
-				float subEnv = std::exp(-t * 6.5f);
-				float shatterEnv = std::exp(-t * 9.0f);
-
-				float subDrop = 0.55f * std::sin(kTwoPi * (160.0f * std::exp(-t * 4.5f) + 42.0f) * t) * subEnv;
-				float dissonantMetal = (0.28f * std::sin(kTwoPi * 620.0f * t) +
-					0.24f * std::sin(kTwoPi * 915.0f * t) +
-					0.20f * std::sin(kTwoPi * 1540.0f * t)) * shatterEnv;
-				float burst = 0.42f * PseudoNoise(seed) * std::exp(-t * 18.0f);
-
-				pcm[i] = FloatToPcm16((subDrop + dissonantMetal + burst) * 0.90f);
-			}
-			WriteSynthesizedWavFile(audioDir / "Guard_Break.wav", pcm, sr);
-		}
-
-		// - Slash_Swing1.wav, Slash_Swing2.wav, Slash_Heavy.wav: Sword air-cut whooshes
-		auto makeWhoosh = [&](const char* filename, float durationSec, float pitchScale, float heaviness)
-		{
-			if (std::filesystem::exists(audioDir / filename, ec)) return;
-			size_t count = static_cast<size_t>(sr * durationSec);
-			std::vector<int16_t> pcm(count);
-			uint32_t seed = 777u;
-			float lpState = 0.0f;
-			float bpState = 0.0f;
-			for (size_t i = 0; i < count; ++i)
-			{
-				float t = static_cast<float>(i) / static_cast<float>(sr);
-				float u = t / durationSec;
-				float env = std::sin(u * 3.14159265f) * std::exp(-u * 1.6f);
-
-				float rawNoise = PseudoNoise(seed);
-				float cutoff = std::clamp((0.06f + 0.22f * env) * pitchScale, 0.02f, 0.65f);
-				lpState += cutoff * (rawNoise - lpState);
-				bpState += 0.04f * (lpState - bpState);
-				float bandWhoosh = lpState - bpState;
-
-				float bladeWhistle = 0.16f * std::sin(kTwoPi * (380.0f + 260.0f * env) * pitchScale * t) * env;
-				float lowBody = heaviness * 0.30f * std::sin(kTwoPi * (95.0f + 45.0f * (1.0f - u)) * t) * env;
-
-				pcm[i] = FloatToPcm16((bandWhoosh * 1.45f * env + bladeWhistle + lowBody) * 0.82f);
-			}
-			WriteSynthesizedWavFile(audioDir / filename, pcm, sr);
-		};
-		makeWhoosh("Slash_Swing1.wav", 0.30f, 1.05f, 0.4f);
-		makeWhoosh("Slash_Swing2.wav", 0.32f, 0.92f, 0.5f);
-		makeWhoosh("Slash_Heavy.wav", 0.48f, 0.72f, 1.0f);
-		makeWhoosh("Dodge_Roll.wav", 0.34f, 0.60f, 0.35f);
-
-		// - Hit_Flesh.wav: Visceral melee hit impact
-		if (!std::filesystem::exists(audioDir / "Hit_Flesh.wav", ec))
-		{
-			size_t count = static_cast<size_t>(sr * 0.32f);
-			std::vector<int16_t> pcm(count);
-			uint32_t seed = 9001u;
-			float filt = 0.0f;
-			for (size_t i = 0; i < count; ++i)
-			{
-				float t = static_cast<float>(i) / static_cast<float>(sr);
-				float punchEnv = std::exp(-t * 26.0f);
-				float punch = 0.68f * std::sin(kTwoPi * (135.0f * std::exp(-t * 16.0f) + 48.0f) * t) * punchEnv;
-				float raw = PseudoNoise(seed);
-				filt += 0.25f * (raw - filt);
-				float slashSnap = 0.48f * filt * std::exp(-t * 32.0f);
-				pcm[i] = FloatToPcm16((punch + slashSnap) * 0.88f);
-			}
-			WriteSynthesizedWavFile(audioDir / "Hit_Flesh.wav", pcm, sr);
-		}
-
-		// - Footstep.wav: Armored step tap
-		if (!std::filesystem::exists(audioDir / "Footstep.wav", ec))
-		{
-			size_t count = static_cast<size_t>(sr * 0.16f);
-			std::vector<int16_t> pcm(count);
-			uint32_t seed = 5150u;
-			float filt = 0.0f;
-			for (size_t i = 0; i < count; ++i)
-			{
-				float t = static_cast<float>(i) / static_cast<float>(sr);
-				float env = std::exp(-t * 36.0f);
-				filt += 0.18f * (PseudoNoise(seed) - filt);
-				float step = (0.45f * std::sin(kTwoPi * 95.0f * t) + 0.40f * filt) * env;
-				pcm[i] = FloatToPcm16(step * 0.65f);
-			}
-			WriteSynthesizedWavFile(audioDir / "Footstep.wav", pcm, sr);
-		}
-
-		// - UI_Hover.wav: Subtle Elden-Ring style menu focus chime
-		if (!std::filesystem::exists(audioDir / "UI_Hover.wav", ec))
-		{
-			size_t count = static_cast<size_t>(sr * 0.14f);
-			std::vector<int16_t> pcm(count);
-			for (size_t i = 0; i < count; ++i)
-			{
-				float t = static_cast<float>(i) / static_cast<float>(sr);
-				float attack = std::min(1.0f, t / 0.006f);
-				float decay = std::exp(-t * 28.0f);
-				float tone = (0.55f * std::sin(kTwoPi * 1046.5f * t) + 0.30f * std::sin(kTwoPi * 1567.98f * t)) * attack * decay;
-				pcm[i] = FloatToPcm16(tone * 0.45f);
-			}
-			WriteSynthesizedWavFile(audioDir / "UI_Hover.wav", pcm, sr);
-		}
-
-		// - UI_Click.wav: Warm golden confirmation chord resonance
-		if (!std::filesystem::exists(audioDir / "UI_Click.wav", ec))
-		{
-			size_t count = static_cast<size_t>(sr * 0.45f);
-			std::vector<int16_t> pcm(count);
-			for (size_t i = 0; i < count; ++i)
-			{
-				float t = static_cast<float>(i) / static_cast<float>(sr);
-				float attack = std::min(1.0f, t / 0.008f);
-				float decay = std::exp(-t * 7.5f);
-				float chord =
-					0.40f * std::sin(kTwoPi * 587.33f * t) +
-					0.32f * std::sin(kTwoPi * 880.00f * t) +
-					0.24f * std::sin(kTwoPi * 1174.66f * t);
-				pcm[i] = FloatToPcm16(chord * attack * decay * 0.65f);
-			}
-			WriteSynthesizedWavFile(audioDir / "UI_Click.wav", pcm, sr);
-		}
-
-		// - BGM_Arena.wav: Seamless 8-second dark orchestral D-minor boss arena drone + rhythmic war pulse
-		if (!std::filesystem::exists(audioDir / "BGM_Arena.wav", ec))
-		{
-			float duration = 8.0f;
-			size_t count = static_cast<size_t>(sr * duration);
-			std::vector<int16_t> pcm(count);
-			for (size_t i = 0; i < count; ++i)
-			{
-				float t = static_cast<float>(i) / static_cast<float>(sr);
-				float lfo = 0.82f + 0.18f * std::sin(kTwoPi * 0.25f * t);
-
-				// D minor dark choir/cellos (D2 = 73.42Hz, A2 = 110Hz, D3 = 146.83Hz, F3 = 174.61Hz, A3 = 220Hz)
-				float pad =
-					0.32f * std::sin(kTwoPi * 73.416f * t) +
-					0.24f * std::sin(kTwoPi * 110.000f * t) +
-					0.20f * std::sin(kTwoPi * 146.832f * t + 0.3f * std::sin(kTwoPi * 0.5f * t)) +
-					0.15f * std::sin(kTwoPi * 174.614f * t) +
-					0.11f * std::sin(kTwoPi * 220.000f * t);
-
-				// War drum heartbeat pulse every 1.0s
-				float beatPhase = std::fmod(t, 1.0f);
-				float drumEnv = std::exp(-beatPhase * 12.0f);
-				float drum = 0.28f * std::sin(kTwoPi * 55.0f * beatPhase) * drumEnv;
-
-				// Smooth loop cross-edge envelope so loop point is click-free
-				float edgeFade = 1.0f;
-				if (t < 0.05f) edgeFade = t / 0.05f;
-				else if (t > duration - 0.05f) edgeFade = (duration - t) / 0.05f;
-
-				pcm[i] = FloatToPcm16((pad * lfo + drum) * edgeFade * 0.55f);
-			}
-			WriteSynthesizedWavFile(audioDir / "BGM_Arena.wav", pcm, sr);
-		}
-
-		// - BGM_Intro.wav: Tense low atmospheric intro drone
-		if (!std::filesystem::exists(audioDir / "BGM_Intro.wav", ec))
-		{
-			float duration = 6.0f;
-			size_t count = static_cast<size_t>(sr * duration);
-			std::vector<int16_t> pcm(count);
-			for (size_t i = 0; i < count; ++i)
-			{
-				float t = static_cast<float>(i) / static_cast<float>(sr);
-				float swell = 0.65f + 0.35f * std::sin(kTwoPi * (t / duration));
-				float drone =
-					0.38f * std::sin(kTwoPi * 55.0f * t) +
-					0.26f * std::sin(kTwoPi * 82.41f * t) +
-					0.18f * std::sin(kTwoPi * 110.0f * t) +
-					0.12f * std::sin(kTwoPi * 164.81f * t);
-				pcm[i] = FloatToPcm16(drone * swell * 0.50f);
-			}
-			WriteSynthesizedWavFile(audioDir / "BGM_Intro.wav", pcm, sr);
-		}
-
-		// - BGM_Victory.wav: Triumphant D-major resolution chord
-		if (!std::filesystem::exists(audioDir / "BGM_Victory.wav", ec))
-		{
-			float duration = 4.0f;
-			size_t count = static_cast<size_t>(sr * duration);
-			std::vector<int16_t> pcm(count);
-			for (size_t i = 0; i < count; ++i)
-			{
-				float t = static_cast<float>(i) / static_cast<float>(sr);
-				float attack = std::min(1.0f, t / 0.15f);
-				float decay = std::exp(-t * 0.55f);
-				float chord =
-					0.30f * std::sin(kTwoPi * 146.83f * t) +
-					0.25f * std::sin(kTwoPi * 220.00f * t) +
-					0.22f * std::sin(kTwoPi * 293.66f * t) +
-					0.18f * std::sin(kTwoPi * 369.99f * t) +
-					0.14f * std::sin(kTwoPi * 440.00f * t);
-				pcm[i] = FloatToPcm16(chord * attack * decay * 0.65f);
-			}
-			WriteSynthesizedWavFile(audioDir / "BGM_Victory.wav", pcm, sr);
-		}
-
-		// - BGM_GameOver.wav: Somber low tolling bell decay
-		if (!std::filesystem::exists(audioDir / "BGM_GameOver.wav", ec))
-		{
-			float duration = 4.0f;
-			size_t count = static_cast<size_t>(sr * duration);
-			std::vector<int16_t> pcm(count);
-			for (size_t i = 0; i < count; ++i)
-			{
-				float t = static_cast<float>(i) / static_cast<float>(sr);
-				float attack = std::min(1.0f, t / 0.04f);
-				float decay = std::exp(-t * 0.75f);
-				float toll =
-					0.36f * std::sin(kTwoPi * 73.42f * t) +
-					0.28f * std::sin(kTwoPi * 110.0f * t) +
-					0.20f * std::sin(kTwoPi * 174.61f * t) +
-					0.15f * std::sin(kTwoPi * 207.65f * t);
-				pcm[i] = FloatToPcm16(toll * attack * decay * 0.65f);
-			}
-			WriteSynthesizedWavFile(audioDir / "BGM_GameOver.wav", pcm, sr);
-		}
+		return ResolveAudioFilePath(audioRef.cachedPath);
 	}
 
 	std::string AudioSystem::ResolveAudioFilePath(const std::string& relativeOrRawPath) const
@@ -523,48 +189,22 @@ namespace HEIN
 		if (relativeOrRawPath.empty()) return "";
 		std::error_code ec;
 
-		std::string clean = NormalizeSlashes(relativeOrRawPath);
-		std::filesystem::path p(clean);
-		std::string filename = p.filename().string();
+		const std::string clean = NormalizeSlashes(relativeOrRawPath);
+		const std::string filename = std::filesystem::path(clean).filename().string();
 
-		std::vector<std::string> candidates = {
-			clean,
-			"Dual/" + clean,
-			"../" + clean,
-			"../Dual/" + clean,
-			"Resources/Audio/" + filename,
-			"Dual/Resources/Audio/" + filename,
-			"../Dual/Resources/Audio/" + filename,
-			"Resources/Sound/" + filename,
-			"Dual/Resources/Sound/" + filename,
-			"../Dual/Resources/Sound/" + filename
+		// Resolve through the central AssetRegistry first (handles canonical Resources/... and legacy paths).
+		const std::string candidates[] = {
+			AssetRegistry::ResolvePath(clean),
+			AssetRegistry::ResolvePath("Resources/Audio/" + filename),
+			clean
 		};
-
-		for (const auto& candidate : candidates)
+		for (const std::string& candidate : candidates)
 		{
-			if (std::filesystem::exists(candidate, ec) && std::filesystem::is_regular_file(candidate, ec))
+			if (!candidate.empty() && std::filesystem::exists(candidate, ec) && std::filesystem::is_regular_file(candidate, ec))
 			{
 				return NormalizeSlashes(candidate);
 			}
 		}
-
-		// - If Slash_Swing1.wav or Slash_Swing2.wav was deleted in favor of Slash_Swing.wav, fall back to Slash_Swing.wav
-		if (filename == "Slash_Swing1.wav" || filename == "Slash_Swing2.wav")
-		{
-			std::vector<std::string> swingFallbacks = {
-				"Resources/Audio/Slash_Swing.wav",
-				"Dual/Resources/Audio/Slash_Swing.wav",
-				"../Dual/Resources/Audio/Slash_Swing.wav"
-			};
-			for (const auto& fb : swingFallbacks)
-			{
-				if (std::filesystem::exists(fb, ec) && std::filesystem::is_regular_file(fb, ec))
-				{
-					return NormalizeSlashes(fb);
-				}
-			}
-		}
-
 		return "";
 	}
 
@@ -600,7 +240,7 @@ namespace HEIN
 
 		try
 		{
-			std::wstring wResolved = Utf8ToWide(resolved);
+			std::wstring wResolved = StringUtils::ToWString(resolved);
 			auto sfx = std::make_unique<DirectX::SoundEffect>(m_audioEngine.get(), wResolved.c_str());
 			DirectX::SoundEffect* rawPtr = sfx.get();
 			m_soundCache[normKey] = std::move(sfx);
@@ -662,44 +302,35 @@ namespace HEIN
 	void AudioSystem::RefreshDiscoveredAudioFiles()
 	{
 		s_discoveredAudioFiles.clear();
-		std::error_code ec;
 
-		std::vector<std::string> searchDirs = {
-			"Resources/Audio",
-			"Dual/Resources/Audio",
-			"../Dual/Resources/Audio",
-			"Resources/Sound",
-			"Dual/Resources/Sound",
-			"../Dual/Resources/Sound"
-		};
-
-		for (const auto& dir : searchDirs)
+		// Delegate audio discovery to the central AssetRegistry so engine code never crawls hardcoded folders.
+		if (AssetRegistry* registry = AssetRegistry::GetActiveInstance())
 		{
-			if (!std::filesystem::exists(dir, ec) || !std::filesystem::is_directory(dir, ec)) continue;
-			try
+			for (const AssetMetadata* meta : registry->GetAssetsByType(AssetType::Audio))
 			{
-				for (const auto& entry : std::filesystem::recursive_directory_iterator(dir, ec))
+				if (meta)
 				{
-					if (!entry.is_regular_file(ec)) continue;
-					std::string ext = entry.path().extension().string();
-					for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-					if (ext != ".wav") continue;
-
-					std::string relPath = NormalizeSlashes(entry.path().string());
-					auto pos = relPath.find("Resources/");
-					if (pos != std::string::npos)
-					{
-						relPath = relPath.substr(pos);
-					}
-
-					if (std::find(s_discoveredAudioFiles.begin(), s_discoveredAudioFiles.end(), relPath) == s_discoveredAudioFiles.end())
-					{
-						s_discoveredAudioFiles.push_back(relPath);
-					}
+					s_discoveredAudioFiles.push_back(meta->virtualPath);
 				}
 			}
-			catch (...)
+			std::sort(s_discoveredAudioFiles.begin(), s_discoveredAudioFiles.end());
+			return;
+		}
+
+		std::error_code ec;
+		const std::string audioDir = AssetRegistry::ResolvePath("Resources/Audio");
+		if (std::filesystem::exists(audioDir, ec) && std::filesystem::is_directory(audioDir, ec))
+		{
+			for (const auto& entry : std::filesystem::recursive_directory_iterator(audioDir, ec))
 			{
+				if (!entry.is_regular_file(ec)) continue;
+				const std::string ext = ToLowerAscii(entry.path().extension().string());
+				if (ext != ".wav") continue;
+				const std::string relPath = "Resources/Audio/" + entry.path().filename().string();
+				if (std::find(s_discoveredAudioFiles.begin(), s_discoveredAudioFiles.end(), relPath) == s_discoveredAudioFiles.end())
+				{
+					s_discoveredAudioFiles.push_back(relPath);
+				}
 			}
 		}
 		std::sort(s_discoveredAudioFiles.begin(), s_discoveredAudioFiles.end());

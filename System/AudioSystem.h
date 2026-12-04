@@ -1,6 +1,7 @@
 #pragma once
 #include "Audio.h"
 #include "SimpleMath.h"
+#include "../Assets/AssetTypes.h"
 #include "../Common/EngineTypes.h"
 #include <array>
 #include <memory>
@@ -125,8 +126,8 @@ namespace HEIN
 		AudioSystem() = default;
 
 		std::string ResolveAudioFilePath(const std::string& relativeOrRawPath) const;
+		std::string ResolveAudioFilePath(const AssetRef& audioRef) const;
 		float Compute3DAttenuation(const DirectX::SimpleMath::Vector3& sourcePos, float minDist, float maxDist) const;
-		void EnsureDefaultAudioAssets();
 		void EvictUnusedBgm(const std::string& normKey);
 
 	public:
