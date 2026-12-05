@@ -1,4 +1,5 @@
 #pragma once
+#include "../Assets/AssetRegistry.h"
 #include "../Common/SkeletonProfile.h"
 #include "../Common/json.hpp"
 #include "SimpleMath.h"
@@ -89,17 +90,12 @@ namespace HEIN
 	// Normalize asset paths consistently across working directories (matches Resources/... style).
 	inline std::string NormalizeStanceAssetPath(std::string path)
 	{
-		for (char& ch : path)
+		path = NormalizeVirtualPath(std::move(path));
+		const std::string lower = ToLowerAscii(path);
+		const size_t resPos = lower.find("resources/");
+		if (resPos != std::string::npos && (resPos == 0 || lower[resPos - 1] == '/'))
 		{
-			if (ch == '\\') ch = '/';
-		}
-		if (path.rfind("Dual/", 0) == 0)
-		{
-			path = path.substr(5);
-		}
-		else if (path.rfind("../Dual/", 0) == 0)
-		{
-			path = path.substr(8);
+			return "Resources/" + path.substr(resPos + 10);
 		}
 		return path;
 	}
@@ -107,16 +103,9 @@ namespace HEIN
 	// Resolve write path relative to the active Resources folder regardless of launch CWD.
 	inline std::string ResolveStanceWritePath(const std::string& path)
 	{
-		std::string target = NormalizeStanceAssetPath(path);
+		const std::string target = NormalizeStanceAssetPath(path);
 		if (target.empty()) return target;
-		std::error_code ec;
-		if (target.rfind("Resources/", 0) == 0 &&
-			!std::filesystem::exists("Resources", ec) &&
-			std::filesystem::exists("Dual/Resources", ec))
-		{
-			target = "Dual/" + target;
-		}
-		return target;
+		return AssetRegistry::ResolveWritePath(target);
 	}
 
 	// Reusable Idle / Walk / Run upper-body stance definition usable by any actor in the engine.
@@ -127,6 +116,7 @@ namespace HEIN
 		HumanoidBone splitBone = HumanoidBone::RightShoulder;
 		bool isAdditive = false;
 		bool featherSpine = false;
+		bool stabilizeHeadInMeshSpace = true;
 		bool applyDuringJump = false;
 		float walkRefSpeed = 12.0f;
 		float runSpeedThreshold = 26.0f;
@@ -355,6 +345,7 @@ namespace HEIN
 		j["SplitBone"] = GetHumanoidBoneName(static_cast<int>(profile.splitBone));
 		j["IsAdditive"] = profile.isAdditive;
 		j["FeatherSpine"] = profile.featherSpine;
+		j["StabilizeHeadInMeshSpace"] = profile.stabilizeHeadInMeshSpace;
 		j["ApplyDuringJump"] = profile.applyDuringJump;
 		j["WalkRefSpeed"] = profile.walkRefSpeed;
 		j["RunSpeedThreshold"] = profile.runSpeedThreshold;
@@ -382,6 +373,7 @@ namespace HEIN
 		p.splitBone = static_cast<HumanoidBone>(ResolveHumanoidBoneIndex(j.value("SplitBone", std::string("RightShoulder"))));
 		p.isAdditive = j.value("IsAdditive", false);
 		p.featherSpine = j.value("FeatherSpine", false);
+		p.stabilizeHeadInMeshSpace = j.value("StabilizeHeadInMeshSpace", true);
 		p.applyDuringJump = j.value("ApplyDuringJump", false);
 		p.walkRefSpeed = std::max(0.5f, j.value("WalkRefSpeed", 12.0f));
 		p.runSpeedThreshold = std::max(p.walkRefSpeed + 1.0f, j.value("RunSpeedThreshold", 26.0f));
@@ -444,11 +436,8 @@ namespace HEIN
 		if (path.empty()) return false;
 		const std::string norm = NormalizeStanceAssetPath(path);
 		const std::vector<std::string> candidates = {
-			path,
-			norm,
-			"Dual/" + norm,
-			"../" + norm,
-			"../Dual/" + norm
+			AssetRegistry::ResolvePath(norm),
+			path
 		};
 		for (const std::string& cand : candidates)
 		{

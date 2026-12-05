@@ -52,17 +52,102 @@ namespace HEIN
 		}
 	}
 
+	static DirectX::XMVECTOR ResolvePoseModelRotation(
+		size_t idx,
+		const AnimationPose& pose,
+		const int* parentIndices,
+		size_t count,
+		DirectX::XMVECTOR* modelRotations,
+		uint8_t* visitState
+	) noexcept;
+
 	void PoseBlender::BlendMaskedOverride(
 		AnimationPose& inOutBase,
 		const AnimationPose& overlay,
 		const BoneMaskAsset& mask,
-		float layerWeight
+		float layerWeight,
+		const int* parentBoneIndices,
+		int stabilizeNeckBoneIdx,
+		int stabilizeHeadBoneIdx
 	)
 	{
 		const float clampedLayerWeight = std::clamp(layerWeight, 0.0f, 1.0f);
 		if (clampedLayerWeight <= 0.0001f) return;
 
 		const size_t count = std::min(inOutBase.BoneCount(), overlay.BoneCount());
+		if (count == 0) return;
+
+		// Collect the neck-to-head chain (from neck through head, including intermediate neck bones) for model-space gaze stabilization.
+		int headChain[8] = {};
+		size_t headChainCount = 0;
+		const bool wantHeadStabilize = (parentBoneIndices != nullptr) &&
+			(stabilizeHeadBoneIdx >= 0 && static_cast<size_t>(stabilizeHeadBoneIdx) < count);
+		if (wantHeadStabilize)
+		{
+			int revChain[8] = {};
+			size_t revCount = 0;
+			int curr = stabilizeHeadBoneIdx;
+			while (curr >= 0 && static_cast<size_t>(curr) < count && revCount < 8)
+			{
+				revChain[revCount++] = curr;
+				if (curr == stabilizeNeckBoneIdx || stabilizeNeckBoneIdx < 0)
+				{
+					break;
+				}
+				const int parent = parentBoneIndices[static_cast<size_t>(curr)];
+				if (parent == curr) break;
+				curr = parent;
+			}
+			// Reverse into top-down order (Neck -> ... -> Head) so each bone resolves against its stabilized parent.
+			for (size_t k = 0; k < revCount; ++k)
+			{
+				headChain[k] = revChain[revCount - 1 - k];
+			}
+			headChainCount = revCount;
+		}
+
+		// Snapshot pre-blend model-space orientations for the neck/head chain so feathered spine damping never injects uncancelled counter-twist into the head.
+		DirectX::XMVECTOR preBaseModelR[8] = {};
+		DirectX::XMVECTOR preOverlayModelR[8] = {};
+		if (headChainCount > 0)
+		{
+			static constexpr size_t STACK_BONES = 256;
+			DirectX::XMVECTOR stackBaseModel[STACK_BONES];
+			DirectX::XMVECTOR stackOverlayModel[STACK_BONES];
+			uint8_t stackBaseState[STACK_BONES];
+			uint8_t stackOverlayState[STACK_BONES];
+			std::vector<DirectX::XMVECTOR> heapBaseModel;
+			std::vector<DirectX::XMVECTOR> heapOverlayModel;
+			std::vector<uint8_t> heapBaseState;
+			std::vector<uint8_t> heapOverlayState;
+			DirectX::XMVECTOR* baseModelPtr = stackBaseModel;
+			DirectX::XMVECTOR* overlayModelPtr = stackOverlayModel;
+			uint8_t* baseStatePtr = stackBaseState;
+			uint8_t* overlayStatePtr = stackOverlayState;
+			if (count > STACK_BONES)
+			{
+				heapBaseModel.resize(count);
+				heapOverlayModel.resize(count);
+				heapBaseState.assign(count, 0);
+				heapOverlayState.assign(count, 0);
+				baseModelPtr = heapBaseModel.data();
+				overlayModelPtr = heapOverlayModel.data();
+				baseStatePtr = heapBaseState.data();
+				overlayStatePtr = heapOverlayState.data();
+			}
+			else
+			{
+				std::fill(baseStatePtr, baseStatePtr + count, static_cast<uint8_t>(0));
+				std::fill(overlayStatePtr, overlayStatePtr + count, static_cast<uint8_t>(0));
+			}
+			for (size_t k = 0; k < headChainCount; ++k)
+			{
+				const size_t bi = static_cast<size_t>(headChain[k]);
+				preBaseModelR[k] = ResolvePoseModelRotation(bi, inOutBase, parentBoneIndices, count, baseModelPtr, baseStatePtr);
+				preOverlayModelR[k] = ResolvePoseModelRotation(bi, overlay, parentBoneIndices, count, overlayModelPtr, overlayStatePtr);
+			}
+		}
+
 		for (size_t i = 0; i < count; ++i)
 		{
 			const float maskW = (i < mask.boneWeights.size()) ? mask.boneWeights[i] : 0.0f;
@@ -76,6 +161,57 @@ namespace HEIN
 			}
 
 			inOutBase.localBones[i] = BlendBoneTRS(inOutBase.localBones[i], overlay.localBones[i], w);
+		}
+
+		// Re-express Neck..Head in model space against the post-blend spine so the head preserves its steady forward gaze without counter-twist shake.
+		if (headChainCount > 0)
+		{
+			static constexpr size_t STACK_BONES = 256;
+			DirectX::XMVECTOR stackFinalModel[STACK_BONES];
+			uint8_t stackFinalState[STACK_BONES];
+			std::vector<DirectX::XMVECTOR> heapFinalModel;
+			std::vector<uint8_t> heapFinalState;
+			DirectX::XMVECTOR* finalModelPtr = stackFinalModel;
+			uint8_t* finalStatePtr = stackFinalState;
+			if (count > STACK_BONES)
+			{
+				heapFinalModel.resize(count);
+				heapFinalState.assign(count, 0);
+				finalModelPtr = heapFinalModel.data();
+				finalStatePtr = heapFinalState.data();
+			}
+			else
+			{
+				std::fill(finalStatePtr, finalStatePtr + count, static_cast<uint8_t>(0));
+			}
+			for (size_t k = 0; k < headChainCount; ++k)
+			{
+				const size_t bi = static_cast<size_t>(headChain[k]);
+				const float maskW = (bi < mask.boneWeights.size()) ? mask.boneWeights[bi] : 0.0f;
+				const float w = std::clamp(clampedLayerWeight * maskW, 0.0f, 1.0f);
+				const int parentIdx = parentBoneIndices[bi];
+				const DirectX::XMVECTOR parentModelR = (parentIdx >= 0 && static_cast<size_t>(parentIdx) < count && static_cast<size_t>(parentIdx) != bi)
+					? ResolvePoseModelRotation(static_cast<size_t>(parentIdx), inOutBase, parentBoneIndices, count, finalModelPtr, finalStatePtr)
+					: DirectX::XMQuaternionIdentity();
+
+				DirectX::XMVECTOR oModel = preOverlayModelR[k];
+				if (DirectX::XMVectorGetX(DirectX::XMVector4Dot(preBaseModelR[k], oModel)) < 0.0f)
+				{
+					oModel = DirectX::XMVectorNegate(oModel);
+				}
+				const DirectX::XMVECTOR desiredModelR = (w <= 0.0001f)
+					? preBaseModelR[k]
+					: ((w >= 0.9999f)
+						? oModel
+						: DirectX::XMQuaternionNormalize(DirectX::XMQuaternionSlerp(preBaseModelR[k], oModel, w)));
+
+				const DirectX::XMVECTOR stabilizedLocalR = DirectX::XMQuaternionNormalize(
+					DirectX::XMQuaternionMultiply(desiredModelR, DirectX::XMQuaternionConjugate(parentModelR))
+				);
+				DirectX::XMStoreFloat4(&inOutBase.localBones[bi].rotation, stabilizedLocalR);
+				finalModelPtr[bi] = desiredModelR;
+				finalStatePtr[bi] = 2;
+			}
 		}
 	}
 

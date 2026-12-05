@@ -8,6 +8,7 @@
 #include "../Animation/DirectionalLocomotionPoseSource.h"
 #include "../Animation/MotionMatchingPoseSource.h"
 #include "../Common/StringUtils.h"
+#include "../Assets/AssetRegistry.h"
 #include "../DebugingTools/DebugRenderer.h"
 #include "../DebugingTools/EditorUtils.h"
 #include "../Entities/Actor.h"
@@ -727,7 +728,8 @@ namespace HEIN
 			m_smoothedMeshSpaceWeight,
 			activeFreeze,
 			static_cast<double>(activeState.referenceTime),
-			prof->meshSpaceMaxTwistDeg
+			prof->meshSpaceMaxTwistDeg,
+			prof->featherSpine && prof->stabilizeHeadInMeshSpace
 		);
 		SetPoseLayerBoneOffsets("WeaponStance", finalOffsets);
 
@@ -1263,7 +1265,22 @@ namespace HEIN
 				}
 				else
 				{
-					PoseBlender::BlendMaskedOverride(m_finalPose, m_poseLayerSamplePose, *activeMask, layer.currentWeight);
+					int neckIdx = -1;
+					int headIdx = -1;
+					if (layer.stabilizeHeadInMeshSpace && parentPtr != nullptr)
+					{
+						neckIdx = targetModel->GetBoneIndexConst(skelProfile.GetBone(HumanoidBone::Neck));
+						headIdx = targetModel->GetBoneIndexConst(skelProfile.GetBone(HumanoidBone::Head));
+					}
+					PoseBlender::BlendMaskedOverride(
+						m_finalPose,
+						m_poseLayerSamplePose,
+						*activeMask,
+						layer.currentWeight,
+						layer.stabilizeHeadInMeshSpace ? parentPtr : nullptr,
+						neckIdx,
+						headIdx
+					);
 				}
 
 				// Apply live per-bone local Euler offsets scaled by the layer's blend weight.
@@ -1732,13 +1749,30 @@ namespace HEIN
 				if (c == L'/') c = L'\\';
 			}
 
+			// When loading a standalone clip, check for a sibling .sdkmesh bind pose so cross-rig clips (e.g. Mixamo on UEFN)
+			// auto-retarget even if a single root bone shares the same name.
+			std::shared_ptr<const SkeletonBindPose> sourceSkeleton = isBaseSetClip ? m_baseAnimSetSourceSkeleton : nullptr;
+			if (!sourceSkeleton && !isBaseSetClip && allowAutoRetarget)
+			{
+				const std::wstring animExt = L".sdkmesh_anim";
+				if (safePath.size() > animExt.size() &&
+					_wcsicmp(safePath.c_str() + (safePath.size() - animExt.size()), animExt.c_str()) == 0)
+				{
+					const std::wstring siblingSdkmesh = safePath.substr(0, safePath.size() - animExt.size()) + L".sdkmesh";
+					if (GetFileAttributesW(siblingSdkmesh.c_str()) != INVALID_FILE_ATTRIBUTES)
+					{
+						sourceSkeleton = SkeletonRetargeter::LoadBindPoseFromSDKMESH(siblingSdkmesh);
+					}
+				}
+			}
+
 			std::unique_ptr<DX::AnimationSDKMESH> newAnim = std::make_unique<DX::AnimationSDKMESH>();
 			DX::ThrowIfFailed(newAnim->Load(safePath.c_str()));
 			newAnim->Bind(
 				*rawModel,
 				m_translationRetargetMode,
 				GetRootBoneIndex(),
-				isBaseSetClip ? m_baseAnimSetSourceSkeleton : nullptr,
+				sourceSkeleton,
 				isBaseSetClip ? sharedRetargeter : nullptr,
 				allowAutoRetarget
 			);
@@ -1798,19 +1832,11 @@ namespace HEIN
 		const SkinnedModelComponent* targetModel = ResolveTargetModel();
 		if (animSetPath.empty() || !targetModel || !targetModel->GetModel()) return;
 
-		const std::vector<std::string> candidates =
+		const std::string resolvedPath = AssetRegistry::ResolvePath(animSetPath);
+		std::ifstream file(resolvedPath);
+		if (!file.is_open() && resolvedPath != animSetPath)
 		{
-			animSetPath,
-			"Dual/" + animSetPath,
-			"../" + animSetPath,
-			"../Dual/" + animSetPath
-		};
-
-		std::ifstream file;
-		for (const std::string& candidate : candidates)
-		{
-			file.open(candidate);
-			if (file.is_open()) break;
+			file.open(animSetPath);
 		}
 		if (!file.is_open())
 		{
@@ -2998,7 +3024,8 @@ namespace HEIN
 		float meshSpaceWeight,
 		bool freezePlayback,
 		double frozenTime,
-		float meshSpaceMaxTwistDeg
+		float meshSpaceMaxTwistDeg,
+		bool stabilizeHeadInMeshSpace
 	)
 	{
 		for (auto& layer : m_poseLayers)
@@ -3011,12 +3038,14 @@ namespace HEIN
 				if (std::abs(layer.meshSpaceWeight - clampedMesh) > 0.0001f ||
 					layer.freezePlayback != freezePlayback ||
 					std::abs(layer.frozenTime - clampedFrozen) > 0.0001 ||
-					std::abs(layer.meshSpaceMaxTwistDeg - clampedTwist) > 0.01f)
+					std::abs(layer.meshSpaceMaxTwistDeg - clampedTwist) > 0.01f ||
+					layer.stabilizeHeadInMeshSpace != stabilizeHeadInMeshSpace)
 				{
 					layer.meshSpaceWeight = clampedMesh;
 					layer.freezePlayback = freezePlayback;
 					layer.frozenTime = clampedFrozen;
 					layer.meshSpaceMaxTwistDeg = clampedTwist;
+					layer.stabilizeHeadInMeshSpace = stabilizeHeadInMeshSpace;
 					if (SkinnedModelComponent* model = ResolveTargetModel())
 					{
 						model->MarkSkinningDirty();
@@ -3939,6 +3968,10 @@ namespace HEIN
 					}
 					if (ImGui::Checkbox("Is Additive", &prof.isAdditive)) poseEdited = true;
 					if (ImGui::Checkbox("Feather Spine", &prof.featherSpine)) poseEdited = true;
+					if (prof.featherSpine)
+					{
+						if (ImGui::Checkbox("Stabilize Head Gaze (Mesh-Space)", &prof.stabilizeHeadInMeshSpace)) poseEdited = true;
+					}
 					if (ImGui::Checkbox("Apply During Jump", &prof.applyDuringJump)) poseEdited = true;
 					if (ImGui::DragFloat("Walk Ref Speed", &prof.walkRefSpeed, 0.25f, 0.5f, 60.0f)) poseEdited = true;
 					if (ImGui::DragFloat("Run Speed Threshold", &prof.runSpeedThreshold, 0.5f, 0.5f, 100.0f)) poseEdited = true;
@@ -4385,7 +4418,13 @@ namespace HEIN
 					}
 					else
 					{
-						PoseBlender::BlendMaskedOverride(m_studio.basePose, m_studio.stanceSamplePose, m_studio.stanceMask, effWeight);
+						const bool stabilizeHead = activeProfile->featherSpine && activeProfile->stabilizeHeadInMeshSpace;
+						const std::vector<int>& parents = targetModel->GetParentBoneIndices();
+						const int* parentPtr = (stabilizeHead && parents.size() == boneCount) ? parents.data() : nullptr;
+						const SkeletonProfile& studioSkel = targetModel->GetSkeletonProfile();
+						const int neckIdx = parentPtr ? targetModel->GetBoneIndexConst(studioSkel.GetBone(HumanoidBone::Neck)) : -1;
+						const int headIdx = parentPtr ? targetModel->GetBoneIndexConst(studioSkel.GetBone(HumanoidBone::Head)) : -1;
+						PoseBlender::BlendMaskedOverride(m_studio.basePose, m_studio.stanceSamplePose, m_studio.stanceMask, effWeight, parentPtr, neckIdx, headIdx);
 					}
 				}
 
@@ -4918,6 +4957,10 @@ namespace HEIN
 				if (ImGui::Checkbox("Feather Spine", &prof->featherSpine))
 				{
 					m_studio.cachedMaskBoneCount = 0;
+				}
+				if (prof->featherSpine)
+				{
+					ImGui::Checkbox("Stabilize Head Gaze (Mesh-Space)", &prof->stabilizeHeadInMeshSpace);
 				}
 				ImGui::Checkbox("Apply During Jump", &prof->applyDuringJump);
 				ImGui::DragFloat("Walk Ref Speed", &prof->walkRefSpeed, 0.25f, 0.5f, 60.0f);

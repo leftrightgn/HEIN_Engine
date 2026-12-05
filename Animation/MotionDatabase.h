@@ -138,7 +138,8 @@ namespace HEIN
 			float minSameClipJumpDelta,
 			MotionQueryResult& outResult,
 			float excludeCurrentClipAfterTime = -1.0f,
-			float nonLoopingCostPenalty = 0.0f
+			float nonLoopingCostPenalty = 0.0f,
+			bool ignoreBoneFeatures = false
 		) const noexcept;
 
 		bool IsEmpty() const noexcept { return m_frames.empty(); }

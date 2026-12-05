@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "MotionDatabase.h"
+#include "../Assets/AssetRegistry.h"
 #include "../Common/json.hpp"
 #include "../Components/AnimatorComponent.h"
 #include <algorithm>
@@ -224,17 +225,11 @@ namespace HEIN
 		outEntries.clear();
 		if (path.empty()) return false;
 
-		const std::vector<std::string> candidates = {
-			path,
-			"Dual/" + path,
-			"../" + path,
-			"../Dual/" + path
-		};
-		std::ifstream in;
-		for (const std::string& cand : candidates)
+		const std::string resolvedPath = AssetRegistry::ResolvePath(path);
+		std::ifstream in(resolvedPath);
+		if (!in.is_open() && resolvedPath != path)
 		{
-			in.open(cand);
-			if (in.is_open()) break;
+			in.open(path);
 		}
 		if (!in.is_open()) return false;
 
@@ -767,7 +762,8 @@ namespace HEIN
 		float minSameClipJumpDelta,
 		MotionQueryResult& outResult,
 		float excludeCurrentClipAfterTime,
-		float nonLoopingCostPenalty
+		float nonLoopingCostPenalty,
+		bool ignoreBoneFeatures
 	) const noexcept
 	{
 		outResult = MotionQueryResult{};
@@ -822,6 +818,8 @@ namespace HEIN
 				const int16_t* feat = &m_quantizedFeatures[f * MOTION_FEATURE_DIM];
 				for (size_t d = 0; d < MOTION_FEATURE_DIM; ++d)
 				{
+					// Skip uninitialized foot-bone dimensions during cold-start queries before the first pose evaluates.
+					if (ignoreBoneFeatures && d >= 23 && d < 35) continue;
 					const float diff = static_cast<float>(feat[d]) * MOTION_FEATURE_DEQUANT_SCALE - queryNorm[d];
 					cost += diff * diff;
 					if (cost >= bestCost) return;
@@ -863,6 +861,7 @@ namespace HEIN
 
 				for (size_t d = 0; d < MOTION_FEATURE_DIM; ++d)
 				{
+					if (ignoreBoneFeatures && d >= 23 && d < 35) continue;
 					const float lo = chunk.minBound[d] - queryNorm[d];
 					const float hi = queryNorm[d] - chunk.maxBound[d];
 					const float delta = (lo > 0.0f) ? lo : ((hi > 0.0f) ? hi : 0.0f);

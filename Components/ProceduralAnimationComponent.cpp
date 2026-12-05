@@ -271,11 +271,25 @@ void ProceduralAnimationComponent::SolveWholeBodyIK(float deltaTime)
 
     if (!poseSupportsGroundIK)
     {
+        // Ease pelvis and foot IK offsets smoothly back to zero instead of snapping to zero on a single frame.
         const float decay = std::exp(-25.0f * std::max(0.0f, deltaTime));
         m_pelvisOffset *= decay;
         for (auto& chain : m_ikChains)
         {
             chain.currentOffset *= decay;
+        }
+        if (m_cachedHipsIdx >= 0 && m_cachedHipsIdx < static_cast<int>(boneCount) && std::abs(m_pelvisOffset) > 0.0005f)
+        {
+            DirectX::SimpleMath::Matrix hipsParentModel = DirectX::SimpleMath::Matrix::Identity;
+            for (int p = m_skinnedModel->GetParentBoneIndex(m_cachedHipsIdx); p >= 0; p = m_skinnedModel->GetParentBoneIndex(p))
+            {
+                hipsParentModel = hipsParentModel * m_modifiedBones[p];
+            }
+            const DirectX::SimpleMath::Matrix hipsParentWorld = hipsParentModel * actorWorld;
+            DirectX::SimpleMath::Matrix hipsWorld = m_modifiedBones[m_cachedHipsIdx] * hipsParentWorld;
+            hipsWorld._42 += m_pelvisOffset;
+            m_modifiedBones[m_cachedHipsIdx] = hipsWorld * hipsParentWorld.Invert();
+            m_skinnedModel->OverrideBones(m_modifiedBones.data());
         }
         return;
     }
@@ -450,12 +464,12 @@ void ProceduralAnimationComponent::SolveTwoBoneIK(
         DirectX::SimpleMath::Vector3 m_footNormal = DirectX::SimpleMath::Vector3::Up;
         float targetOffset = 0.0f;
 
-        // Continuous IK Weight Evaluation: release raised swing/aerial legs cleanly above liftStart.
+        // Continuous IK Weight Evaluation: measure lift from unshifted animation foot height so pelvis adaptation never oscillates on slopes.
         float activeWeight = weight;
         if (alignToTerrain)
         {
             const float legLen = upperLen + lowerLen;
-            const float animFootLift = effPos.y - worldMatrix.Translation().y;
+            const float animFootLift = (effPos.y - m_pelvisOffset) - worldMatrix.Translation().y;
             const float liftStart = legLen * 0.22f;
             const float liftFull = legLen * 0.42f;
             if (animFootLift > liftStart)
@@ -547,7 +561,11 @@ void ProceduralAnimationComponent::SolveTwoBoneIK(
             }
         }
 
-        // Temporal Low-Pass Filtering (Anti-Popping Filter)
+        // Temporal Low-Pass Filtering with tiny slope deadband to suppress idle terrain micro-jitter.
+        if (std::abs(targetOffset - currentOffset) < 0.01f)
+        {
+            targetOffset = currentOffset;
+        }
         float lerpSpeed = 1.0f - std::exp(-15.0f * deltaTime);
         lerpSpeed = std::clamp(lerpSpeed, 0.0f, 1.0f);
 

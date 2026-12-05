@@ -58,6 +58,7 @@ namespace HEIN
 		double frozenTime = 0.0;
 		float meshSpaceWeight = 0.0f;
 		float meshSpaceMaxTwistDeg = 75.0f;
+		bool stabilizeHeadInMeshSpace = false;
 		int priority = 0;
 		float currentWeight = 0.0f;
 		float targetWeight = 0.0f;
@@ -433,7 +434,8 @@ namespace HEIN
 			float meshSpaceWeight,
 			bool freezePlayback,
 			double frozenTime,
-			float meshSpaceMaxTwistDeg = 75.0f
+			float meshSpaceMaxTwistDeg = 75.0f,
+			bool stabilizeHeadInMeshSpace = false
 		);
 		void SetPoseLayerCustomMask(const std::string& layerName, const BoneMaskAsset& mask);
 		void ClearPoseLayerCustomMask(const std::string& layerName);

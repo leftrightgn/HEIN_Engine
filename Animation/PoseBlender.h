@@ -18,7 +18,10 @@ namespace HEIN
 			AnimationPose& inOutBase,
 			const AnimationPose& overlay,
 			const BoneMaskAsset& mask,
-			float layerWeight
+			float layerWeight,
+			const int* parentBoneIndices = nullptr,
+			int stabilizeNeckBoneIdx = -1,
+			int stabilizeHeadBoneIdx = -1
 		);
 
 		static void BlendMaskedMeshSpaceOverride(

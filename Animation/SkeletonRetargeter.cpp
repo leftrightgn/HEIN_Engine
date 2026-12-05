@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "SkeletonRetargeter.h"
+#include "../Assets/AssetRegistry.h"
 #include "../Common/StringUtils.h"
 #include <algorithm>
 #include <cmath>
@@ -390,7 +391,7 @@ namespace HEIN
 			}
 		}
 
-		const wchar_t* rootCandidates[] = { L"root", L"mixamorig:Hips", L"Hips", L"pelvis" };
+		const wchar_t* rootCandidates[] = { L"root", L"mixamorig:Hips", L"mixamorigHips", L"Hips", L"pelvis" };
 		for (const wchar_t* cand : rootCandidates)
 		{
 			for (size_t i = 0; i < count; ++i)
@@ -468,19 +469,11 @@ namespace HEIN
 			if (ch == L'/') ch = L'\\';
 		}
 
-		const std::wstring candidates[] =
+		const std::wstring resolvedPath = AssetRegistry::ResolvePathW(modelPath);
+		std::ifstream file(resolvedPath, std::ios::in | std::ios::binary | std::ios::ate);
+		if (!file.is_open() && resolvedPath != cleanPath)
 		{
-			cleanPath,
-			L"Dual\\" + cleanPath,
-			L"..\\" + cleanPath,
-			L"..\\Dual\\" + cleanPath
-		};
-
-		std::ifstream file;
-		for (const std::wstring& cand : candidates)
-		{
-			file.open(cand, std::ios::in | std::ios::binary | std::ios::ate);
-			if (file.is_open()) break;
+			file.open(cleanPath, std::ios::in | std::ios::binary | std::ios::ate);
 		}
 		if (!file.is_open()) return nullptr;
 
@@ -516,9 +509,8 @@ namespace HEIN
 		const auto* frames = reinterpret_cast<const SdkMeshBinaryFrame*>(bytes.data() + header->FrameDataOffset);
 		for (size_t i = 0; i < frameCount; ++i)
 		{
-			wchar_t wname[100] = {};
-			::MultiByteToWideChar(CP_UTF8, 0, frames[i].Name, -1, wname, 100);
-			bindPose->boneNames[i] = wname;
+			const size_t nameLen = strnlen(frames[i].Name, sizeof(frames[i].Name));
+			bindPose->boneNames[i] = StringUtils::ToWString(std::string_view(frames[i].Name, nameLen));
 			bindPose->parentIndices[i] = (frames[i].ParentFrame == 0xFFFFFFFFu || frames[i].ParentFrame >= header->NumFrames)
 				? -1
 				: static_cast<int>(frames[i].ParentFrame);
@@ -705,7 +697,19 @@ namespace HEIN
 						DirectX::XMLoadFloat3(&m_targetBind.bindModelPositions[static_cast<size_t>(dChild)]),
 						DirectX::XMLoadFloat3(&m_targetBind.bindModelPositions[static_cast<size_t>(dIdx)])
 					);
-					if (DirectX::XMVectorGetX(DirectX::XMVector3LengthSq(srcDir)) > 1e-6f &&
+					if (rule.bone == HumanoidBone::LeftFoot || rule.bone == HumanoidBone::RightFoot)
+					{
+						// Keep foot soles flat on the ground: align only horizontal XZ yaw and ignore ankle-height pitch proportion differences.
+						const DirectX::XMVECTOR worldUp = DirectX::XMVectorSet(0.0f, 1.0f, 0.0f, 0.0f);
+						const DirectX::XMVECTOR srcXZ = DirectX::XMVectorSetY(srcDir, 0.0f);
+						const DirectX::XMVECTOR dstXZ = DirectX::XMVectorSetY(dstDir, 0.0f);
+						if (DirectX::XMVectorGetX(DirectX::XMVector3LengthSq(srcXZ)) > 1e-6f &&
+							DirectX::XMVectorGetX(DirectX::XMVector3LengthSq(dstXZ)) > 1e-6f)
+						{
+							alignQuats[enumIdx] = ComputeFrameAlignQuat(dstXZ, worldUp, srcXZ, worldUp);
+						}
+					}
+					else if (DirectX::XMVectorGetX(DirectX::XMVector3LengthSq(srcDir)) > 1e-6f &&
 						DirectX::XMVectorGetX(DirectX::XMVector3LengthSq(dstDir)) > 1e-6f)
 					{
 						alignQuats[enumIdx] = ComputeMinArcQuat(dstDir, srcDir);

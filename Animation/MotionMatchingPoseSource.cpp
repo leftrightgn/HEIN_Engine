@@ -293,6 +293,10 @@ namespace HEIN
 		{
 			m_nearClipEndSearched = true;
 		}
+		// Capture tag changes before updating cached query tags so standstill early-out still honors tag switches.
+		const bool tagsChanged =
+			(intent.requiredTags != m_lastQueryRequiredTags) ||
+			(intent.forbiddenTags != m_lastQueryForbiddenTags);
 		m_lastQueryDesiredVel = intent.desiredVelocity;
 		m_lastQueryRequiredTags = intent.requiredTags;
 		m_lastQueryForbiddenTags = intent.forbiddenTags;
@@ -366,7 +370,7 @@ namespace HEIN
 
 		// Exclude dying non-looping clip tails so motion matching always exits cleanly into a live looping clip.
 		const float excludeTailTime = nearClipEnd ? std::max(0.0f, context.currentClipDuration - clipTailMargin) : -1.0f;
-		// Prefer looping idle clips at true standstill with aligned facing so stop/turn clips never ping-pong.
+		// Prefer looping idle clips at true standstill with aligned facing so stop/turn/idle-break clips never twitch or ping-pong.
 		const bool atRestVelocity =
 			intent.desiredVelocity.LengthSquared() < 0.01f &&
 			intent.currentVelocity.LengthSquared() < 0.01f;
@@ -379,18 +383,46 @@ namespace HEIN
 				break;
 			}
 		}
-		const float nonLoopingPenalty = (atRestVelocity && facingAligned) ? 0.25f : 0.0f;
+		// Hold a valid looping standstill clip steady once settled with unchanged tags so idle never micro-twitches.
+		if (atRestVelocity && facingAligned && context.currentClipLooping &&
+			context.currentClip.IsValid() && m_lastResult.found && !nearClipEnd && !tagsChanged)
+		{
+			return;
+		}
+		const float nonLoopingPenalty = (atRestVelocity && facingAligned) ? 4.0f : 0.0f;
+		const bool ignoreBoneFeatures = (!context.currentPose || context.currentPose->IsEmpty() || context.boneCount == 0);
+		// Drop continuing-clip bias when starting from rest, stopping, or changing strafe/move direction so Idle or Walk_Fwd never traps strafe transitions.
+		const DirectX::SimpleMath::Vector3 desiredHoriz(intent.desiredVelocity.x, 0.0f, intent.desiredVelocity.z);
+		const DirectX::SimpleMath::Vector3 currHoriz(intent.currentVelocity.x, 0.0f, intent.currentVelocity.z);
+		const float desiredSpeedSq = desiredHoriz.LengthSquared();
+		const float currSpeedSq = currHoriz.LengthSquared();
+		bool directionOrStateShift = nearClipEnd || (desiredVelDeltaSq >= triggerSq);
+		if (!directionOrStateShift)
+		{
+			const bool startingFromRest = (desiredSpeedSq > 1.0f && currSpeedSq < 1.0f);
+			const bool stoppingToRest = (desiredSpeedSq < 0.25f && currSpeedSq > 1.0f);
+			bool dirChanged = false;
+			if (desiredSpeedSq > 1.0f && currSpeedSq > 1.0f)
+			{
+				const float invProd = 1.0f / std::sqrt(desiredSpeedSq * currSpeedSq);
+				const float dirDot = (desiredHoriz.x * currHoriz.x + desiredHoriz.z * currHoriz.z) * invProd;
+				dirChanged = (dirDot < 0.70f);
+			}
+			directionOrStateShift = startingFromRest || stoppingToRest || dirChanged;
+		}
+		const float effectiveContinuingBias = directionOrStateShift ? 0.0f : m_config.continuingPoseCostBias;
 		m_database->QueryBestMatch(
 			rawQuery,
 			intent.requiredTags,
 			intent.forbiddenTags,
 			context.currentClip,
 			context.currentAnimTime,
-			nearClipEnd ? 0.0f : m_config.continuingPoseCostBias,
+			effectiveContinuingBias,
 			nearClipEnd ? 0.0f : m_config.minSameClipJumpDelta,
 			m_lastResult,
 			excludeTailTime,
-			nonLoopingPenalty
+			nonLoopingPenalty,
+			ignoreBoneFeatures
 		);
 
 		if (!m_lastResult.found) return;

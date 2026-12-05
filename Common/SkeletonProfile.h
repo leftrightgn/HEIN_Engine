@@ -224,6 +224,35 @@ namespace HEIN
 				return prof;
 			}
 
+			if (ContainsBoneIgnoreCase(boneNames, L"mixamorigHips") && !ContainsBoneIgnoreCase(boneNames, L"mixamorig:Hips"))
+			{
+				SkeletonProfile prof;
+				prof.hips = L"mixamorigHips";
+				prof.spine = L"mixamorigSpine";
+				prof.spine1 = L"mixamorigSpine1";
+				prof.spine2 = L"mixamorigSpine2";
+				prof.neck = L"mixamorigNeck";
+				prof.head = L"mixamorigHead";
+				prof.headTop = ContainsBoneIgnoreCase(boneNames, L"mixamorigHeadTop_End") ? L"mixamorigHeadTop_End" : L"mixamorigHead";
+				prof.leftShoulder = L"mixamorigLeftShoulder";
+				prof.leftArm = L"mixamorigLeftArm";
+				prof.leftForeArm = L"mixamorigLeftForeArm";
+				prof.leftHand = L"mixamorigLeftHand";
+				prof.rightShoulder = L"mixamorigRightShoulder";
+				prof.rightArm = L"mixamorigRightArm";
+				prof.rightForeArm = L"mixamorigRightForeArm";
+				prof.rightHand = L"mixamorigRightHand";
+				prof.leftUpLeg = L"mixamorigLeftUpLeg";
+				prof.leftLeg = L"mixamorigLeftLeg";
+				prof.leftFoot = L"mixamorigLeftFoot";
+				prof.leftToe = ContainsBoneIgnoreCase(boneNames, L"mixamorigLeftToe_End") ? L"mixamorigLeftToe_End" : L"mixamorigLeftToeBase";
+				prof.rightUpLeg = L"mixamorigRightUpLeg";
+				prof.rightLeg = L"mixamorigRightLeg";
+				prof.rightFoot = L"mixamorigRightFoot";
+				prof.rightToe = ContainsBoneIgnoreCase(boneNames, L"mixamorigRightToe_End") ? L"mixamorigRightToe_End" : L"mixamorigRightToeBase";
+				return prof;
+			}
+
 			if (ContainsBoneIgnoreCase(boneNames, L"Hips") && !ContainsBoneIgnoreCase(boneNames, L"mixamorig:Hips"))
 			{
 				SkeletonProfile prof;
