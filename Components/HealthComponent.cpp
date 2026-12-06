@@ -35,7 +35,10 @@ void HEIN::HealthComponent::ApplyDamage(float damage)
 {
 	if (m_currentHealth > 0.0f && !IsInvincible())
 	{
-		m_currentHealth -= damage;
+		// Scale incoming damage and respect any configured health floor so undefeatable actors still react to hits.
+		const float scaledDamage = std::max(0.0f, damage) * std::max(0.0f, m_incomingDamageScale);
+		const float clampedFloor = std::clamp(m_minHealthFloor, 0.0f, std::max(0.0f, m_maxHealth));
+		m_currentHealth = std::max(clampedFloor, m_currentHealth - scaledDamage);
 
 		if (m_enableHitFlash && m_owner != nullptr)
 		{
@@ -54,6 +57,8 @@ nlohmann::json HEIN::HealthComponent::Serialize()
     data["CurrentHealth"] = m_currentHealth;
     data["IsInvincible"] = m_isInvincible;
     data["IsGameplayInvincible"] = m_isGameplayInvincible;
+    data["MinHealthFloor"] = m_minHealthFloor;
+    data["IncomingDamageScale"] = m_incomingDamageScale;
     data["EnableHitFlash"] = m_enableHitFlash;
     data["HitFlashColor"] = { m_hitFlashColor.x, m_hitFlashColor.y, m_hitFlashColor.z, m_hitFlashColor.w };
     data["HitFlashDuration"] = m_hitFlashDuration;
@@ -67,6 +72,8 @@ void HEIN::HealthComponent::Deserialize(const nlohmann::json& data)
     if (data.contains("CurrentHealth")) m_currentHealth = data["CurrentHealth"];
     if (data.contains("IsInvincible")) m_isInvincible = data["IsInvincible"];
     if (data.contains("IsGameplayInvincible")) m_isGameplayInvincible = data["IsGameplayInvincible"];
+    if (data.contains("MinHealthFloor")) m_minHealthFloor = std::max(0.0f, data["MinHealthFloor"].get<float>());
+    if (data.contains("IncomingDamageScale")) m_incomingDamageScale = std::max(0.0f, data["IncomingDamageScale"].get<float>());
     if (data.contains("EnableHitFlash")) m_enableHitFlash = data["EnableHitFlash"];
     if (data.contains("HitFlashColor") && data["HitFlashColor"].is_array() && data["HitFlashColor"].size() == 4)
     {
@@ -107,6 +114,8 @@ void HEIN::HealthComponent::OnInspectorGUI(GameContext& /*gameContext*/)
 		}
 		ImGui::Checkbox("UI Invincible", &m_isInvincible);
 		ImGui::Checkbox("Gameplay Invincible", &m_isGameplayInvincible);
+		ImGui::DragFloat("Min Health Floor", &m_minHealthFloor, 1.0f, 0.0f, std::max(1.0f, m_maxHealth), "%.0f");
+		ImGui::DragFloat("Incoming Damage Scale", &m_incomingDamageScale, 0.05f, 0.0f, 10.0f, "%.2fx");
 
 		// Hit Flash settings
 		ImGui::Separator();

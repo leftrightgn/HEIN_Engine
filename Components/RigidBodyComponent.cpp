@@ -70,6 +70,8 @@ nlohmann::json HEIN::RigidBodyComponent::Serialize()
 	data["GroundSnapOffset"] = m_groundSnapOffset;
 	data["GroundHoverOffset"] = m_groundHoverOffset;
 	data["GravityScale"] = m_gravityScale;
+	data["MaxStepDownHeight"] = m_maxStepDownHeight;
+	data["MinWalkableSlopeNormalY"] = m_minWalkableSlopeNormalY;
     return data;
 }
 
@@ -84,6 +86,8 @@ void HEIN::RigidBodyComponent::Deserialize(const nlohmann::json& data)
 	if (data.contains("GroundSnapOffset")) m_groundSnapOffset = data["GroundSnapOffset"];
 	if (data.contains("GroundHoverOffset")) m_groundHoverOffset = data["GroundHoverOffset"];
 	if (data.contains("GravityScale")) SetGravityScale(data["GravityScale"].get<float>());
+	if (data.contains("MaxStepDownHeight")) SetMaxStepDownHeight(data["MaxStepDownHeight"].get<float>());
+	if (data.contains("MinWalkableSlopeNormalY")) SetMinWalkableSlopeNormalY(data["MinWalkableSlopeNormalY"].get<float>());
 }
 
 #if HEIN_WITH_EDITOR
@@ -98,6 +102,8 @@ void HEIN::RigidBodyComponent::OnInspectorGUI(GameContext& /*gameContext*/)
 		ImGui::DragFloat("Ground Snap Offset", &m_groundSnapOffset, 0.05f, 0.0f, 20.0f);
 		ImGui::DragFloat("Ground Hover Offset", &m_groundHoverOffset, 0.05f, 0.0f, 20.0f);
 		if (ImGui::DragFloat("Gravity Scale", &m_gravityScale, 0.05f, 0.0f, 5.0f)) SetGravityScale(m_gravityScale);
+		if (ImGui::DragFloat("Max Step-Down Height", &m_maxStepDownHeight, 0.05f, 0.0f, 10.0f)) SetMaxStepDownHeight(m_maxStepDownHeight);
+		if (ImGui::DragFloat("Min Walkable Slope Normal Y", &m_minWalkableSlopeNormalY, 0.01f, 0.1f, 1.0f)) SetMinWalkableSlopeNormalY(m_minWalkableSlopeNormalY);
 		ImGui::Text("Terrain Tools");
 		ImGui::Checkbox("Snap To Ground on Play/Load", &m_needsInitialSnap);
 

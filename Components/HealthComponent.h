@@ -17,6 +17,9 @@ namespace HEIN
 		float m_invincibilityTimer;
 		bool m_isInvincible;
 		bool m_isGameplayInvincible;
+		// Optional floor and damage multiplier so any actor can be configured as tanky or undefeatable in data.
+		float m_minHealthFloor = 0.0f;
+		float m_incomingDamageScale = 1.0f;
 
 		// Hit Flash (visual feedback when damage is applied; rendered by SkinnedModelComponent)
 		bool m_enableHitFlash = true;
@@ -48,6 +51,10 @@ namespace HEIN
 		bool IsInvincible() const { return m_isInvincible || m_isGameplayInvincible || m_invincibilityTimer > 0.0f; }
 		void SetInvincible(bool invincible) { m_isInvincible = invincible; }
 		void SetGameplayInvincible(bool invincible) { m_isGameplayInvincible = invincible; }
+		float GetMinHealthFloor() const { return m_minHealthFloor; }
+		void SetMinHealthFloor(float floorValue) { m_minHealthFloor = floorValue; }
+		float GetIncomingDamageScale() const { return m_incomingDamageScale; }
+		void SetIncomingDamageScale(float scale) { m_incomingDamageScale = scale; }
 
 		// Hit Flash API
 		bool IsHitFlashEnabled() const { return m_enableHitFlash; }

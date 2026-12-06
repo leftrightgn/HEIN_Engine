@@ -137,7 +137,8 @@ void HEIN::PhysicsSystem::UpdateMovement(GameContext& gameContext, HEIN::ActorMa
         // Numerical Integration (Semi-Implicit Euler: Acceleration -> Velocity -> Position)
         if (!rb->isKinematic())
         {
-            if (rb->UsesGravity() && !wasGrounded)
+            // Keep applying gravity when not on a heightfield terrain so static floor colliders maintain steady contact.
+            if (rb->UsesGravity() && (!wasGrounded || activeTerrain == nullptr))
             {
                 DirectX::SimpleMath::Vector3 gravityForce(0.0f, rb->GRAVITY_FORCE * rb->GetGravityScale(), 0.0f);
                 rb->m_acceleration += gravityForce;
@@ -145,24 +146,75 @@ void HEIN::PhysicsSystem::UpdateMovement(GameContext& gameContext, HEIN::ActorMa
 
             rb->m_velocity += (rb->m_acceleration * deltaTime);
 
-            DirectX::SimpleMath::Vector3 currentPosition = transform->GetPosition();
-            currentPosition += (rb->m_velocity * deltaTime);
+            const DirectX::SimpleMath::Vector3 prevPosition = transform->GetPosition();
+            DirectX::SimpleMath::Vector3 currentPosition = prevPosition + (rb->m_velocity * deltaTime);
 
-            // Terrain Surface Floor Constraint: Prevent actors from sinking below terrain plus hover offset
+            // Walkable Floor Constraint: clamp to terrain or static walkable ground AABBs when falling/level so
+            // animated capsule height modifiers (e.g. Jump tuck) never sink into or pop off flat arena floors.
+            float bestGroundHeight = -FLT_MAX;
+            DirectX::SimpleMath::Vector3 bestGroundNormal = DirectX::SimpleMath::Vector3::Up;
+            bool hasWalkableFloor = false;
+
             if (activeTerrain != nullptr)
             {
-                float groundHeight = 0.0f;
-                DirectX::SimpleMath::Vector3 groundNormal;
-                if (activeTerrain->GetHeightAtPosition(currentPosition.x, currentPosition.z, groundHeight, groundNormal))
+                float terrainHeight = 0.0f;
+                DirectX::SimpleMath::Vector3 terrainNormal;
+                if (activeTerrain->GetHeightAtPosition(currentPosition.x, currentPosition.z, terrainHeight, terrainNormal))
                 {
-                    float minHeight = groundHeight + rb->GetGroundHoverOffset();
-                    float stickTolerance = (wasGrounded && rb->m_velocity.y <= 0.0f) ? 0.15f : 0.0f;
-                    if (currentPosition.y <= minHeight + stickTolerance)
+                    bestGroundHeight = terrainHeight;
+                    bestGroundNormal = terrainNormal;
+                    hasWalkableFloor = true;
+                }
+            }
+
+            const float maxStepUpHeight = std::max(0.5f, rb->GetMaxStepDownHeight());
+            for (HEIN::AABBColliderComponent* aabbComp : actorManager.GetActiveComponents<HEIN::AABBColliderComponent>())
+            {
+                if (!aabbComp || aabbComp->IsTrigger() || aabbComp->IsWall()) continue;
+                if (aabbComp->GetOwner() == actor) continue;
+                if (!aabbComp->IsGround() && (aabbComp->GetCollisionLayer() & (HEIN::CollisionLayer::Layer_Environment | HEIN::CollisionLayer::Layer_Ground)) == 0u) continue;
+
+                const auto& aabb = aabbComp->GetWorldAABB();
+                const float minX = aabb.Center.x - aabb.Extents.x;
+                const float maxX = aabb.Center.x + aabb.Extents.x;
+                const float minZ = aabb.Center.z - aabb.Extents.z;
+                const float maxZ = aabb.Center.z + aabb.Extents.z;
+                const float topY = aabb.Center.y + aabb.Extents.y;
+                const float botY = aabb.Center.y - aabb.Extents.y;
+
+                if (currentPosition.x >= minX && currentPosition.x <= maxX &&
+                    currentPosition.z >= minZ && currentPosition.z <= maxZ &&
+                    prevPosition.y >= (botY - 2.0f) &&
+                    topY <= (prevPosition.y + maxStepUpHeight))
+                {
+                    if (!hasWalkableFloor || topY > bestGroundHeight)
                     {
-                        currentPosition.y = minHeight;
-                        rb->m_velocity.y = std::max(rb->m_velocity.y, 0.0f);
-                        rb->m_isGrounded = true;
+                        bestGroundHeight = topY;
+                        bestGroundNormal = DirectX::SimpleMath::Vector3::Up;
+                        hasWalkableFloor = true;
                     }
+                }
+            }
+
+            if (hasWalkableFloor && rb->m_velocity.y <= 0.01f)
+            {
+                const float minHeight = bestGroundHeight + rb->GetGroundHoverOffset();
+                float stickTolerance = 0.0f;
+                if (wasGrounded && bestGroundNormal.y >= rb->GetMinWalkableSlopeNormalY())
+                {
+                    // Scale downhill stick distance with horizontal travel and slope so actors stay glued to slopes.
+                    const float dx = currentPosition.x - prevPosition.x;
+                    const float dz = currentPosition.z - prevPosition.z;
+                    const float horizStep = std::sqrt(dx * dx + dz * dz);
+                    const float ny = std::max(bestGroundNormal.y, 0.25f);
+                    const float slopeTan = std::min(std::sqrt(std::max(0.0f, 1.0f - ny * ny)) / ny, 1.75f);
+                    stickTolerance = std::min(rb->GetMaxStepDownHeight(), 0.25f + horizStep * slopeTan);
+                }
+                if (currentPosition.y <= minHeight + stickTolerance)
+                {
+                    currentPosition.y = minHeight;
+                    rb->m_velocity.y = 0.0f;
+                    rb->m_isGrounded = true;
                 }
             }
             transform->SetPosition(currentPosition);
@@ -398,7 +450,11 @@ void HEIN::PhysicsSystem::ResolvePhysicalOverlap(Actor* actorA, Actor* actorB, c
         {
             DirectX::SimpleMath::Vector3 fixedVelocity = currentVelocity - (manifold.normal * velocityIntoWall);
             rbA->SetVelocity(fixedVelocity);
-            if (manifold.normal.y > 0.5f) rbA->m_isGrounded = true;
+        }
+        // Keep actor grounded on walkable static surfaces even at rest (velocity == 0), but never while launching upward.
+        if (manifold.normal.y > 0.5f && velocityIntoWall <= 0.1f)
+        {
+            rbA->m_isGrounded = true;
         }
     }
     // Only Body B Dynamic (Static Collider vs Dynamic Actor)
@@ -417,7 +473,10 @@ void HEIN::PhysicsSystem::ResolvePhysicalOverlap(Actor* actorA, Actor* actorB, c
         {
             DirectX::SimpleMath::Vector3 fixedVelocity = currentVelocity - (flippedNormal * velocityIntoWall);
             rbB->SetVelocity(fixedVelocity);
-            if (flippedNormal.y > 0.5f) rbB->m_isGrounded = true;
+        }
+        if (flippedNormal.y > 0.5f && velocityIntoWall <= 0.1f)
+        {
+            rbB->m_isGrounded = true;
         }
     }
 }

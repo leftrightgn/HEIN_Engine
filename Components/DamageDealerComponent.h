@@ -43,6 +43,8 @@ namespace HEIN
 		// Optional slot tag (e.g. "RightHand", "LeftHand") for selective dual-wield activation
 		std::string m_weaponSlot = "";
 		std::string m_activeSlotFilter = "";
+		// Optional collider tag filter when multiple colliders live on the same actor
+		std::string m_triggerColliderTag = "";
 
 	public:
 		
@@ -97,6 +99,9 @@ namespace HEIN
 		const std::string& GetWeaponSlot() const noexcept { return m_weaponSlot; }
 		void SetWeaponSlot(const std::string& slot) { m_weaponSlot = slot; }
 		void SetActiveSlotFilter(const std::string& filter) { m_activeSlotFilter = filter; }
+
+		const std::string& GetTriggerColliderTag() const noexcept { return m_triggerColliderTag; }
+		void SetTriggerColliderTag(const std::string& tag) { m_triggerColliderTag = tag; }
 
 		// Per-Swing Hit Registry API (One Attack = One Time Damage)
 		void ClearHitList() { m_hitActorsThisSwing.clear(); }

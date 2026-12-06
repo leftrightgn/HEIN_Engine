@@ -31,11 +31,45 @@ HEIN::DamageDealerComponent::~DamageDealerComponent()
 	m_registeredListenID = INVALID_ACTOR_ID;
 }
 
+// Match comma-separated slot filters (e.g. "RightHand,Body") against a weapon slot tag
+static bool SlotFilterMatches(const std::string& filter, const std::string& slot)
+{
+	if (filter.empty() || filter == "Both" || slot.empty())
+	{
+		return true;
+	}
+	size_t start = 0;
+	while (start < filter.size())
+	{
+		const size_t comma = filter.find(',', start);
+		size_t end = (comma == std::string::npos) ? filter.size() : comma;
+		while (start < end && filter[start] == ' ')
+		{
+			++start;
+		}
+		while (end > start && filter[end - 1] == ' ')
+		{
+			--end;
+		}
+		const size_t len = end - start;
+		if (len == slot.size() && filter.compare(start, len, slot) == 0)
+		{
+			return true;
+		}
+		if (comma == std::string::npos)
+		{
+			break;
+		}
+		start = comma + 1;
+	}
+	return false;
+}
+
 void HEIN::DamageDealerComponent::RegisterToWielderMessages()
 {
 	if (!m_owner) return;
 
-	// Resolve wielder ID dynamically: prefer socket owner, then parent ID, then owner ID
+	// Resolve wielder ID dynamically: prefer socket owner, then parent ID, then external owner, then self
 	ActorID listenID = INVALID_ACTOR_ID;
 	if (auto* socketAttach = m_owner->GetComponent<SocketAttachmentComponent>())
 	{
@@ -48,6 +82,10 @@ void HEIN::DamageDealerComponent::RegisterToWielderMessages()
 	if (listenID == INVALID_ACTOR_ID && m_owner->GetOwnerID() != INVALID_ACTOR_ID && m_owner->GetOwnerID() != m_owner->GetID())
 	{
 		listenID = m_owner->GetOwnerID();
+	}
+	if (listenID == INVALID_ACTOR_ID)
+	{
+		listenID = m_owner->GetID();
 	}
 
 	if (listenID != INVALID_ACTOR_ID && listenID != m_registeredListenID)
@@ -78,12 +116,9 @@ void HEIN::DamageDealerComponent::Update(float /*deltaTime*/)
 
 void HEIN::DamageDealerComponent::OnMessageAccepted(Message::MessageID messageID)
 {
-	if (messageID == Message::SET_WEAPON_ACTIVE)
+	if (messageID == Message::HITBOX_ACTIVATE)
 	{
-		const bool slotMatches = m_activeSlotFilter.empty()
-			|| m_activeSlotFilter == "Both"
-			|| m_weaponSlot.empty()
-			|| m_activeSlotFilter == m_weaponSlot;
+		const bool slotMatches = SlotFilterMatches(m_activeSlotFilter, m_weaponSlot);
 		if (slotMatches)
 		{
 			if (!m_isActive)
@@ -98,12 +133,12 @@ void HEIN::DamageDealerComponent::OnMessageAccepted(Message::MessageID messageID
 			m_hitActorsThisSwing.clear();
 		}
 	}
-	else if (messageID == Message::SET_WEAPON_INACTIVE)
+	else if (messageID == Message::HITBOX_DEACTIVATE)
 	{
 		m_isActive = false;
 		m_hitActorsThisSwing.clear();
 	}
-	else if (messageID == Message::RESET_WEAPON_SWING)
+	else if (messageID == Message::HITBOX_RESET)
 	{
 		m_hitActorsThisSwing.clear();
 	}
@@ -131,6 +166,10 @@ nlohmann::json HEIN::DamageDealerComponent::Serialize()
     {
         data["WeaponSlot"] = m_weaponSlot;
     }
+    if (!m_triggerColliderTag.empty())
+    {
+        data["TriggerColliderTag"] = m_triggerColliderTag;
+    }
     return data;
 }
 
@@ -155,6 +194,11 @@ void HEIN::DamageDealerComponent::Deserialize(const nlohmann::json& data)
         m_weaponSlot = data["WeaponSlot"].get<std::string>();
     else
         m_weaponSlot.clear();
+
+    if (data.contains("TriggerColliderTag") && data["TriggerColliderTag"].is_string())
+        m_triggerColliderTag = data["TriggerColliderTag"].get<std::string>();
+    else
+        m_triggerColliderTag.clear();
 }
 
 #if HEIN_WITH_EDITOR
@@ -173,6 +217,13 @@ void HEIN::DamageDealerComponent::OnInspectorGUI(GameContext& /*gameContext*/)
         if (ImGui::InputText("Weapon Slot", slotBuf, sizeof(slotBuf)))
         {
             m_weaponSlot = slotBuf;
+        }
+
+        char tagBuf[64] = {};
+        strncpy_s(tagBuf, sizeof(tagBuf), m_triggerColliderTag.c_str(), _TRUNCATE);
+        if (ImGui::InputText("Trigger Collider Tag (Optional)", tagBuf, sizeof(tagBuf)))
+        {
+            m_triggerColliderTag = tagBuf;
         }
 
         const char* damageTypeNames[] = { "Physical", "Magical", "Fire", "Poison", "Stun" };

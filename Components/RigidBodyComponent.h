@@ -21,12 +21,14 @@ namespace HEIN
 		bool m_isKinematic;
 		bool m_isGrounded = false;
 
-		// Ground snapping flag
-bool m_needsInitialSnap = true;
-bool m_allowDistanceCulling = false;
-float m_groundSnapOffset = 0.5f;
-float m_groundHoverOffset = 0.0f;
-float m_gravityScale = 1.0f;
+		// Ground snapping and slope adherence settings
+		bool m_needsInitialSnap = true;
+		bool m_allowDistanceCulling = false;
+		float m_groundSnapOffset = 0.5f;
+		float m_groundHoverOffset = 0.0f;
+		float m_gravityScale = 1.0f;
+		float m_maxStepDownHeight = 2.5f;
+		float m_minWalkableSlopeNormalY = 0.45f;
 	public:
 		std::string GetComponentName() const override { return "RigidBodyComponent"; }
 		nlohmann::json Serialize() override;
@@ -71,6 +73,7 @@ float m_gravityScale = 1.0f;
 		void SetKinematic(bool isKinematic) { m_isKinematic = isKinematic; }
 		bool UsesGravity() const { return m_useGravity; }
 		bool IsGrounded() const { return m_isGrounded; }
+		void SetGrounded(bool grounded) noexcept { m_isGrounded = grounded; }
 		bool AllowsDistanceCulling() const { return m_allowDistanceCulling; }
 		void SetAllowDistanceCulling(bool allow) { m_allowDistanceCulling = allow; }
 		float GetGroundSnapOffset() const { return m_groundSnapOffset; }
@@ -79,6 +82,10 @@ float m_gravityScale = 1.0f;
 		void SetGroundHoverOffset(float offset) { m_groundHoverOffset = offset; }
 		float GetGravityScale() const { return m_gravityScale; }
 		void SetGravityScale(float scale) { m_gravityScale = (scale >= 0.0f) ? scale : 0.0f; }
+		float GetMaxStepDownHeight() const { return m_maxStepDownHeight; }
+		void SetMaxStepDownHeight(float height) { m_maxStepDownHeight = (height >= 0.0f) ? height : 0.0f; }
+		float GetMinWalkableSlopeNormalY() const { return m_minWalkableSlopeNormalY; }
+		void SetMinWalkableSlopeNormalY(float minY) { m_minWalkableSlopeNormalY = (minY < 0.1f) ? 0.1f : ((minY > 1.0f) ? 1.0f : minY); }
 	};
 
 }

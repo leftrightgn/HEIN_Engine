@@ -23,12 +23,14 @@ namespace HEIN
 		s_actionBindings[InputAction::Sprint] = { InputBinding::FromKey(DirectX::Keyboard::Keys::LeftShift) };
 		s_actionBindings[InputAction::ToggleModel] = { InputBinding::FromKey(DirectX::Keyboard::Keys::M) };
 		s_actionBindings[InputAction::Possess] = { InputBinding::FromKey(DirectX::Keyboard::Keys::Q) };
+		s_actionBindings[InputAction::Interact] = { InputBinding::FromKey(DirectX::Keyboard::Keys::R) };
 
 		s_actionBindings[InputAction::CameraLockOn] = { 
 			InputBinding::FromMouse(InputMouseButton::Middle),
 			InputBinding::FromKey(DirectX::Keyboard::Keys::Tab)
 		};
-		s_actionBindings[InputAction::CameraToggleDebug] = { InputBinding::FromKey(DirectX::Keyboard::Keys::Q) };
+		// Keep Q exclusively bound to Possess / Soul Sling so pressing Q never hijacks camera mode switching.
+		s_actionBindings[InputAction::CameraToggleDebug] = { InputBinding::FromKey(DirectX::Keyboard::Keys::F4) };
 		s_actionBindings[InputAction::CameraFirstPerson] = { InputBinding::FromKey(DirectX::Keyboard::Keys::P) };
 		s_actionBindings[InputAction::CameraThirdPerson] = { InputBinding::FromKey(DirectX::Keyboard::Keys::T) };
 		s_actionBindings[InputAction::CameraSpring] = { InputBinding::FromKey(DirectX::Keyboard::Keys::E) };
@@ -41,19 +43,6 @@ namespace HEIN
 			InputBinding::FromKey(DirectX::Keyboard::Keys::C),
 			InputBinding::FromKey(DirectX::Keyboard::Keys::Up)
 		};
-		s_actionBindings[InputAction::SlotCycleDown] = {
-			InputBinding::FromKey(DirectX::Keyboard::Keys::V),
-			InputBinding::FromKey(DirectX::Keyboard::Keys::Down)
-		};
-		s_actionBindings[InputAction::SlotCycleLeft] = {
-			InputBinding::FromKey(DirectX::Keyboard::Keys::Z),
-			InputBinding::FromKey(DirectX::Keyboard::Keys::Left)
-		};
-		s_actionBindings[InputAction::SlotCycleRight] = {
-			InputBinding::FromKey(DirectX::Keyboard::Keys::X),
-			InputBinding::FromKey(DirectX::Keyboard::Keys::Right)
-		};
-		s_actionBindings[InputAction::SlotActivate] = { InputBinding::FromKey(DirectX::Keyboard::Keys::R) };
 		s_actionBindings[InputAction::SlotSelect1] = { InputBinding::FromKey(DirectX::Keyboard::Keys::D1) };
 		s_actionBindings[InputAction::SlotSelect2] = { InputBinding::FromKey(DirectX::Keyboard::Keys::D2) };
 		s_actionBindings[InputAction::SlotSelect3] = { InputBinding::FromKey(DirectX::Keyboard::Keys::D3) };

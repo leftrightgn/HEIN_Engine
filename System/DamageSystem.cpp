@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "DamageSystem.h"
+#include "Common/StringUtils.h"
 #include "Components/ColliderComponent/ColliderComponent.h"
 #include "Components/DamageDealerComponent.h"
 #include "Components/FactionComponent.h"
@@ -24,9 +25,19 @@ void HEIN::DamageSystem::HandlTriggerHit(const HEIN::TriggerEventPayLoad& payLoa
 
 	if (actorA == nullptr || actorB == nullptr) return;
 
-	auto ProcessHit = [&](HEIN::Actor* weaponActor, HEIN::DamageDealerComponent* dealer, HEIN::Actor* victimActor, HEIN::HealthComponent* victimHealth)
+	auto ProcessHit = [&](HEIN::Actor* weaponActor, HEIN::DamageDealerComponent* dealer, const std::wstring& weaponColliderTag, HEIN::Actor* victimActor, HEIN::HealthComponent* victimHealth)
 	{
 		if (dealer == nullptr || victimHealth == nullptr) return;
+
+		// When a DamageDealerComponent specifies a trigger collider tag, ignore overlaps from other colliders on the same actor
+		const std::string& requiredTag = dealer->GetTriggerColliderTag();
+		if (!requiredTag.empty())
+		{
+			if (weaponColliderTag != HEIN::StringUtils::ToWString(requiredTag))
+			{
+				return;
+			}
+		}
 
 		ActorID attackerID = weaponActor->GetOwnerID();
 		if (attackerID == INVALID_ACTOR_ID || attackerID == weaponActor->GetID())
@@ -39,6 +50,10 @@ void HEIN::DamageSystem::HandlTriggerHit(const HEIN::TriggerEventPayLoad& payLoa
 			{
 				attackerID = socketAttach->GetSocketOwnerActorID();
 			}
+		}
+		if (attackerID == INVALID_ACTOR_ID)
+		{
+			attackerID = weaponActor->GetID();
 		}
 
 		if (attackerID == victimActor->GetID()) return;
@@ -95,17 +110,13 @@ void HEIN::DamageSystem::HandlTriggerHit(const HEIN::TriggerEventPayLoad& payLoa
 		if (applyDamage)
 		{
 			victimHealth->ApplyDamage(damage);
-			Messenger::Dispatch(attackerID, Message::ATTACK_HIT_CONFIRMED);
-
-			if (dealer->CausesStun())
-			{
-				Messenger::Dispatch(victimActor->GetID(), Message::HIT_STUN);
-			}
+			Messenger::Dispatch(attackerID, Message::DAMAGE_DEALT);
+			Messenger::Dispatch(victimActor->GetID(), Message::DAMAGE_RECEIVED);
 		}
 	};
 
-	ProcessHit(actorA, actorA->GetComponent<HEIN::DamageDealerComponent>(), actorB, actorB->GetComponent<HEIN::HealthComponent>());
-	ProcessHit(actorB, actorB->GetComponent<HEIN::DamageDealerComponent>(), actorA, actorA->GetComponent<HEIN::HealthComponent>());
+	ProcessHit(actorA, actorA->GetComponent<HEIN::DamageDealerComponent>(), payLoad.colliderTagA, actorB, actorB->GetComponent<HEIN::HealthComponent>());
+	ProcessHit(actorB, actorB->GetComponent<HEIN::DamageDealerComponent>(), payLoad.colliderTagB, actorA, actorA->GetComponent<HEIN::HealthComponent>());
 }
 
 
