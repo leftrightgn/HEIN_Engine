@@ -8,13 +8,12 @@
 
 struct GameContext;
 
-namespace HEIN {
-    class ActorManager;
-}
+namespace HEIN
+{
+class ActorManager;
 
-namespace HEIN {
-
-class PostProcessSystem {
+class PostProcessSystem
+{
 public:
     void Initialize(ID3D11Device* device);
     void Release();
@@ -32,6 +31,8 @@ public:
     ID3D11DepthStencilState* GetDepthPrepassDSS() const noexcept { return m_depthPrepassDSS.Get(); }
     ID3D11DepthStencilState* GetDepthEqualReadOnlyDSS() const noexcept { return m_depthEqualReadOnlyDSS.Get(); }
     void TriggerGlobalImpactPulse(float chromaticPeak, float radialBlurPeak, float exposurePeak, float duration);
+    void SetRuntimeOverride(float weight, const PostProcessSettings& settings);
+    void ClearRuntimeOverride() noexcept;
     void Update(float deltaTime);
 
 private:
@@ -63,6 +64,9 @@ private:
     float m_pulseChromaticPeak = 0.0f;
     float m_pulseRadialBlurPeak = 0.0f;
     float m_pulseExposurePeak = 0.0f;
+
+    float m_runtimeOverrideWeight = 0.0f;
+    PostProcessSettings m_runtimeOverrideSettings;
 };
 
 } // namespace HEIN

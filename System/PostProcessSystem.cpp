@@ -9,6 +9,7 @@
 #include "System/ShadowSystem.h"
 #include "Camera/CameraController.h"
 #include "Effect/ReadData.h"
+#include "Assets/AssetRegistry.h"
 
 #include <d3dcompiler.h>
 #include <algorithm>
@@ -147,22 +148,14 @@ namespace HEIN
 		{
 			outBytes.clear();
 
-			std::wstring csoPaths[] = {
-				std::wstring(L"Resources/Shaders/") + csoName,
-				std::wstring(L"Dual/Resources/Shaders/") + csoName,
-				csoName
-			};
-
-			for (const auto& p : csoPaths)
+			const std::wstring resolvedCso = AssetRegistry::ResolveShaderPathW(csoName);
+			try
 			{
-				try
-				{
-					outBytes = DX::ReadData(p.c_str());
-					if (!outBytes.empty()) return true;
-				}
-				catch (...)
-				{
-				}
+				outBytes = DX::ReadData(resolvedCso.c_str());
+				if (!outBytes.empty()) return true;
+			}
+			catch (...)
+			{
 			}
 
 			std::wstring hlslPaths[] = {
@@ -336,6 +329,17 @@ namespace HEIN
 		m_pulseTimer          = m_pulseDuration;
 	}
 
+	void PostProcessSystem::SetRuntimeOverride(float weight, const PostProcessSettings& settings)
+	{
+		m_runtimeOverrideWeight = std::clamp(weight, 0.0f, 1.0f);
+		m_runtimeOverrideSettings = settings;
+	}
+
+	void PostProcessSystem::ClearRuntimeOverride() noexcept
+	{
+		m_runtimeOverrideWeight = 0.0f;
+	}
+
 	PostProcessSettings PostProcessSystem::EvaluateVolumes(ActorManager& actorManager, const DirectX::SimpleMath::Vector3& cameraPos)
 	{
 		std::vector<PostProcessVolumeComponent*> volumes;
@@ -348,8 +352,8 @@ namespace HEIN
 			}
 		}
 
-		// Strictly component-driven: if zero volume components exist in the scene, completely disable post-processing
-		if (volumes.empty())
+		// Strictly component-driven unless a runtime look override is active: if neither exists, pass through unedited.
+		if (volumes.empty() && m_runtimeOverrideWeight <= 0.0001f)
 		{
 			PostProcessSettings passThrough;
 			passThrough.enablePostProcess = false;
@@ -386,13 +390,27 @@ namespace HEIN
 			}
 		}
 
-		// If no volume encompasses the current camera position, pass through unedited
+		// If no volume encompasses the current camera position, fall back to neutral defaults only when a runtime override is active.
 		if (!initialized)
 		{
-			PostProcessSettings passThrough;
-			passThrough.enablePostProcess = false;
-			m_evaluatedSettings = passThrough;
-			return passThrough;
+			if (m_runtimeOverrideWeight <= 0.0001f)
+			{
+				PostProcessSettings passThrough;
+				passThrough.enablePostProcess = false;
+				m_evaluatedSettings = passThrough;
+				return passThrough;
+			}
+			result = PostProcessSettings();
+			result.enablePostProcess = true;
+		}
+
+		// Blend any active runtime post-process look override (e.g., slow-motion / realm shift) on top of scene volumes.
+		if (m_runtimeOverrideWeight > 0.0001f)
+		{
+			PostProcessSettings targetOverride = m_runtimeOverrideSettings;
+			targetOverride.enablePostProcess = true;
+			result = PostProcessSettings::Lerp(result, targetOverride, m_runtimeOverrideWeight);
+			result.enablePostProcess = true;
 		}
 
 		// Apply global combat/cinematic impact pulse if active

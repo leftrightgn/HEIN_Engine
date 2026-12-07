@@ -585,6 +585,34 @@ std::string   m_assetPath;
 			int soloSlotIndex = -1
 		);
 
+		struct ExternalArcRibbon
+		{
+			bool active = false;
+			DirectX::SimpleMath::Vector3 startWorld = DirectX::SimpleMath::Vector3::Zero;
+			DirectX::SimpleMath::Vector3 endWorld = DirectX::SimpleMath::Vector3::Zero;
+			float arcLift = 0.0f;
+			float width = 0.45f;
+			int segments = 20;
+			std::string assetPath;
+			bool hasCoreColorOverride = false;
+			DirectX::SimpleMath::Vector4 coreColorOverride = DirectX::SimpleMath::Vector4::One;
+			bool hasEdgeColorOverride = false;
+			DirectX::SimpleMath::Vector4 edgeColorOverride = DirectX::SimpleMath::Vector4::One;
+			float emissiveMultiplier = 1.0f;
+		};
+		ExternalArcRibbon                    m_externalArcRibbon;
+
+		void BindAndDrawTrailStream(
+			ID3D11Device* device,
+			ID3D11DeviceContext* context,
+			DirectX::CommonStates& states,
+			const ParticleTrailModule& style,
+			const DirectX::SimpleMath::Matrix& view,
+			const DirectX::SimpleMath::Matrix& proj,
+			float elapsedTime,
+			size_t vertexCount
+		);
+
 		void DrawTrailBuffer(
 			ID3D11Device* device,
 			ID3D11DeviceContext* context,
@@ -593,6 +621,14 @@ std::string   m_assetPath;
 			const DirectX::SimpleMath::Matrix& view,
 			const DirectX::SimpleMath::Matrix& proj,
 			bool allowPhase2Check
+		);
+
+		void DrawArcRibbon(
+			ID3D11Device* device,
+			ID3D11DeviceContext* context,
+			DirectX::CommonStates& states,
+			const DirectX::SimpleMath::Matrix& view,
+			const DirectX::SimpleMath::Matrix& proj
 		);
 
 	public:
@@ -667,6 +703,7 @@ void EmitAssetCueFollowingActor(
 );
 
 static const std::vector<ParticleEmitterSlot>& GetCachedAssetSlots(const std::string& assetPath);
+static const ParticleTrailModule* GetCachedAssetTrail(const std::string& assetPath);
 static std::vector<std::string> GetCueNamesInAsset(const std::string& assetPath);
 static std::vector<std::string> ListAvailableVFXAssets();
 static void InvalidateCachedVFXAsset(const std::string& assetPath);
@@ -698,16 +735,12 @@ void SetAdHocCueInstances(
 	const std::string& assetPath = "",
 	const DirectX::SimpleMath::Vector4* colorOverride = nullptr
 );
-// - Emitter Slot Presets (Data-Driven Asset Loaders)
-void ApplyDefaultCombatPreset();
-void ApplySoulGhostPreset();
-void ApplyStoneDebrisPreset();
-void ApplyFireEmberPreset();
+// - Procedural Emitter Slot Templates (Zero Hardcoded Disk Assets)
 void ApplyStagedMagicCirclePreset();
 void ApplyHexShieldPreset();
 void ApplyMeteorVFXPreset();
 
-// - Ribbon / Trail Module API & Presets
+// - Ribbon / Trail Module API
 ParticleTrailModule& GetTrailModule() { return m_trail; }
 const ParticleTrailModule& GetTrailModule() const { return m_trail; }
 void SetTrailEnabled(bool enabled) { m_trail.enabled = enabled; }
@@ -716,12 +749,20 @@ void SetTrailEmitting(bool emitting) { m_isTrailEmitting = emitting; }
 bool IsTrailEmitting() const { return m_isTrailEmitting; }
 void SetAlwaysEmitPreview(bool enable) { m_alwaysEmitPreview = enable; }
 bool IsAlwaysEmitPreview() const { return m_alwaysEmitPreview; }
+void QueueArcRibbon(
+	const DirectX::SimpleMath::Vector3& startWorld,
+	const DirectX::SimpleMath::Vector3& endWorld,
+	float arcLift,
+	float width,
+	int segments = 20,
+	const std::string& assetPath = "",
+	const DirectX::SimpleMath::Vector4* coreColorOverride = nullptr,
+	const DirectX::SimpleMath::Vector4* edgeColorOverride = nullptr,
+	float emissiveMultiplier = 1.0f
+);
+void ClearArcRibbon() { m_externalArcRibbon.active = false; }
 
 void AutoFitOffsetsFromWeapon();
-void ApplyTarnishedGoldTrailPreset();
-void ApplyColdSteelTrailPreset();
-void ApplyBossBloodflameTrailPreset();
-void ApplyBlackFlameTrailPreset();
 
 void SetOffsets(const DirectX::SimpleMath::Vector3& baseLocal, const DirectX::SimpleMath::Vector3& tipLocal)
 {

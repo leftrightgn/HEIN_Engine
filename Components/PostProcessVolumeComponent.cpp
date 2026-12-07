@@ -5,6 +5,7 @@
 #include "Components/ColliderComponent/AABBColliderComponent.h"
 #include "Components/ColliderComponent/SphereColliderComponent.h"
 #include "Framework/GameContext.h"
+#include "Assets/AssetRegistry.h"
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
@@ -674,17 +675,14 @@ namespace HEIN
 		ImGui::SameLine();
 		if (ImGui::Button("Save JSON", ImVec2(availW * 0.24f, 0.0f)))
 		{
-			std::string path = std::string("Resources/Data/PostProcess/") + s_profileFileName;
+			std::string path = AssetRegistry::ResolveWritePath(std::string("Resources/Data/PostProcess/") + s_profileFileName);
 			settings.SaveToFile(path);
 		}
 		ImGui::SameLine();
 		if (ImGui::Button("Load JSON", ImVec2(-1.0f, 0.0f)))
 		{
-			std::string path = std::string("Resources/Data/PostProcess/") + s_profileFileName;
-			if (!settings.LoadFromFile(path))
-			{
-				settings.LoadFromFile(std::string("Dual/Resources/Data/PostProcess/") + s_profileFileName);
-			}
+			std::string path = AssetRegistry::ResolvePath(std::string("Resources/Data/PostProcess/") + s_profileFileName);
+			settings.LoadFromFile(path);
 		}
 
 		ImGui::Separator();

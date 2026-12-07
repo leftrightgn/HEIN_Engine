@@ -13,6 +13,8 @@
 #include "Framework/GameContext.h"
 #include "Common/DeviceResources.h"
 #include "Effect/ReadData.h"
+#include "Assets/AssetRegistry.h"
+#include "DebugingTools/AssetPickerWidget.h"
 
 #include <d3dcompiler.h>
 #include <DirectXColors.h>
@@ -47,18 +49,17 @@ namespace HEIN
 	static std::unordered_map<std::string, Microsoft::WRL::ComPtr<ID3D11PixelShader>>        s_customPixelShaders;
 	static std::unordered_map<std::string, Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>> s_customTextureSRVs;
 	static std::unordered_map<std::string, std::vector<ParticleEmitterSlot>>                 s_vfxAssetCache;
+	static std::unordered_map<std::string, ParticleTrailModule>                            s_vfxTrailCache;
 	static ID3D11Device*                                                                    s_cachedDevice = nullptr;
 
 	static std::string NormalizeVFXAssetPath(std::string path)
 	{
-		std::replace(path.begin(), path.end(), '\\', '/');
-		if (path.rfind("Dual/", 0) == 0)
+		path = NormalizeVirtualPath(std::move(path));
+		const std::string lower = ToLowerAscii(path);
+		const size_t resPos = lower.find("resources/");
+		if (resPos != std::string::npos && (resPos == 0 || lower[resPos - 1] == '/'))
 		{
-			path = path.substr(5);
-		}
-		else if (path.rfind("../Dual/", 0) == 0)
-		{
-			path = path.substr(8);
+			return "Resources/" + path.substr(resPos + 10);
 		}
 		return path;
 	}
@@ -105,11 +106,6 @@ namespace HEIN
 		return oss.str();
 	}
 
-	static std::wstring ToWideString(const std::string& str)
-	{
-		return StringUtils::ToWString(str);
-	}
-
 	void ParticleComponent::ReleaseStaticGPUResources()
 	{
 		s_universalParticleVS.Reset();
@@ -144,27 +140,13 @@ namespace HEIN
 
 			try
 			{
-				vsData = DX::ReadData(L"Resources/Shaders/Particle_VS.cso");
-				psData = DX::ReadData(L"Resources/Shaders/Particle_PS.cso");
+				vsData = DX::ReadData(AssetRegistry::ResolveShaderPathW(L"Particle_VS.cso").c_str());
+				psData = DX::ReadData(AssetRegistry::ResolveShaderPathW(L"Particle_PS.cso").c_str());
 				loadedCso = !vsData.empty() && !psData.empty();
 			}
 			catch (...)
 			{
 				loadedCso = false;
-			}
-
-			if (!loadedCso)
-			{
-				try
-				{
-					vsData = DX::ReadData(L"Dual/Resources/Shaders/Particle_VS.cso");
-					psData = DX::ReadData(L"Dual/Resources/Shaders/Particle_PS.cso");
-					loadedCso = !vsData.empty() && !psData.empty();
-				}
-				catch (...)
-				{
-					loadedCso = false;
-				}
 			}
 
 
@@ -232,27 +214,13 @@ namespace HEIN
 
 			try
 			{
-				vsData = DX::ReadData(L"Resources/Shaders/WeaponTrail_VS.cso");
-				psData = DX::ReadData(L"Resources/Shaders/WeaponTrail_PS.cso");
+				vsData = DX::ReadData(AssetRegistry::ResolveShaderPathW(L"WeaponTrail_VS.cso").c_str());
+				psData = DX::ReadData(AssetRegistry::ResolveShaderPathW(L"WeaponTrail_PS.cso").c_str());
 				loadedTrailCso = !vsData.empty() && !psData.empty();
 			}
 			catch (...)
 			{
 				loadedTrailCso = false;
-			}
-
-			if (!loadedTrailCso)
-			{
-				try
-				{
-					vsData = DX::ReadData(L"Dual/Resources/Shaders/WeaponTrail_VS.cso");
-					psData = DX::ReadData(L"Dual/Resources/Shaders/WeaponTrail_PS.cso");
-					loadedTrailCso = !vsData.empty() && !psData.empty();
-				}
-				catch (...)
-				{
-					loadedTrailCso = false;
-				}
 			}
 
 			const void* vsBytecode = nullptr;
@@ -342,15 +310,9 @@ namespace HEIN
 		ensureLinearSampler(D3D11_TEXTURE_ADDRESS_WRAP, s_linearWrapSampler);
 		ensureLinearSampler(D3D11_TEXTURE_ADDRESS_CLAMP, s_linearClampSampler);
 
-		// - Shared Procedural Noise Texture
+		// - Shared Procedural In-Memory Noise Texture (Zero External Game Texture Dependency)
 		if (!s_sharedNoiseSRV)
 		{
-			if (FAILED(DirectX::CreateDDSTextureFromFile(device, L"Resources/Textures/waternoise.dds", nullptr, s_sharedNoiseSRV.ReleaseAndGetAddressOf())))
-			{
-				DirectX::CreateDDSTextureFromFile(device, L"Dual/Resources/Textures/waternoise.dds", nullptr, s_sharedNoiseSRV.ReleaseAndGetAddressOf());
-			}
-
-			if (!s_sharedNoiseSRV)
 			{
 				constexpr int kDim = 64;
 				std::vector<uint32_t> pixels(kDim * kDim);
@@ -435,9 +397,8 @@ namespace HEIN
 		}
 
 		std::vector<std::wstring> csoCandidates = {
-			L"Resources/Shaders/" + ToWideString(stem) + L".cso",
-			L"Dual/Resources/Shaders/" + ToWideString(stem) + L".cso",
-			ToWideString(shaderName)
+			AssetRegistry::ResolveShaderPathW(StringUtils::ToWString(stem) + L".cso"),
+			StringUtils::ToWString(shaderName)
 		};
 
 		for (const auto& path : csoCandidates)
@@ -459,9 +420,9 @@ namespace HEIN
 		}
 
 		std::vector<std::wstring> hlslCandidates = {
-			L"External/Engine/Shaders/" + ToWideString(stem) + L".hlsl",
-			L"../External/Engine/Shaders/" + ToWideString(stem) + L".hlsl",
-			ToWideString(shaderName)
+			L"External/Engine/Shaders/" + StringUtils::ToWString(stem) + L".hlsl",
+			L"../External/Engine/Shaders/" + StringUtils::ToWString(stem) + L".hlsl",
+			StringUtils::ToWString(shaderName)
 		};
 
 		for (const auto& path : hlslCandidates)
@@ -497,18 +458,11 @@ namespace HEIN
 			return it->second.Get();
 		}
 
-		std::wstring wpath = ToWideString(customTexturePath);
+		const std::wstring wpath = AssetRegistry::ResolvePathW(StringUtils::ToWString(customTexturePath));
 		Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> srv;
 		if (FAILED(DirectX::CreateDDSTextureFromFile(device, wpath.c_str(), nullptr, srv.GetAddressOf())))
 		{
-			if (FAILED(DirectX::CreateWICTextureFromFile(device, wpath.c_str(), nullptr, srv.GetAddressOf())))
-			{
-				std::wstring altPath = L"Dual/" + wpath;
-				if (FAILED(DirectX::CreateDDSTextureFromFile(device, altPath.c_str(), nullptr, srv.GetAddressOf())))
-				{
-					DirectX::CreateWICTextureFromFile(device, altPath.c_str(), nullptr, srv.GetAddressOf());
-				}
-			}
+			DirectX::CreateWICTextureFromFile(device, wpath.c_str(), nullptr, srv.GetAddressOf());
 		}
 
 		if (srv)
@@ -649,7 +603,6 @@ namespace HEIN
 		: IComponent(owner)
 		, m_actorManager(manager)
 	{
-		ApplyDefaultCombatPreset();
 	}
 
 	ParticleComponent::~ParticleComponent()
@@ -687,7 +640,7 @@ namespace HEIN
 
 	void ParticleComponent::OnMessageAccepted(Message::MessageID messageID)
 	{
-		if (messageID == Message::SET_WEAPON_ACTIVE)
+		if (messageID == Message::HITBOX_ACTIVATE)
 		{
 			if (!m_isTrailEmitting)
 			{
@@ -695,11 +648,11 @@ namespace HEIN
 			}
 			m_isTrailEmitting = true;
 		}
-		else if (messageID == Message::SET_WEAPON_INACTIVE)
+		else if (messageID == Message::HITBOX_DEACTIVATE)
 		{
 			m_isTrailEmitting = false;
 		}
-		else if (messageID == Message::RESET_WEAPON_SWING)
+		else if (messageID == Message::HITBOX_RESET)
 		{
 			m_gameplayTrail.Clear();
 		}
@@ -1833,6 +1786,64 @@ namespace HEIN
 		context->PSSetShaderResources(2, 1, &nullSRV);
 	}
 
+	void ParticleComponent::BindAndDrawTrailStream(
+		ID3D11Device* device,
+		ID3D11DeviceContext* context,
+		DirectX::CommonStates& states,
+		const ParticleTrailModule& style,
+		const DirectX::SimpleMath::Matrix& view,
+		const DirectX::SimpleMath::Matrix& proj,
+		float elapsedTime,
+		size_t vertexCount)
+	{
+		if (vertexCount < 4) return;
+		D3D11_MAPPED_SUBRESOURCE mappedCB = {};
+		if (SUCCEEDED(context->Map(m_cbTrail.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mappedCB)))
+		{
+			auto* cb = static_cast<CB_TrailParams*>(mappedCB.pData);
+			cb->ViewProj             = DirectX::XMMatrixTranspose(view * proj);
+			cb->CoreColor            = style.coreColor;
+			cb->EdgeColor            = style.edgeColor;
+			cb->EmissiveIntensity    = style.emissiveIntensity;
+			cb->TipFalloffPower      = style.tipFalloffPower;
+			cb->NoiseScale           = style.noiseScale;
+			cb->NoiseScrollSpeed     = style.noiseScrollSpeed;
+			cb->Time                 = elapsedTime;
+			cb->ErosionStrength      = style.erosionStrength;
+			cb->LeadingEdgeSharpness = style.leadingEdgeSharpness;
+			cb->TrailPadding         = 0.0f;
+			context->Unmap(m_cbTrail.Get(), 0);
+		}
+		UINT stride = sizeof(TrailVertex);
+		UINT offset = 0;
+		context->IASetVertexBuffers(0, 1, m_trailDynamicVB.GetAddressOf(), &stride, &offset);
+		context->IASetInputLayout(s_trailInputLayout.Get());
+		context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+		context->VSSetShader(s_universalTrailVS.Get(), nullptr, 0);
+		context->VSSetConstantBuffers(0, 1, m_cbTrail.GetAddressOf());
+		ID3D11PixelShader* trailPS = ResolvePixelShader(device, style.shaderName);
+		if (!trailPS) trailPS = s_universalTrailPS.Get();
+		context->PSSetShader(trailPS, nullptr, 0);
+		context->PSSetConstantBuffers(0, 1, m_cbTrail.GetAddressOf());
+		ID3D11ShaderResourceView* noiseSRV = s_sharedNoiseSRV.Get();
+		context->PSSetShaderResources(0, 1, &noiseSRV);
+		ID3D11SamplerState* samplers[] = { s_linearWrapSampler.Get() };
+		context->PSSetSamplers(0, 1, samplers);
+		context->RSSetState(states.CullNone());
+		context->OMSetDepthStencilState(states.DepthRead(), 0);
+		if (style.blendMode == ParticleBlendMode::Additive)
+		{
+			context->OMSetBlendState(states.Additive(), nullptr, 0xFFFFFFFF);
+		}
+		else
+		{
+			context->OMSetBlendState(states.NonPremultiplied(), nullptr, 0xFFFFFFFF);
+		}
+		context->Draw(static_cast<UINT>(vertexCount), 0);
+		ID3D11ShaderResourceView* nullSRV = nullptr;
+		context->PSSetShaderResources(0, 1, &nullSRV);
+	}
+
 	void ParticleComponent::DrawTrailBuffer(
 		ID3D11Device* device,
 		ID3D11DeviceContext* context,
@@ -1915,63 +1926,118 @@ namespace HEIN
 			}
 		}
 		context->Unmap(m_trailDynamicVB.Get(), 0);
+		BindAndDrawTrailStream(device, context, states, m_trail, view, proj, trailBuf.elapsedTime, vertexCount);
+	}
 
-		if (vertexCount < 4) return;
+	void ParticleComponent::QueueArcRibbon(
+		const DirectX::SimpleMath::Vector3& startWorld,
+		const DirectX::SimpleMath::Vector3& endWorld,
+		float arcLift,
+		float width,
+		int segments,
+		const std::string& assetPath,
+		const DirectX::SimpleMath::Vector4* coreColorOverride,
+		const DirectX::SimpleMath::Vector4* edgeColorOverride,
+		float emissiveMultiplier)
+	{
+		m_externalArcRibbon.active = true;
+		m_externalArcRibbon.startWorld = startWorld;
+		m_externalArcRibbon.endWorld = endWorld;
+		m_externalArcRibbon.arcLift = arcLift;
+		m_externalArcRibbon.width = (std::max)(0.05f, width);
+		m_externalArcRibbon.segments = std::clamp(segments, 2, static_cast<int>(kMaxTrailSlices - 1));
+		m_externalArcRibbon.assetPath = assetPath;
+		m_externalArcRibbon.hasCoreColorOverride = (coreColorOverride != nullptr);
+		if (coreColorOverride) m_externalArcRibbon.coreColorOverride = *coreColorOverride;
+		m_externalArcRibbon.hasEdgeColorOverride = (edgeColorOverride != nullptr);
+		if (edgeColorOverride) m_externalArcRibbon.edgeColorOverride = *edgeColorOverride;
+		m_externalArcRibbon.emissiveMultiplier = (std::max)(0.0f, emissiveMultiplier);
+	}
 
-		D3D11_MAPPED_SUBRESOURCE mappedCB = {};
-		if (SUCCEEDED(context->Map(m_cbTrail.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mappedCB)))
+	void ParticleComponent::DrawArcRibbon(
+		ID3D11Device* device,
+		ID3D11DeviceContext* context,
+		DirectX::CommonStates& states,
+		const DirectX::SimpleMath::Matrix& view,
+		const DirectX::SimpleMath::Matrix& proj)
+	{
+		if (!m_externalArcRibbon.active) return;
+
+		EnsureTrailGPUResources(device);
+		if (!m_trailDynamicVB || !m_cbTrail || !s_universalTrailVS || !s_universalTrailPS || !s_trailInputLayout)
 		{
-			auto* cb = static_cast<CB_TrailParams*>(mappedCB.pData);
-			cb->ViewProj             = DirectX::XMMatrixTranspose(view * proj);
-			cb->CoreColor            = m_trail.coreColor;
-			cb->EdgeColor            = m_trail.edgeColor;
-			cb->EmissiveIntensity    = m_trail.emissiveIntensity;
-			cb->TipFalloffPower      = m_trail.tipFalloffPower;
-			cb->NoiseScale           = m_trail.noiseScale;
-			cb->NoiseScrollSpeed     = m_trail.noiseScrollSpeed;
-			cb->Time                 = trailBuf.elapsedTime;
-			cb->ErosionStrength      = m_trail.erosionStrength;
-			cb->LeadingEdgeSharpness = m_trail.leadingEdgeSharpness;
-			cb->TrailPadding         = 0.0f;
-			context->Unmap(m_cbTrail.Get(), 0);
+			return;
 		}
 
-		UINT stride = sizeof(TrailVertex);
-		UINT offset = 0;
-		context->IASetVertexBuffers(0, 1, m_trailDynamicVB.GetAddressOf(), &stride, &offset);
-		context->IASetInputLayout(s_trailInputLayout.Get());
-		context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+		// Extract world-space camera position from inverse view matrix to billboard each ribbon slice.
+		const DirectX::SimpleMath::Matrix invView = view.Invert();
+		const DirectX::SimpleMath::Vector3 cameraPos = invView.Translation();
 
-		context->VSSetShader(s_universalTrailVS.Get(), nullptr, 0);
-		context->VSSetConstantBuffers(0, 1, m_cbTrail.GetAddressOf());
-
-		ID3D11PixelShader* trailPS = ResolvePixelShader(device, m_trail.shaderName);
-		if (!trailPS) trailPS = s_universalTrailPS.Get();
-
-		context->PSSetShader(trailPS, nullptr, 0);
-		context->PSSetConstantBuffers(0, 1, m_cbTrail.GetAddressOf());
-
-		ID3D11ShaderResourceView* noiseSRV = s_sharedNoiseSRV.Get();
-		context->PSSetShaderResources(0, 1, &noiseSRV);
-		ID3D11SamplerState* samplers[] = { s_linearWrapSampler.Get() };
-		context->PSSetSamplers(0, 1, samplers);
-
-		context->RSSetState(states.CullNone());
-		context->OMSetDepthStencilState(states.DepthRead(), 0);
-
-		if (m_trail.blendMode == ParticleBlendMode::Additive)
+		ParticleTrailModule style = m_trail;
+		if (!m_externalArcRibbon.assetPath.empty())
 		{
-			context->OMSetBlendState(states.Additive(), nullptr, 0xFFFFFFFF);
+			if (const ParticleTrailModule* assetTrail = GetCachedAssetTrail(m_externalArcRibbon.assetPath))
+			{
+				style = *assetTrail;
+			}
 		}
-		else
+		if (m_externalArcRibbon.hasCoreColorOverride) style.coreColor = m_externalArcRibbon.coreColorOverride;
+		if (m_externalArcRibbon.hasEdgeColorOverride) style.edgeColor = m_externalArcRibbon.edgeColorOverride;
+		style.emissiveIntensity *= m_externalArcRibbon.emissiveMultiplier;
+
+		D3D11_MAPPED_SUBRESOURCE mappedVB = {};
+		if (FAILED(context->Map(m_trailDynamicVB.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mappedVB)))
 		{
-			context->OMSetBlendState(states.NonPremultiplied(), nullptr, 0xFFFFFFFF);
+			return;
 		}
 
-		context->Draw(static_cast<UINT>(vertexCount), 0);
+		auto* outVerts = static_cast<TrailVertex*>(mappedVB.pData);
+		size_t vertexCount = 0;
 
-		ID3D11ShaderResourceView* nullSRV = nullptr;
-		context->PSSetShaderResources(0, 1, &nullSRV);
+		const int segs = m_externalArcRibbon.segments;
+		const float halfWidth = m_externalArcRibbon.width * 0.5f;
+		const DirectX::SimpleMath::Vector3& p0 = m_externalArcRibbon.startWorld;
+		const DirectX::SimpleMath::Vector3& p1 = m_externalArcRibbon.endWorld;
+		const float lift = m_externalArcRibbon.arcLift;
+
+		auto evalArc = [&](float u) -> DirectX::SimpleMath::Vector3
+		{
+			DirectX::SimpleMath::Vector3 p = DirectX::SimpleMath::Vector3::Lerp(p0, p1, u);
+			p.y += std::sin(u * DirectX::XM_PI) * lift;
+			return p;
+		};
+
+		for (int i = 0; i <= segs; ++i)
+		{
+			if (vertexCount + 2 > kMaxTrailVertices) break;
+
+			const float u = static_cast<float>(i) / static_cast<float>(segs);
+			const DirectX::SimpleMath::Vector3 pos = evalArc(u);
+			const float uPrev = (std::max)(0.0f, u - 0.02f);
+			const float uNext = (std::min)(1.0f, u + 0.02f);
+
+			DirectX::SimpleMath::Vector3 tangent = evalArc(uNext) - evalArc(uPrev);
+			if (tangent.LengthSquared() < 1e-6f) tangent = DirectX::SimpleMath::Vector3::UnitZ;
+			tangent.Normalize();
+
+			DirectX::SimpleMath::Vector3 toCam = cameraPos - pos;
+			DirectX::SimpleMath::Vector3 side = tangent.Cross(toCam);
+			if (side.LengthSquared() < 1e-6f) side = DirectX::SimpleMath::Vector3::UnitX;
+			side.Normalize();
+
+			const DirectX::SimpleMath::Vector4 vColor(1.0f, 1.0f, 1.0f, 1.0f);
+			outVerts[vertexCount].pos   = pos - side * halfWidth;
+			outVerts[vertexCount].uv    = DirectX::SimpleMath::Vector2(u, 0.0f);
+			outVerts[vertexCount].color = vColor;
+			++vertexCount;
+
+			outVerts[vertexCount].pos   = pos + side * halfWidth;
+			outVerts[vertexCount].uv    = DirectX::SimpleMath::Vector2(u, 1.0f);
+			outVerts[vertexCount].color = vColor;
+			++vertexCount;
+		}
+		context->Unmap(m_trailDynamicVB.Get(), 0);
+		BindAndDrawTrailStream(device, context, states, style, view, proj, m_gameplayPool.simTime, vertexCount);
 	}
 
 	void ParticleComponent::DrawTransparent(
@@ -2083,6 +2149,10 @@ namespace HEIN
 		{
 			DrawTrailBuffer(device, context, gameContext.commonStates, m_gameplayTrail, view, proj, m_trail.enablePhase2Boost);
 		}
+		if (m_externalArcRibbon.active)
+		{
+			DrawArcRibbon(device, context, gameContext.commonStates, view, proj);
+		}
 	}
 
 	void ParticleComponent::AutoFitOffsetsFromWeapon()
@@ -2127,46 +2197,6 @@ namespace HEIN
 		m_trail.baseOffset = DirectX::SimpleMath::Vector3(0.0f, 0.0f, -0.8f);
 		m_trail.tipOffset  = DirectX::SimpleMath::Vector3(0.0f, 0.0f, -5.8f);
 		m_trail.hasCustomOffsets = true;
-	}
-
-void ParticleComponent::ApplyDefaultCombatPreset()
-	{
-		LoadAsset("Resources/Data/VFX/CombatImpact.json");
-	}
-
-	void ParticleComponent::ApplySoulGhostPreset()
-	{
-		LoadAsset("Resources/Data/VFX/SoulGhost.json");
-	}
-
-	void ParticleComponent::ApplyStoneDebrisPreset()
-	{
-		LoadAsset("Resources/Data/VFX/StoneDebris.json");
-	}
-
-	void ParticleComponent::ApplyFireEmberPreset()
-	{
-		LoadAsset("Resources/Data/VFX/FireEmbers.json");
-	}
-
-	void ParticleComponent::ApplyTarnishedGoldTrailPreset()
-	{
-		LoadAsset("Resources/Data/VFX/GoldenSlashTrail.json");
-	}
-
-	void ParticleComponent::ApplyColdSteelTrailPreset()
-	{
-		LoadAsset("Resources/Data/VFX/ColdSteelTrail.json");
-	}
-
-	void ParticleComponent::ApplyBossBloodflameTrailPreset()
-	{
-		LoadAsset("Resources/Data/VFX/BloodflameSlashTrail.json");
-	}
-
-	void ParticleComponent::ApplyBlackFlameTrailPreset()
-	{
-		LoadAsset("Resources/Data/VFX/BloodflameSlashTrail.json");
 	}
 
 	void ParticleComponent::ApplyStagedMagicCirclePreset()
@@ -2448,19 +2478,12 @@ void ParticleComponent::ApplyDefaultCombatPreset()
 
 	bool ParticleComponent::LoadAsset(const std::string& assetPath)
 	{
-		std::vector<std::string> candidates = {
-			assetPath,
-			"Dual/" + assetPath,
-			"../Dual/" + assetPath
-		};
-
-		std::ifstream file;
-		for (const auto& candidate : candidates)
+		const std::string resolved = AssetRegistry::ResolvePath(assetPath);
+		std::ifstream file(resolved);
+		if (!file.is_open() && resolved != assetPath)
 		{
-			file.open(candidate);
-			if (file.is_open()) break;
+			file.open(assetPath);
 		}
-
 		if (!file.is_open())
 		{
 			return false;
@@ -2470,7 +2493,7 @@ void ParticleComponent::ApplyDefaultCombatPreset()
 		{
 			nlohmann::json j;
 			file >> j;
-			m_assetPath = assetPath;
+			m_assetPath = NormalizeVFXAssetPath(assetPath);
 			DeserializeData(j);
 			return true;
 		}
@@ -2493,29 +2516,22 @@ void ParticleComponent::ApplyDefaultCombatPreset()
 		j["Version"]   = 2;
 		SerializeData(j);
 
-		std::vector<std::string> candidates = {
-			normalizedPath,
-			"Dual/" + normalizedPath,
-			"../Dual/" + normalizedPath
-		};
+		const std::string targetPath = AssetRegistry::ResolveWritePath(normalizedPath);
+		std::error_code ec;
+		std::filesystem::create_directories(std::filesystem::path(targetPath).parent_path(), ec);
 
-		for (const auto& candidate : candidates)
+		std::ofstream file(targetPath);
+		if (file.is_open())
 		{
-			const std::filesystem::path fsPath(candidate);
-			const std::filesystem::path parent = fsPath.parent_path();
-			if (!parent.empty() && !std::filesystem::exists(parent))
+			file << j.dump(4);
+			file.close();
+			m_assetPath = normalizedPath;
+			InvalidateCachedVFXAsset(normalizedPath);
+			if (AssetRegistry* registry = AssetRegistry::GetActiveInstance())
 			{
-				continue;
+				registry->GetOrRegisterPath(normalizedPath);
 			}
-
-			std::ofstream file(candidate);
-			if (file.is_open())
-			{
-				file << j.dump(4);
-				m_assetPath = normalizedPath;
-				InvalidateCachedVFXAsset(normalizedPath);
-				return true;
-			}
+			return true;
 		}
 		return false;
 	}
@@ -2853,17 +2869,11 @@ void ParticleComponent::ApplyDefaultCombatPreset()
 			return cacheIt->second;
 		}
 
-		std::vector<std::string> candidates = {
-			normPath,
-			"Dual/" + normPath,
-			"../Dual/" + normPath
-		};
-
-		std::ifstream file;
-		for (const auto& candidate : candidates)
+		const std::string resolved = AssetRegistry::ResolvePath(normPath);
+		std::ifstream file(resolved);
+		if (!file.is_open() && resolved != normPath)
 		{
-			file.open(candidate);
-			if (file.is_open()) break;
+			file.open(normPath);
 		}
 		if (!file.is_open())
 		{
@@ -2903,21 +2913,24 @@ void ParticleComponent::ApplyDefaultCombatPreset()
 	std::vector<std::string> ParticleComponent::ListAvailableVFXAssets()
 	{
 		std::vector<std::string> assets;
-		const char* candidateDirs[] = {
-			"Resources/Data/VFX",
-			"Dual/Resources/Data/VFX",
-			"../Dual/Resources/Data/VFX"
-		};
-
-		for (const char* dir : candidateDirs)
+		if (AssetRegistry* registry = AssetRegistry::GetActiveInstance())
 		{
-			std::error_code ec;
-			if (!std::filesystem::exists(dir, ec) || !std::filesystem::is_directory(dir, ec))
+			for (const AssetMetadata* meta : registry->GetAssetsByType(AssetType::VFX))
 			{
-				continue;
+				if (meta)
+				{
+					assets.push_back(meta->virtualPath);
+				}
 			}
+			std::sort(assets.begin(), assets.end());
+			return assets;
+		}
 
-			for (const auto& entry : std::filesystem::directory_iterator(dir, ec))
+		std::error_code ec;
+		const std::string vfxDir = AssetRegistry::ResolvePath("Resources/Data/VFX");
+		if (std::filesystem::exists(vfxDir, ec) && std::filesystem::is_directory(vfxDir, ec))
+		{
+			for (const auto& entry : std::filesystem::directory_iterator(vfxDir, ec))
 			{
 				if (ec || !entry.is_regular_file()) continue;
 				if (entry.path().extension() == ".json")
@@ -2925,11 +2938,92 @@ void ParticleComponent::ApplyDefaultCombatPreset()
 					assets.push_back("Resources/Data/VFX/" + entry.path().filename().string());
 				}
 			}
-			break;
 		}
 
 		std::sort(assets.begin(), assets.end());
 		return assets;
+	}
+
+	static void ParseTrailModuleFromJSON(const nlohmann::json& t, ParticleTrailModule& outTrail)
+	{
+		if (t.contains("Enabled") && t["Enabled"].is_boolean()) outTrail.enabled = t["Enabled"].get<bool>();
+		if (t.contains("HasCustomOffsets") && t["HasCustomOffsets"].is_boolean()) outTrail.hasCustomOffsets = t["HasCustomOffsets"].get<bool>();
+		if (t.contains("ShowDebugBladeLine") && t["ShowDebugBladeLine"].is_boolean()) outTrail.showDebugBladeLine = t["ShowDebugBladeLine"].get<bool>();
+		if (t.contains("EnablePhase2Boost") && t["EnablePhase2Boost"].is_boolean()) outTrail.enablePhase2Boost = t["EnablePhase2Boost"].get<bool>();
+		if (t.contains("ShaderName") && t["ShaderName"].is_string()) outTrail.shaderName = t["ShaderName"].get<std::string>();
+		if (t.contains("BlendMode") && t["BlendMode"].is_number()) outTrail.blendMode = static_cast<ParticleBlendMode>(t["BlendMode"].get<int>());
+		if (t.contains("Lifetime") && t["Lifetime"].is_number()) outTrail.lifetime = t["Lifetime"].get<float>();
+		if (t.contains("Subdivisions") && t["Subdivisions"].is_number()) outTrail.subdivisions = t["Subdivisions"].get<int>();
+		if (t.contains("MinVertexDistance") && t["MinVertexDistance"].is_number()) outTrail.minVertexDistance = t["MinVertexDistance"].get<float>();
+		if (t.contains("EmissiveIntensity") && t["EmissiveIntensity"].is_number()) outTrail.emissiveIntensity = t["EmissiveIntensity"].get<float>();
+		if (t.contains("TipFalloffPower") && t["TipFalloffPower"].is_number()) outTrail.tipFalloffPower = t["TipFalloffPower"].get<float>();
+		if (t.contains("NoiseScale") && t["NoiseScale"].is_number()) outTrail.noiseScale = t["NoiseScale"].get<float>();
+		if (t.contains("NoiseScrollSpeed") && t["NoiseScrollSpeed"].is_number()) outTrail.noiseScrollSpeed = t["NoiseScrollSpeed"].get<float>();
+		if (t.contains("ErosionStrength") && t["ErosionStrength"].is_number()) outTrail.erosionStrength = t["ErosionStrength"].get<float>();
+		if (t.contains("LeadingEdgeSharpness") && t["LeadingEdgeSharpness"].is_number()) outTrail.leadingEdgeSharpness = t["LeadingEdgeSharpness"].get<float>();
+		if (t.contains("BaseOffset") && t["BaseOffset"].is_array() && t["BaseOffset"].size() >= 3)
+		{
+			outTrail.baseOffset = DirectX::SimpleMath::Vector3(
+				t["BaseOffset"][0].is_number() ? t["BaseOffset"][0].get<float>() : 0.0f,
+				t["BaseOffset"][1].is_number() ? t["BaseOffset"][1].get<float>() : 0.0f,
+				t["BaseOffset"][2].is_number() ? t["BaseOffset"][2].get<float>() : 0.0f
+			);
+		}
+		if (t.contains("TipOffset") && t["TipOffset"].is_array() && t["TipOffset"].size() >= 3)
+		{
+			outTrail.tipOffset = DirectX::SimpleMath::Vector3(
+				t["TipOffset"][0].is_number() ? t["TipOffset"][0].get<float>() : 0.0f,
+				t["TipOffset"][1].is_number() ? t["TipOffset"][1].get<float>() : 0.0f,
+				t["TipOffset"][2].is_number() ? t["TipOffset"][2].get<float>() : 0.0f
+			);
+		}
+		if (t.contains("CoreColor") && t["CoreColor"].is_array() && t["CoreColor"].size() >= 4)
+		{
+			outTrail.coreColor = DirectX::SimpleMath::Vector4(
+				t["CoreColor"][0].is_number() ? t["CoreColor"][0].get<float>() : 1.0f,
+				t["CoreColor"][1].is_number() ? t["CoreColor"][1].get<float>() : 1.0f,
+				t["CoreColor"][2].is_number() ? t["CoreColor"][2].get<float>() : 1.0f,
+				t["CoreColor"][3].is_number() ? t["CoreColor"][3].get<float>() : 1.0f
+			);
+		}
+		if (t.contains("EdgeColor") && t["EdgeColor"].is_array() && t["EdgeColor"].size() >= 4)
+		{
+			outTrail.edgeColor = DirectX::SimpleMath::Vector4(
+				t["EdgeColor"][0].is_number() ? t["EdgeColor"][0].get<float>() : 1.0f,
+				t["EdgeColor"][1].is_number() ? t["EdgeColor"][1].get<float>() : 1.0f,
+				t["EdgeColor"][2].is_number() ? t["EdgeColor"][2].get<float>() : 1.0f,
+				t["EdgeColor"][3].is_number() ? t["EdgeColor"][3].get<float>() : 1.0f
+			);
+		}
+	}
+
+	const ParticleTrailModule* ParticleComponent::GetCachedAssetTrail(const std::string& assetPath)
+	{
+		const std::string normPath = NormalizeVFXAssetPath(assetPath);
+		if (normPath.empty()) return nullptr;
+		auto cacheIt = s_vfxTrailCache.find(normPath);
+		if (cacheIt != s_vfxTrailCache.end())
+		{
+			return &cacheIt->second;
+		}
+		const std::string resolved = AssetRegistry::ResolvePath(normPath);
+		std::ifstream file(resolved);
+		if (!file.is_open() && resolved != normPath) file.open(normPath);
+		if (!file.is_open()) return nullptr;
+		try
+		{
+			nlohmann::json j;
+			file >> j;
+			if (j.contains("TrailModule") && j["TrailModule"].is_object())
+			{
+				ParticleTrailModule parsedTrail;
+				ParseTrailModuleFromJSON(j["TrailModule"], parsedTrail);
+				auto [insertedIt, _] = s_vfxTrailCache.emplace(normPath, std::move(parsedTrail));
+				return &insertedIt->second;
+			}
+		}
+		catch (...) {}
+		return nullptr;
 	}
 
 	void ParticleComponent::InvalidateCachedVFXAsset(const std::string& assetPath)
@@ -2937,10 +3031,13 @@ void ParticleComponent::ApplyDefaultCombatPreset()
 		if (assetPath.empty())
 		{
 			s_vfxAssetCache.clear();
+			s_vfxTrailCache.clear();
 		}
 		else
 		{
-			s_vfxAssetCache.erase(NormalizeVFXAssetPath(assetPath));
+			const std::string norm = NormalizeVFXAssetPath(assetPath);
+			s_vfxAssetCache.erase(norm);
+			s_vfxTrailCache.erase(norm);
 		}
 	}
 
@@ -2971,57 +3068,7 @@ void ParticleComponent::ApplyDefaultCombatPreset()
 
 		if (trailSrc)
 		{
-			const auto& t = *trailSrc;
-			if (t.contains("Enabled") && t["Enabled"].is_boolean()) m_trail.enabled = t["Enabled"].get<bool>();
-			if (t.contains("HasCustomOffsets") && t["HasCustomOffsets"].is_boolean()) m_trail.hasCustomOffsets = t["HasCustomOffsets"].get<bool>();
-			if (t.contains("ShowDebugBladeLine") && t["ShowDebugBladeLine"].is_boolean()) m_trail.showDebugBladeLine = t["ShowDebugBladeLine"].get<bool>();
-			if (t.contains("EnablePhase2Boost") && t["EnablePhase2Boost"].is_boolean()) m_trail.enablePhase2Boost = t["EnablePhase2Boost"].get<bool>();
-			if (t.contains("ShaderName") && t["ShaderName"].is_string()) m_trail.shaderName = t["ShaderName"].get<std::string>();
-			if (t.contains("BlendMode") && t["BlendMode"].is_number()) m_trail.blendMode = static_cast<ParticleBlendMode>(t["BlendMode"].get<int>());
-			if (t.contains("Lifetime") && t["Lifetime"].is_number()) m_trail.lifetime = t["Lifetime"].get<float>();
-			if (t.contains("Subdivisions") && t["Subdivisions"].is_number()) m_trail.subdivisions = t["Subdivisions"].get<int>();
-			if (t.contains("MinVertexDistance") && t["MinVertexDistance"].is_number()) m_trail.minVertexDistance = t["MinVertexDistance"].get<float>();
-			if (t.contains("EmissiveIntensity") && t["EmissiveIntensity"].is_number()) m_trail.emissiveIntensity = t["EmissiveIntensity"].get<float>();
-			if (t.contains("TipFalloffPower") && t["TipFalloffPower"].is_number()) m_trail.tipFalloffPower = t["TipFalloffPower"].get<float>();
-			if (t.contains("NoiseScale") && t["NoiseScale"].is_number()) m_trail.noiseScale = t["NoiseScale"].get<float>();
-			if (t.contains("NoiseScrollSpeed") && t["NoiseScrollSpeed"].is_number()) m_trail.noiseScrollSpeed = t["NoiseScrollSpeed"].get<float>();
-			if (t.contains("ErosionStrength") && t["ErosionStrength"].is_number()) m_trail.erosionStrength = t["ErosionStrength"].get<float>();
-			if (t.contains("LeadingEdgeSharpness") && t["LeadingEdgeSharpness"].is_number()) m_trail.leadingEdgeSharpness = t["LeadingEdgeSharpness"].get<float>();
-
-			if (t.contains("BaseOffset") && t["BaseOffset"].is_array() && t["BaseOffset"].size() >= 3)
-			{
-				m_trail.baseOffset = DirectX::SimpleMath::Vector3(
-					t["BaseOffset"][0].is_number() ? t["BaseOffset"][0].get<float>() : 0.0f,
-					t["BaseOffset"][1].is_number() ? t["BaseOffset"][1].get<float>() : 0.0f,
-					t["BaseOffset"][2].is_number() ? t["BaseOffset"][2].get<float>() : 0.0f
-				);
-			}
-			if (t.contains("TipOffset") && t["TipOffset"].is_array() && t["TipOffset"].size() >= 3)
-			{
-				m_trail.tipOffset = DirectX::SimpleMath::Vector3(
-					t["TipOffset"][0].is_number() ? t["TipOffset"][0].get<float>() : 0.0f,
-					t["TipOffset"][1].is_number() ? t["TipOffset"][1].get<float>() : 0.0f,
-					t["TipOffset"][2].is_number() ? t["TipOffset"][2].get<float>() : 0.0f
-				);
-			}
-			if (t.contains("CoreColor") && t["CoreColor"].is_array() && t["CoreColor"].size() >= 4)
-			{
-				m_trail.coreColor = DirectX::SimpleMath::Vector4(
-					t["CoreColor"][0].is_number() ? t["CoreColor"][0].get<float>() : 1.0f,
-					t["CoreColor"][1].is_number() ? t["CoreColor"][1].get<float>() : 1.0f,
-					t["CoreColor"][2].is_number() ? t["CoreColor"][2].get<float>() : 1.0f,
-					t["CoreColor"][3].is_number() ? t["CoreColor"][3].get<float>() : 1.0f
-				);
-			}
-			if (t.contains("EdgeColor") && t["EdgeColor"].is_array() && t["EdgeColor"].size() >= 4)
-			{
-				m_trail.edgeColor = DirectX::SimpleMath::Vector4(
-					t["EdgeColor"][0].is_number() ? t["EdgeColor"][0].get<float>() : 1.0f,
-					t["EdgeColor"][1].is_number() ? t["EdgeColor"][1].get<float>() : 1.0f,
-					t["EdgeColor"][2].is_number() ? t["EdgeColor"][2].get<float>() : 1.0f,
-					t["EdgeColor"][3].is_number() ? t["EdgeColor"][3].get<float>() : 1.0f
-				);
-			}
+			ParseTrailModuleFromJSON(*trailSrc, m_trail);
 		}
 
 #if HEIN_WITH_EDITOR
@@ -3318,20 +3365,12 @@ void ParticleComponent::ApplyDefaultCombatPreset()
 			TriggerEditorPreviewBurst();
 		}
 
-		ImGui::TextDisabled("Built-In Templates:");
-		if (ImGui::SmallButton("Combat")) ApplyDefaultCombatPreset();
-		ImGui::SameLine();
+		ImGui::TextDisabled("Procedural Templates:");
 		if (ImGui::SmallButton("Magic Circle")) { ApplyStagedMagicCirclePreset(); m_previewCueFilter = "CastSigil"; SyncPreviewCueSelection(); TriggerEditorPreviewBurst(); }
 		ImGui::SameLine();
 		if (ImGui::SmallButton("Hex Shield")) { ApplyHexShieldPreset(); m_previewCueFilter = "OnBlock"; SyncPreviewCueSelection(); TriggerEditorPreviewBurst(); }
 		ImGui::SameLine();
 		if (ImGui::SmallButton("Meteor VFX")) { ApplyMeteorVFXPreset(); m_previewCueFilter = "MeteorTrail"; SyncPreviewCueSelection(); TriggerEditorPreviewBurst(); }
-		ImGui::SameLine();
-		if (ImGui::SmallButton("Soul Ghost")) ApplySoulGhostPreset();
-		ImGui::SameLine();
-		if (ImGui::SmallButton("Stone")) ApplyStoneDebrisPreset();
-		ImGui::SameLine();
-		if (ImGui::SmallButton("Fire")) ApplyFireEmberPreset();
 	}
 
 	void ParticleComponent::DuplicateEmitterSlot(size_t index)
@@ -3770,13 +3809,13 @@ void ParticleComponent::ApplyDefaultCombatPreset()
 			if (m_trail.enabled)
 			{
 				ImGui::Checkbox("Always Emit (Editor Preview)", &m_alwaysEmitPreview);
-				if (ImGui::Button("Preset: Tarnished Gold")) ApplyTarnishedGoldTrailPreset();
-				ImGui::SameLine();
-				if (ImGui::Button("Preset: Cold Steel")) ApplyColdSteelTrailPreset();
-				ImGui::SameLine();
-				if (ImGui::Button("Preset: Boss Bloodflame")) ApplyBossBloodflameTrailPreset();
-				ImGui::SameLine();
-				if (ImGui::Button("Preset: Black Flame")) ApplyBlackFlameTrailPreset();
+				if (AssetPickerWidget::DrawAssetSlot("Trail VFX Asset", m_assetPath, AssetType::VFX, gameContext))
+				{
+					if (!m_assetPath.empty())
+					{
+						LoadAsset(m_assetPath);
+					}
+				}
 
 				if (ImGui::Checkbox("Use Custom Offsets Override", &m_trail.hasCustomOffsets))
 				{
@@ -3867,6 +3906,8 @@ void ParticleComponent::ApplyDefaultCombatPreset()
 		}
 
 		ImGui::PopID();
+#else
+		(void)gameContext;
 #endif
 	}
 
