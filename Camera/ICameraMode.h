@@ -38,7 +38,8 @@ namespace HEIN
 		Cinematic,
 		Spring,
 		LockOn,
-		Manual
+		Manual,
+		Transit
 	};
 
 	// Controller interface

@@ -118,8 +118,15 @@ void CameraController::SetFirstCamera(CameraType key)
 		{
 			spring->SetConfig(m_springConfig);
 		}
+		else if (auto* lockOn = dynamic_cast<LockOnCameraMode*>(firstCam.get()))
+		{
+			lockOn->SetConfig(m_lockOnConfig);
+		}
 
 		m_cameraStack.clear();
+		m_nextCommand = Command::None;
+		m_nextCameraKey = std::nullopt;
+		m_isBlending = false;
 		m_cameraStack.push_back(std::move(firstCam));
 		m_cameraStack.back()->OnEnter(m_data);
 		UpdateMouseMode();
@@ -193,6 +200,24 @@ void CameraController::SetSpringCameraConfig(const SpringCameraConfig& config)
 	}
 }
 
+void CameraController::SetLockOnCameraConfig(const LockOnCameraConfig& config)
+{
+	m_lockOnConfig = config;
+	if (auto* lockOn = dynamic_cast<LockOnCameraMode*>(GetCurrentCameraMode()))
+	{
+		lockOn->SetConfig(m_lockOnConfig);
+		m_lockOnConfig = lockOn->GetConfig();
+	}
+}
+
+void CameraController::StartBlendFromSnapshot(const CameraData& snapshot, float duration)
+{
+	m_previousCameraData = snapshot;
+	m_blendDuration = std::max(0.05f, duration);
+	m_blendTimer = 0.0f;
+	m_isBlending = true;
+}
+
 bool CameraController::LocksPlayerRotation() const
 {
 	if (m_cameraStack.empty()) return false;
@@ -233,6 +258,15 @@ void CameraController::ApplyRequest()
 		return;
 	}
 
+	// Bail out before triggering any blend if the requested camera mode is not registered in this scene.
+	if ((m_nextCommand == Command::Switch || m_nextCommand == Command::Push) &&
+		(!m_nextCameraKey.has_value() || m_factories.find(*m_nextCameraKey) == m_factories.end()))
+	{
+		m_nextCommand = Command::None;
+		m_nextCameraKey = std::nullopt;
+		return;
+	}
+
 	// Cache cinematic tracks and spring camera tuning prior to leaving or replacing camera modes
 	if (auto* currentCin = dynamic_cast<CinematicMode*>(GetCurrentCameraMode()))
 	{
@@ -241,6 +275,10 @@ void CameraController::ApplyRequest()
 	else if (auto* currentSpring = dynamic_cast<SpringCameraMode*>(GetCurrentCameraMode()))
 	{
 		m_springConfig = currentSpring->GetConfig();
+	}
+	else if (auto* currentLockOn = dynamic_cast<LockOnCameraMode*>(GetCurrentCameraMode()))
+	{
+		m_lockOnConfig = currentLockOn->GetConfig();
 	}
 
 	std::optional<CameraType> prevType = GetCurrentCameraType();
@@ -273,6 +311,10 @@ void CameraController::ApplyRequest()
 			{
 				spring->SetConfig(m_springConfig);
 			}
+			else if (auto* lockOn = dynamic_cast<LockOnCameraMode*>(newCam.get()))
+			{
+				lockOn->SetConfig(m_lockOnConfig);
+			}
 
 			if (m_cameraStack.empty())
 			{
@@ -304,6 +346,10 @@ void CameraController::ApplyRequest()
 			else if (auto* spring = dynamic_cast<SpringCameraMode*>(newCam.get()))
 			{
 				spring->SetConfig(m_springConfig);
+			}
+			else if (auto* lockOn = dynamic_cast<LockOnCameraMode*>(newCam.get()))
+			{
+				lockOn->SetConfig(m_lockOnConfig);
 			}
 
 			m_cameraStack.push_back(std::move(newCam));
@@ -470,6 +516,10 @@ nlohmann::json CameraController::Serialize()
 	{
 		m_springConfig = spring->GetConfig();
 	}
+	else if (auto* lockOn = dynamic_cast<LockOnCameraMode*>(GetCurrentCameraMode()))
+	{
+		m_lockOnConfig = lockOn->GetConfig();
+	}
 
 	nlohmann::json springJson;
 	springJson["FollowFrequencyXZ"] = m_springConfig.followFrequencyXZ;
@@ -479,6 +529,22 @@ nlohmann::json CameraController::Serialize()
 	springJson["MaxLagDistance"] = m_springConfig.maxLagDistance;
 	springJson["AutoFollowYawRate"] = m_springConfig.autoFollowYawRate;
 	data["SpringCameraConfig"] = springJson;
+
+	nlohmann::json lockOnJson;
+	lockOnJson["FollowFrequency"] = m_lockOnConfig.followFrequency;
+	lockOnJson["BaseFollowDistance"] = m_lockOnConfig.baseFollowDistance;
+	lockOnJson["MinFollowDistance"] = m_lockOnConfig.minFollowDistance;
+	lockOnJson["MaxFollowDistance"] = m_lockOnConfig.maxFollowDistance;
+	lockOnJson["SeparationDistanceScale"] = m_lockOnConfig.separationDistanceScale;
+	lockOnJson["HeightOffset"] = m_lockOnConfig.heightOffset;
+	lockOnJson["ShoulderOffsetX"] = m_lockOnConfig.shoulderOffsetX;
+	lockOnJson["FovDegrees"] = m_lockOnConfig.fovDegrees;
+	lockOnJson["OrbitFollowSpeed"] = m_lockOnConfig.orbitFollowSpeed;
+	lockOnJson["LookTargetBias"] = m_lockOnConfig.lookTargetBias;
+	lockOnJson["MaxLockRange"] = m_lockOnConfig.maxLockRange;
+	lockOnJson["SwitchFlickThreshold"] = m_lockOnConfig.switchFlickThreshold;
+	lockOnJson["AutoRetargetOnDeath"] = m_lockOnConfig.autoRetargetOnDeath;
+	data["LockOnCameraConfig"] = lockOnJson;
 
 	if (HasSavedCinematicTracks())
 	{
@@ -548,6 +614,28 @@ void CameraController::Deserialize(const nlohmann::json& data)
 		if (auto* spring = dynamic_cast<SpringCameraMode*>(GetCurrentCameraMode()))
 		{
 			spring->SetConfig(m_springConfig);
+		}
+	}
+
+	if (data.contains("LockOnCameraConfig") && data["LockOnCameraConfig"].is_object())
+	{
+		const nlohmann::json& lc = data["LockOnCameraConfig"];
+		if (lc.contains("FollowFrequency") && lc["FollowFrequency"].is_number()) m_lockOnConfig.followFrequency = lc["FollowFrequency"].get<float>();
+		if (lc.contains("BaseFollowDistance") && lc["BaseFollowDistance"].is_number()) m_lockOnConfig.baseFollowDistance = lc["BaseFollowDistance"].get<float>();
+		if (lc.contains("MinFollowDistance") && lc["MinFollowDistance"].is_number()) m_lockOnConfig.minFollowDistance = lc["MinFollowDistance"].get<float>();
+		if (lc.contains("MaxFollowDistance") && lc["MaxFollowDistance"].is_number()) m_lockOnConfig.maxFollowDistance = lc["MaxFollowDistance"].get<float>();
+		if (lc.contains("SeparationDistanceScale") && lc["SeparationDistanceScale"].is_number()) m_lockOnConfig.separationDistanceScale = lc["SeparationDistanceScale"].get<float>();
+		if (lc.contains("HeightOffset") && lc["HeightOffset"].is_number()) m_lockOnConfig.heightOffset = lc["HeightOffset"].get<float>();
+		if (lc.contains("ShoulderOffsetX") && lc["ShoulderOffsetX"].is_number()) m_lockOnConfig.shoulderOffsetX = lc["ShoulderOffsetX"].get<float>();
+		if (lc.contains("FovDegrees") && lc["FovDegrees"].is_number()) m_lockOnConfig.fovDegrees = lc["FovDegrees"].get<float>();
+		if (lc.contains("OrbitFollowSpeed") && lc["OrbitFollowSpeed"].is_number()) m_lockOnConfig.orbitFollowSpeed = lc["OrbitFollowSpeed"].get<float>();
+		if (lc.contains("LookTargetBias") && lc["LookTargetBias"].is_number()) m_lockOnConfig.lookTargetBias = lc["LookTargetBias"].get<float>();
+		if (lc.contains("MaxLockRange") && lc["MaxLockRange"].is_number()) m_lockOnConfig.maxLockRange = lc["MaxLockRange"].get<float>();
+		if (lc.contains("SwitchFlickThreshold") && lc["SwitchFlickThreshold"].is_number()) m_lockOnConfig.switchFlickThreshold = lc["SwitchFlickThreshold"].get<float>();
+		if (lc.contains("AutoRetargetOnDeath") && lc["AutoRetargetOnDeath"].is_boolean()) m_lockOnConfig.autoRetargetOnDeath = lc["AutoRetargetOnDeath"].get<bool>();
+		if (auto* lockOn = dynamic_cast<LockOnCameraMode*>(GetCurrentCameraMode()))
+		{
+			lockOn->SetConfig(m_lockOnConfig);
 		}
 	}
 
@@ -681,6 +769,37 @@ void CameraController::OnInspectorGUI(GameContext& gameContext)
 			{
 				spring->SetConfig(m_springConfig);
 				m_springConfig = spring->GetConfig();
+			}
+		}
+
+		if (m_factories.find(CameraType::LockOn) != m_factories.end() || dynamic_cast<LockOnCameraMode*>(GetCurrentCameraMode()) != nullptr)
+		{
+			ImGui::Separator();
+			if (ImGui::CollapsingHeader("Lock-On Camera Parameters", ImGuiTreeNodeFlags_DefaultOpen))
+			{
+				auto* activeLockOn = dynamic_cast<LockOnCameraMode*>(GetCurrentCameraMode());
+				if (activeLockOn)
+				{
+					m_lockOnConfig = activeLockOn->GetConfig();
+				}
+				bool lockChanged = false;
+				lockChanged |= ImGui::DragFloat("Lock-On Follow Frequency", &m_lockOnConfig.followFrequency, 0.1f, 1.0f, 30.0f);
+				lockChanged |= ImGui::DragFloat("Base Follow Distance", &m_lockOnConfig.baseFollowDistance, 0.5f, 5.0f, 150.0f);
+				lockChanged |= ImGui::DragFloat("Min Follow Distance", &m_lockOnConfig.minFollowDistance, 0.5f, 5.0f, 150.0f);
+				lockChanged |= ImGui::DragFloat("Max Follow Distance", &m_lockOnConfig.maxFollowDistance, 0.5f, 5.0f, 200.0f);
+				lockChanged |= ImGui::DragFloat("Separation Distance Scale", &m_lockOnConfig.separationDistanceScale, 0.02f, 0.0f, 2.0f);
+				lockChanged |= ImGui::DragFloat("Height Offset", &m_lockOnConfig.heightOffset, 0.25f, 2.0f, 60.0f);
+				lockChanged |= ImGui::DragFloat("Shoulder Offset X", &m_lockOnConfig.shoulderOffsetX, 0.1f, -20.0f, 20.0f);
+				lockChanged |= ImGui::DragFloat("Lock-On FOV (deg)", &m_lockOnConfig.fovDegrees, 0.5f, 25.0f, 110.0f);
+				lockChanged |= ImGui::DragFloat("Orbit Follow Speed", &m_lockOnConfig.orbitFollowSpeed, 0.2f, 1.0f, 30.0f);
+				lockChanged |= ImGui::SliderFloat("Look Target Bias (Player->Target)", &m_lockOnConfig.lookTargetBias, 0.0f, 1.0f);
+				lockChanged |= ImGui::DragFloat("Max Lock Range", &m_lockOnConfig.maxLockRange, 5.0f, 50.0f, 2000.0f);
+				lockChanged |= ImGui::DragFloat("Switch Flick Threshold", &m_lockOnConfig.switchFlickThreshold, 0.5f, 4.0f, 100.0f);
+				lockChanged |= ImGui::Checkbox("Auto Retarget On Death", &m_lockOnConfig.autoRetargetOnDeath);
+				if (lockChanged)
+				{
+					SetLockOnCameraConfig(m_lockOnConfig);
+				}
 			}
 		}
 

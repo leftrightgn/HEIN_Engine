@@ -875,12 +875,14 @@
     <ClInclude Include="Components\HealthComponent.h" />
     <ClInclude Include="Components\DamageDealerComponent.h" />
     <ClInclude Include="Camera\LockOnCameraMode.h" />
+    <ClInclude Include="Camera\TransitCameraMode.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="System\DamageSystem.cpp" />
     <ClCompile Include="Components\HealthComponent.cpp" />
     <ClCompile Include="Components\DamageDealerComponent.cpp" />
     <ClCompile Include="Camera\LockOnCameraMode.cpp" />
+    <ClCompile Include="Camera\TransitCameraMode.cpp" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

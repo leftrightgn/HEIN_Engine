@@ -7,6 +7,23 @@ namespace HEIN
 	class ActorManager;
 	class TransformComponent;
 
+	struct LockOnCameraConfig
+	{
+		float followFrequency = 8.0f;
+		float baseFollowDistance = 32.0f;
+		float minFollowDistance = 30.0f;
+		float maxFollowDistance = 60.0f;
+		float separationDistanceScale = 0.35f;
+		float heightOffset = 14.0f;
+		float shoulderOffsetX = 2.5f;
+		float fovDegrees = 50.0f;
+		float orbitFollowSpeed = 8.0f;
+		float lookTargetBias = 0.65f;
+		float maxLockRange = 600.0f;
+		float switchFlickThreshold = 18.0f;
+		bool autoRetargetOnDeath = true;
+	};
+
 	class LockOnCameraMode : public ICameraMode
 	{
 	private:
@@ -40,6 +57,7 @@ namespace HEIN
 		bool  m_isLookTargetInitialized;
 		int   m_invalidFrames;
 		bool  m_autoRetargetOnDeath;
+		LockOnCameraConfig m_config;
 
 	public:
 
@@ -61,6 +79,8 @@ namespace HEIN
 		) override;
 	
 		void SetFrequency(float freq);
+		const LockOnCameraConfig& GetConfig() const noexcept { return m_config; }
+		void SetConfig(const LockOnCameraConfig& config);
 
 		bool RequiresRelativeMouse() const override { return true; }
 		bool LocksPlayerRotation() const override { return false; }
@@ -69,6 +89,7 @@ namespace HEIN
 		
 		HEIN::ActorID GetTargetID() const { return m_targetID; }
 		void SetTargetID(HEIN::ActorID target);
+		void SnapOrbitBehindOwner();
 
 		bool IsAutoRetargetOnDeath() const { return m_autoRetargetOnDeath; }
 		void SetAutoRetargetOnDeath(bool enable) { m_autoRetargetOnDeath = enable; }

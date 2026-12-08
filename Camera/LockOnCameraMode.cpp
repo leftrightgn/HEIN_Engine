@@ -103,15 +103,35 @@ HEIN::LockOnCameraMode::LockOnCameraMode(
 	, m_invalidFrames(0)
 	, m_autoRetargetOnDeath(true)
 {
+	m_config.followFrequency = freq;
 	SetFrequency(freq);
+}
+
+void HEIN::LockOnCameraMode::SetConfig(const LockOnCameraConfig& config)
+{
+	m_config = config;
+	m_config.followFrequency = std::clamp(m_config.followFrequency, 1.0f, 30.0f);
+	m_config.minFollowDistance = std::clamp(m_config.minFollowDistance, 5.0f, 150.0f);
+	m_config.maxFollowDistance = std::max(m_config.minFollowDistance, std::clamp(m_config.maxFollowDistance, 5.0f, 200.0f));
+	m_config.baseFollowDistance = std::clamp(m_config.baseFollowDistance, m_config.minFollowDistance, m_config.maxFollowDistance);
+	m_config.separationDistanceScale = std::clamp(m_config.separationDistanceScale, 0.0f, 2.0f);
+	m_config.heightOffset = std::clamp(m_config.heightOffset, 2.0f, 60.0f);
+	m_config.shoulderOffsetX = std::clamp(m_config.shoulderOffsetX, -20.0f, 20.0f);
+	m_config.fovDegrees = std::clamp(m_config.fovDegrees, 25.0f, 110.0f);
+	m_config.orbitFollowSpeed = std::clamp(m_config.orbitFollowSpeed, 1.0f, 30.0f);
+	m_config.lookTargetBias = std::clamp(m_config.lookTargetBias, 0.0f, 1.0f);
+	m_config.maxLockRange = std::clamp(m_config.maxLockRange, 50.0f, 2000.0f);
+	m_config.switchFlickThreshold = std::clamp(m_config.switchFlickThreshold, 4.0f, 100.0f);
+	m_autoRetargetOnDeath = m_config.autoRetargetOnDeath;
+	SetFrequency(m_config.followFrequency);
 }
 
 void HEIN::LockOnCameraMode::OnEnter(CameraData& data)
 {
 	m_currentPosition = data.position;
 	m_positionVelocity = DirectX::SimpleMath::Vector3::Zero;
-	m_currentFollowDistance = BASE_FOLLOW_DISTANCE;
-	m_currentFov = 50.0f;
+	m_currentFollowDistance = m_config.baseFollowDistance;
+	m_currentFov = m_config.fovDegrees;
 	m_switchCooldown = 0.0f;
 	m_isInitialized = true;
 	m_isLookTargetInitialized = false;
@@ -179,8 +199,8 @@ void HEIN::LockOnCameraMode::OnEnter(CameraData& data)
 
 					m_currentFollowDistance = std::clamp(
 						(data.position - pTrans->GetPosition()).Length(),
-						MIN_FOLLOW_DISTANCE,
-						MAX_FOLLOW_DISTANCE
+						m_config.minFollowDistance,
+						m_config.maxFollowDistance
 					);
 					m_currentPosition = data.position;
 					m_positionVelocity = DirectX::SimpleMath::Vector3::Zero;
@@ -225,7 +245,7 @@ void HEIN::LockOnCameraMode::ProcessInput(const CameraInputState& input)
 
 	if (m_switchCooldown > 0.0f) return;
 
-	if (std::abs(input.mouseX) >= FLICK_THRESHOLD)
+	if (std::abs(input.mouseX) >= m_config.switchFlickThreshold)
 	{
 		float flickDir = (input.mouseX > 0.0f) ? 1.0f : -1.0f;
 		HEIN::ActorID newTarget = FindSwitchTarget(flickDir);
@@ -350,7 +370,7 @@ void HEIN::LockOnCameraMode::Update(CameraData& outData, float deltaTime, ICamer
 	DirectX::SimpleMath::Vector3 diff = playerPos - targetPos;
 	float separationDistance = diff.Length();
 
-	if (separationDistance > MAX_LOCK_RANGE)
+	if (separationDistance > m_config.maxLockRange)
 	{
 		controller.RequestSwitch(CameraType::Spring);
 		return;
@@ -364,7 +384,7 @@ void HEIN::LockOnCameraMode::Update(CameraData& outData, float deltaTime, ICamer
 	if (horizDist > 1.5f)
 	{
 		DirectX::SimpleMath::Vector3 targetOrbit = horizDiff / horizDist;
-		float orbitAlpha = 1.0f - std::exp(-8.0f * deltaTime);
+		float orbitAlpha = 1.0f - std::exp(-m_config.orbitFollowSpeed * deltaTime);
 		m_currentOrbitDir = DirectX::SimpleMath::Vector3::Lerp(m_currentOrbitDir, targetOrbit, orbitAlpha);
 		if (m_currentOrbitDir.LengthSquared() > 0.001f)
 		{
@@ -387,12 +407,16 @@ void HEIN::LockOnCameraMode::Update(CameraData& outData, float deltaTime, ICamer
 		dirFromEnemyToPlayer = DirectX::SimpleMath::Vector3::TransformNormal(dirFromEnemyToPlayer, yawRot);
 	}
 
-	float targetDistance = std::clamp(BASE_FOLLOW_DISTANCE + separationDistance * 0.35f, MIN_FOLLOW_DISTANCE, MAX_FOLLOW_DISTANCE);
+	float targetDistance = std::clamp(
+		m_config.baseFollowDistance + separationDistance * m_config.separationDistanceScale,
+		m_config.minFollowDistance,
+		m_config.maxFollowDistance
+	);
 	float distAlpha = 1.0f - std::exp(-5.0f * deltaTime);
 	m_currentFollowDistance = std::lerp(m_currentFollowDistance, targetDistance, distAlpha);
 
-	float heightOffset = 14.0f + m_manualPitchOffset + separationDistance * 0.06f;
-	heightOffset = std::clamp(heightOffset, 8.0f, 40.0f);
+	float heightOffset = m_config.heightOffset + m_manualPitchOffset + separationDistance * 0.06f;
+	heightOffset = std::clamp(heightOffset, 2.0f, 60.0f);
 
 	DirectX::SimpleMath::Vector3 orbitRight = (-dirFromEnemyToPlayer).Cross(DirectX::SimpleMath::Vector3::Up);
 	if (orbitRight.LengthSquared() > 0.001f)
@@ -403,7 +427,7 @@ void HEIN::LockOnCameraMode::Update(CameraData& outData, float deltaTime, ICamer
 	DirectX::SimpleMath::Vector3 desiredPosition = playerPos
 		+ (dirFromEnemyToPlayer * m_currentFollowDistance)
 		+ (DirectX::SimpleMath::Vector3::Up * heightOffset)
-		+ (orbitRight * 2.5f);
+		+ (orbitRight * m_config.shoulderOffsetX);
 
 	// Occlusion resolution against level geometry
 	const DirectX::SimpleMath::Vector3 ownerAnchorOffset = ResolveAnchorOffset(ownerActor, DirectX::SimpleMath::Vector3(0.0f, 8.0f, 0.0f));
@@ -440,7 +464,7 @@ void HEIN::LockOnCameraMode::Update(CameraData& outData, float deltaTime, ICamer
 	// Generic framing anchor: look toward mid-upper body between owner and target
 	DirectX::SimpleMath::Vector3 ownerAnchor = playerPos + ownerAnchorOffset;
 	DirectX::SimpleMath::Vector3 targetAnchor = targetPos + targetAnchorOffset;
-	DirectX::SimpleMath::Vector3 targetLookPos = DirectX::SimpleMath::Vector3::Lerp(ownerAnchor, targetAnchor, 0.65f);
+	DirectX::SimpleMath::Vector3 targetLookPos = DirectX::SimpleMath::Vector3::Lerp(ownerAnchor, targetAnchor, m_config.lookTargetBias);
 
 	// Temporal low-pass filter on look-at target to eliminate animation jitter
 	if (!m_isLookTargetInitialized)
@@ -466,7 +490,7 @@ void HEIN::LockOnCameraMode::Update(CameraData& outData, float deltaTime, ICamer
 		DirectX::SimpleMath::Vector3::Up
 	);
 
-	outData.fov = DirectX::XMConvertToRadians(50.0f);
+	outData.fov = DirectX::XMConvertToRadians(m_config.fovDegrees);
 
 	DirectX::SimpleMath::Matrix invView = outData.viewMatrix.Invert();
 	outData.rotation = DirectX::SimpleMath::Quaternion::CreateFromRotationMatrix(invView);
@@ -627,6 +651,50 @@ void HEIN::LockOnCameraMode::SetTargetID(HEIN::ActorID target)
 			}
 		}
 	}
+}
+
+void HEIN::LockOnCameraMode::SnapOrbitBehindOwner()
+{
+	if (!m_manager || m_ownerID == HEIN::INVALID_ACTOR_ID || m_targetID == HEIN::INVALID_ACTOR_ID) return;
+	HEIN::Actor* ownerActor = m_manager->GetActor(m_ownerID);
+	HEIN::Actor* targetActor = m_manager->GetActor(m_targetID);
+	if (!ownerActor || !targetActor) return;
+	auto* pTrans = ownerActor->GetComponent<TransformComponent>();
+	auto* tTrans = targetActor->GetComponent<TransformComponent>();
+	if (!pTrans || !tTrans) return;
+
+	// Place Lock-On cleanly behind the owner facing the target so vessel swaps whip-blend cleanly instead of starting near the old body.
+	const DirectX::SimpleMath::Vector3 ownerPos = pTrans->GetPosition();
+	const DirectX::SimpleMath::Vector3 targetPos = tTrans->GetPosition();
+	DirectX::SimpleMath::Vector3 awayFromTarget = ownerPos - targetPos;
+	const float separation = awayFromTarget.Length();
+	awayFromTarget.y = 0.0f;
+	if (awayFromTarget.LengthSquared() > 0.001f)
+	{
+		awayFromTarget.Normalize();
+		m_currentOrbitDir = awayFromTarget;
+	}
+
+	m_manualYawOffset = 0.0f;
+	m_manualPitchOffset = 0.0f;
+	m_positionVelocity = DirectX::SimpleMath::Vector3::Zero;
+	m_currentFollowDistance = std::clamp(
+		m_config.baseFollowDistance + separation * m_config.separationDistanceScale,
+		m_config.minFollowDistance,
+		m_config.maxFollowDistance
+	);
+	const float heightOffset = std::clamp(m_config.heightOffset + separation * 0.06f, 2.0f, 60.0f);
+	DirectX::SimpleMath::Vector3 orbitRight = (-m_currentOrbitDir).Cross(DirectX::SimpleMath::Vector3::Up);
+	if (orbitRight.LengthSquared() > 0.001f)
+	{
+		orbitRight.Normalize();
+	}
+	m_currentPosition = ownerPos + (m_currentOrbitDir * m_currentFollowDistance) + (DirectX::SimpleMath::Vector3::Up * heightOffset) + (orbitRight * m_config.shoulderOffsetX);
+	const DirectX::SimpleMath::Vector3 ownerAnchor = ownerPos + ResolveAnchorOffset(ownerActor, DirectX::SimpleMath::Vector3(0.0f, 8.0f, 0.0f));
+	const DirectX::SimpleMath::Vector3 targetAnchor = targetPos + ResolveAnchorOffset(targetActor, DirectX::SimpleMath::Vector3(0.0f, 10.0f, 0.0f));
+	m_currentLookTarget = DirectX::SimpleMath::Vector3::Lerp(ownerAnchor, targetAnchor, m_config.lookTargetBias);
+	m_isInitialized = true;
+	m_isLookTargetInitialized = true;
 }
 
 HEIN::ActorID HEIN::LockOnCameraMode::FindBestLockOnTarget(
