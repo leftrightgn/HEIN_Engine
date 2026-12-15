@@ -8,6 +8,27 @@
 #include "VertexTypes.h"
 namespace HEIN
 {
+	// Semantic runtime state for collider debug wireframes (purely component-driven, zero actor/state hardcoding).
+	enum class ColliderDebugVisualState
+	{
+		Active = 0,
+		Disabled = 1,
+		Invincible = 2,
+		Trigger = 3,
+		Colliding = 4
+	};
+
+	// Configurable color palette for Editor collider visualization across all collider shapes.
+	struct ColliderDebugPalette
+	{
+		DirectX::SimpleMath::Color activeColor = DirectX::SimpleMath::Color(1.0f, 0.15f, 0.15f, 1.0f);
+		DirectX::SimpleMath::Color disabledColor = DirectX::SimpleMath::Color(0.22f, 0.48f, 0.96f, 1.0f);
+		DirectX::SimpleMath::Color invincibleColor = DirectX::SimpleMath::Color(0.15f, 0.92f, 1.0f, 1.0f);
+		DirectX::SimpleMath::Color triggerColor = DirectX::SimpleMath::Color(1.0f, 0.62f, 0.12f, 1.0f);
+		DirectX::SimpleMath::Color collidingColor = DirectX::SimpleMath::Color(1.0f, 0.94f, 0.15f, 1.0f);
+		DirectX::SimpleMath::Color selectedColor = DirectX::SimpleMath::Color(0.15f, 0.96f, 0.52f, 1.0f);
+	};
+
 	class DebugCollisionRenderer
 	{
 	private:
@@ -112,6 +133,7 @@ namespace HEIN
 		ID3D11Device* m_device = nullptr;
 		ID3D11DeviceContext* m_context = nullptr;
 		bool m_gpuInitialized = false;
+		ColliderDebugPalette m_debugPalette;
 
     private:
 		void EnsureResourcesCreated();
@@ -225,5 +247,35 @@ namespace HEIN
 		void SetSolidRenderingEnable(bool active) { m_modelActive = active; }
 
 		void SetWireFrameRenderingEnable(bool active) { m_lineActive = active; }
+
+		ColliderDebugPalette& GetDebugPalette() noexcept { return m_debugPalette; }
+		const ColliderDebugPalette& GetDebugPalette() const noexcept { return m_debugPalette; }
+		void ResetDebugPalette() noexcept { m_debugPalette = ColliderDebugPalette{}; }
+
+		// Resolves the wireframe color from the live palette; Disabled and Colliding always take clear visual priority.
+		DirectX::SimpleMath::Color ResolveColliderColor(ColliderDebugVisualState state, bool isSelected = false) const noexcept
+		{
+			if (state == ColliderDebugVisualState::Disabled)
+			{
+				return m_debugPalette.disabledColor;
+			}
+			if (state == ColliderDebugVisualState::Colliding)
+			{
+				return m_debugPalette.collidingColor;
+			}
+			if (state == ColliderDebugVisualState::Invincible)
+			{
+				return m_debugPalette.invincibleColor;
+			}
+			if (isSelected)
+			{
+				return m_debugPalette.selectedColor;
+			}
+			if (state == ColliderDebugVisualState::Trigger)
+			{
+				return m_debugPalette.triggerColor;
+			}
+			return m_debugPalette.activeColor;
+		}
 	};
 }

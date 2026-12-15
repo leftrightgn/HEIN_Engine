@@ -203,6 +203,11 @@ namespace HEIN
 		if (ext == ".cso" || ext == ".hlsl" || ext == ".hlsli") return AssetType::Shader;
 		if (ext == ".spritefont") return AssetType::Font;
 		if (ext == ".obj") return AssetType::CollisionMesh;
+		if (ext == ".grassbin" || ext == ".foliage") return AssetType::FoliageData;
+		if (ext == ".bin" && (lowerPath.find("foliage") != std::string::npos || lowerPath.find("grass") != std::string::npos))
+		{
+			return AssetType::FoliageData;
+		}
 		if (ext == ".cmo" || ext == ".sdkmesh")
 		{
 			// Models that sit alongside animation clips or character folders default to SkinnedMesh when indicated,

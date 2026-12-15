@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "Components/SoundComponent.h"
 #include "Assets/AssetRegistry.h"
+#include "Common/StringUtils.h"
 #include "Components/TransformComponent.h"
 #include "DebugingTools/EditorUtils.h"
 #include "DebugingTools/AssetPickerWidget.h"
@@ -356,16 +357,16 @@ namespace HEIN
 		}
 
 		// - Stem / filename match against cue.filePath (e.g. "Slash_Swing" matches "Resources/Audio/Slash_Swing.wav")
-		std::filesystem::path targetPath(cueName);
-		std::string targetStem = targetPath.stem().string();
-		std::string targetFilename = targetPath.filename().string();
+		const std::filesystem::path targetPath = StringUtils::Utf8ToPath(cueName);
+		const std::string targetStem = StringUtils::PathToUtf8(targetPath.stem());
+		const std::string targetFilename = StringUtils::PathToUtf8(targetPath.filename());
 		for (const auto& cue : m_cues)
 		{
 			if (cue.filePath.empty()) continue;
-			std::filesystem::path cueFile(cue.filePath);
+			const std::filesystem::path cueFile = StringUtils::Utf8ToPath(cue.filePath);
 			if (cue.filePath == cueName ||
-				cueFile.filename().string() == targetFilename ||
-				(!targetStem.empty() && cueFile.stem().string() == targetStem))
+				StringUtils::PathToUtf8(cueFile.filename()) == targetFilename ||
+				(!targetStem.empty() && StringUtils::PathToUtf8(cueFile.stem()) == targetStem))
 			{
 				return &cue;
 			}

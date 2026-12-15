@@ -48,12 +48,12 @@ VSOutput main(uint vertexID : SV_VertexID)
         initVel = mul(initVel, (float3x3)AnchorWorld);
     }
 
-    // Closed-form analytic integration of exponential air drag + gravity:
-    // dv/dt = -k * v + g
+    // Closed-form analytic integration of exponential air drag + gravity + shared wind field:
+    // dv/dt = -k * v + (g + windAccel)
     float k = max(p.Drag, 0.0f);
     float3 disp;
     float3 instVel;
-    float3 gravityVec = float3(0.0f, -GravityAccel * p.GravityScale, 0.0f);
+    float3 gravityVec = float3(0.0f, -GravityAccel * p.GravityScale, 0.0f) + WindForce.xyz;
 
     if (k > 0.001f)
     {

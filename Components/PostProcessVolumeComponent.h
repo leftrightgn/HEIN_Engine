@@ -1,5 +1,6 @@
 #pragma once
 #include "IComponent.h"
+#include "Common/EngineTypes.h"
 #include "SimpleMath.h"
 #include "Common/json.hpp"
 #include <string>
@@ -34,7 +35,15 @@ namespace HEIN
 		CrimsonBossArena = 2,
 		GoldenOrder      = 3,
 		ColdMoonlight    = 4,
-		HighContrastNoir = 5
+		HighContrastNoir = 5,
+		SoulRealm        = 6
+	};
+
+	enum class PostProcessActivationScope : int
+	{
+		Spatial          = 0,
+		ActorActive      = 1,
+		ActiveViewerOnly = 2
 	};
 
 	/**
@@ -130,6 +139,17 @@ namespace HEIN
 		bool  enableFilmGrain           = false;
 		float filmGrainIntensity        = 0.03f;
 
+		// Fast Approximate Anti-Aliasing (Tone-Weighted FXAA)
+		bool  enableFXAA                = true;
+		float fxaaSubpix                = 0.75f;
+		float fxaaEdgeThreshold         = 0.125f;
+		float fxaaEdgeThresholdMin      = 0.04f;
+
+		// Temporal Anti-Aliasing (Opt-In: Halton Jitter + Depth-Reprojected YCoCg Variance Clipping)
+		bool  enableTAA                 = false;
+		float taaBlendFactor            = 0.88f;
+		float taaVarianceClampGamma     = 1.15f;
+
 		static PostProcessSettings Lerp(const PostProcessSettings& a, const PostProcessSettings& b, float t);
 		void ApplyPreset(PostProcessPreset preset);
 		nlohmann::json ToJson() const;
@@ -167,11 +187,16 @@ namespace HEIN
 		void  SetBlendDistance(float dist) noexcept { m_blendDistance = dist; }
 		float GetBlendWeight() const noexcept { return m_blendWeight; }
 		void  SetBlendWeight(float weight) noexcept { m_blendWeight = weight; }
+		PostProcessActivationScope GetActivationScope() const noexcept { return m_activationScope; }
+		void  SetActivationScope(PostProcessActivationScope scope) noexcept { m_activationScope = scope; }
+		bool  IsOverrideGlobal() const noexcept { return m_overrideGlobal; }
+		void  SetOverrideGlobal(bool overrideGlobal) noexcept { m_overrideGlobal = overrideGlobal; }
 
 		PostProcessSettings& GetSettings() noexcept { return m_settings; }
 		const PostProcessSettings& GetSettings() const noexcept { return m_settings; }
 		PostProcessSettings GetEffectiveSettings() const noexcept;
 
+		bool  ShouldEvaluateForViewer(ActorID activeViewerID) const noexcept;
 		float ComputeSpatialWeight(const DirectX::SimpleMath::Vector3& cameraPos) const;
 		void  TriggerImpactPulse(float chromaticPeak, float radialBlurPeak, float exposurePeak, float duration);
 
@@ -179,6 +204,8 @@ namespace HEIN
 
 	private:
 		PostProcessSettings m_settings;
+		PostProcessActivationScope m_activationScope = PostProcessActivationScope::Spatial;
+		bool  m_overrideGlobal = false;
 		bool  m_isGlobal      = true;
 		int   m_priority      = 0;
 		float m_blendRadius   = 80.0f;

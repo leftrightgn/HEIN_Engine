@@ -126,7 +126,7 @@ namespace HEIN
 
 			const std::wstring filename = src.filename().wstring();
 			const std::wstring relResult = std::wstring(L"Resources/Font/") + filename;
-			const std::filesystem::path dest = AssetRegistry::ResolveWritePath("Resources/Font/" + src.filename().string());
+			const std::filesystem::path dest = StringUtils::Utf8ToPath(AssetRegistry::ResolveWritePath("Resources/Font/" + StringUtils::PathToUtf8(src.filename())));
 			std::error_code ec;
 			std::filesystem::create_directories(dest.parent_path(), ec);
 			if (std::filesystem::absolute(src, ec) != std::filesystem::absolute(dest, ec))

@@ -271,7 +271,8 @@ void HEIN::CinematicMode::SetSelectedSlotIndex(size_t index)
 void HEIN::CinematicMode::GenerateActorRevealTrack(
 	const std::string& trackName,
 	const DirectX::SimpleMath::Vector3& targetPos,
-	const DirectX::SimpleMath::Vector3& viewerPos
+	const DirectX::SimpleMath::Vector3& viewerPos,
+	float targetHeight
 )
 {
 	// Find existing track or add new one
@@ -294,27 +295,29 @@ void HEIN::CinematicMode::GenerateActorRevealTrack(
 	}
 
 	DirectX::SimpleMath::Vector3 rightDir = DirectX::SimpleMath::Vector3::Up.Cross(toViewer);
+	// Scale shot distances and vertical offsets proportionally to the target actor's height so framing never stares at the feet.
+	const float h = (std::max)(2.0f, targetHeight);
 
-	// Low-angle upward reveal tracking silhouette
+	// Low-angle heroic full-body reveal tracking silhouette
 	CinematicWaypoint shotA;
-	shotA.eyePosition = targetPos + toViewer * 7.5f + rightDir * 2.0f + DirectX::SimpleMath::Vector3(0.0f, 1.2f, 0.0f);
-	shotA.lookAtPosition = targetPos + DirectX::SimpleMath::Vector3(0.0f, 3.2f, 0.0f);
+	shotA.eyePosition = targetPos + toViewer * (h * 1.65f) + rightDir * (h * 0.40f) + DirectX::SimpleMath::Vector3(0.0f, h * 0.38f, 0.0f);
+	shotA.lookAtPosition = targetPos + DirectX::SimpleMath::Vector3(0.0f, h * 0.60f, 0.0f);
 	shotA.fovDegrees = 45.0f;
 	shotA.duration = 2.4f;
 	AddWaypoint(shotA);
 
-	// Intermediate upward crane tracking head and torso
+	// Mid-shot framing torso and head
 	CinematicWaypoint shotB;
-	shotB.eyePosition = targetPos + toViewer * 5.0f - rightDir * 1.5f + DirectX::SimpleMath::Vector3(0.0f, 2.8f, 0.0f);
-	shotB.lookAtPosition = targetPos + DirectX::SimpleMath::Vector3(0.0f, 4.0f, 0.0f);
+	shotB.eyePosition = targetPos + toViewer * (h * 1.15f) - rightDir * (h * 0.30f) + DirectX::SimpleMath::Vector3(0.0f, h * 0.72f, 0.0f);
+	shotB.lookAtPosition = targetPos + DirectX::SimpleMath::Vector3(0.0f, h * 0.78f, 0.0f);
 	shotB.fovDegrees = 40.0f;
 	shotB.duration = 2.0f;
 	AddWaypoint(shotB);
 
 	// Wide over-the-shoulder dramatic reveal framing both entities
 	CinematicWaypoint shotC;
-	shotC.eyePosition = viewerPos - toViewer * 4.5f + DirectX::SimpleMath::Vector3(0.0f, 2.6f, 0.0f);
-	shotC.lookAtPosition = targetPos + DirectX::SimpleMath::Vector3(0.0f, 2.5f, 0.0f);
+	shotC.eyePosition = viewerPos - toViewer * (h * 1.25f) + DirectX::SimpleMath::Vector3(0.0f, h * 0.75f, 0.0f);
+	shotC.lookAtPosition = targetPos + DirectX::SimpleMath::Vector3(0.0f, h * 0.58f, 0.0f);
 	shotC.fovDegrees = 52.0f;
 	shotC.duration = 2.8f;
 	AddWaypoint(shotC);

@@ -693,7 +693,7 @@ void CameraController::OnInspectorGUI(GameContext& gameContext)
 		{
 			switch (*currentType)
 			{
-			case CameraType::Manual: currentTypeName = "Manual (Unity Style)"; break;
+			case CameraType::Manual: currentTypeName = "Manual (Free Fly)"; break;
 			case CameraType::Debug: currentTypeName = "Debug (Orbit / Pan)"; break;
 			case CameraType::FirstPerson: currentTypeName = "FirstPerson"; break;
 			case CameraType::ThirdPerson: currentTypeName = "ThirdPerson"; break;
@@ -704,17 +704,17 @@ void CameraController::OnInspectorGUI(GameContext& gameContext)
 		}
 
 		ImGui::Text("Active Mode: %s", currentTypeName.c_str());
-		ImGui::Checkbox("Elden Ring Auto Lock-On", &m_autoLockOn);
+		ImGui::Checkbox("Target Auto Lock-On", &m_autoLockOn);
 
 		if (m_factories.find(CameraType::Manual) != m_factories.end())
 		{
-			if (ImGui::Button("Manual (Unity Style)")) RequestSwitch(CameraType::Manual);
+			if (ImGui::Button("Manual (Free Fly)")) { RequestSwitch(CameraType::Manual); ApplyRequest(); }
 			ImGui::SameLine();
 		}
 
 		if (m_factories.find(CameraType::Debug) != m_factories.end())
 		{
-			if (ImGui::Button("Debug (Orbit)")) RequestSwitch(CameraType::Debug);
+			if (ImGui::Button("Debug (Orbit)")) { RequestSwitch(CameraType::Debug); ApplyRequest(); }
 			ImGui::SameLine();
 		}
 
@@ -722,35 +722,35 @@ void CameraController::OnInspectorGUI(GameContext& gameContext)
 		{
 			ImGui::SameLine();
 
-			if (ImGui::Button("Spring Mode")) RequestSwitch(CameraType::Spring);
+			if (ImGui::Button("Spring Mode")) { RequestSwitch(CameraType::Spring); ApplyRequest(); }
 		}
 
 		if (m_factories.find(CameraType::ThirdPerson) != m_factories.end())
 		{
 			ImGui::SameLine();
 
-			if (ImGui::Button("Third Person")) RequestSwitch(CameraType::ThirdPerson);
+			if (ImGui::Button("Third Person")) { RequestSwitch(CameraType::ThirdPerson); ApplyRequest(); }
 		}
 
 		if (m_factories.find(CameraType::FirstPerson) != m_factories.end())
 		{
 			ImGui::SameLine();
 
-			if (ImGui::Button("First Person")) RequestSwitch(CameraType::FirstPerson);
+			if (ImGui::Button("First Person")) { RequestSwitch(CameraType::FirstPerson); ApplyRequest(); }
 		}
 
 		if (m_factories.find(CameraType::LockOn) != m_factories.end())
 		{
 			ImGui::SameLine();
 
-			if (ImGui::Button("Lock-On")) RequestSwitch(CameraType::LockOn);
+			if (ImGui::Button("Lock-On")) { RequestSwitch(CameraType::LockOn); ApplyRequest(); }
 		}
 
 		if (m_factories.find(CameraType::Cinematic) != m_factories.end())
 		{
 			ImGui::SameLine();
 
-			if (ImGui::Button("Cinematic")) RequestSwitch(CameraType::Cinematic);
+			if (ImGui::Button("Cinematic")) { RequestSwitch(CameraType::Cinematic); ApplyRequest(); }
 		}
 
 		if (auto* spring = dynamic_cast<SpringCameraMode*>(GetCurrentCameraMode()))
@@ -789,7 +789,7 @@ void CameraController::OnInspectorGUI(GameContext& gameContext)
 				lockChanged |= ImGui::DragFloat("Max Follow Distance", &m_lockOnConfig.maxFollowDistance, 0.5f, 5.0f, 200.0f);
 				lockChanged |= ImGui::DragFloat("Separation Distance Scale", &m_lockOnConfig.separationDistanceScale, 0.02f, 0.0f, 2.0f);
 				lockChanged |= ImGui::DragFloat("Height Offset", &m_lockOnConfig.heightOffset, 0.25f, 2.0f, 60.0f);
-				lockChanged |= ImGui::DragFloat("Shoulder Offset X", &m_lockOnConfig.shoulderOffsetX, 0.1f, -20.0f, 20.0f);
+				lockChanged |= ImGui::DragFloat("Shoulder Offset X", &m_lockOnConfig.shoulderOffsetX, 0.1f, -50.0f, 50.0f);
 				lockChanged |= ImGui::DragFloat("Lock-On FOV (deg)", &m_lockOnConfig.fovDegrees, 0.5f, 25.0f, 110.0f);
 				lockChanged |= ImGui::DragFloat("Orbit Follow Speed", &m_lockOnConfig.orbitFollowSpeed, 0.2f, 1.0f, 30.0f);
 				lockChanged |= ImGui::SliderFloat("Look Target Bias (Player->Target)", &m_lockOnConfig.lookTargetBias, 0.0f, 1.0f);
@@ -910,6 +910,11 @@ void CameraController::OnInspectorGUI(GameContext& gameContext)
 						ImGui::EndCombo();
 					}
 
+					static char genTrackNameBuf[64] = "Boss_Intro";
+					static float genTargetHeight = 18.0f;
+					ImGui::InputText("Generated Track Name", genTrackNameBuf, sizeof(genTrackNameBuf));
+					ImGui::DragFloat("Target Actor Height", &genTargetHeight, 0.5f, 2.0f, 120.0f, "%.1f");
+
 					if (ImGui::Button("Generate Dramatic Reveal Preset"))
 					{
 						auto* target = candidateActors[selectedEntityIdx];
@@ -927,8 +932,8 @@ void CameraController::OnInspectorGUI(GameContext& gameContext)
 							}
 						}
 
-						std::string genName = candidateNames[selectedEntityIdx] + "_Reveal";
-						cinematic->GenerateActorRevealTrack(genName, tTrans->GetPosition(), viewerPos);
+						std::string genName = (genTrackNameBuf[0] != '\0') ? std::string(genTrackNameBuf) : (candidateNames[selectedEntityIdx] + "_Reveal");
+						cinematic->GenerateActorRevealTrack(genName, tTrans->GetPosition(), viewerPos, genTargetHeight);
 					}
 
 					ImGui::SameLine();
@@ -1073,12 +1078,18 @@ void CameraController::OnInspectorGUI(GameContext& gameContext)
 				ImGui::TextDisabled("Controls: Left Mouse drag rotates look direction; WASD flies camera.");
 			}
 
+			// Sync live camera transform while editing shots so Game View updates immediately even when paused in the Editor.
+			if (!cinematic->IsPlaying() && cinematic->HasCustomWaypoints())
+			{
+				cinematic->Update(m_data, 0.0f, *this);
+			}
+
 			// Keep cached tracks synchronized with all edits made in Inspector
 			m_cinematicTracksJson = cinematic->SerializeTracks();
 		}
 
 		ImGui::Separator();
-		ImGui::Text("Transform (Unity Camera Position & Rotation):");
+		ImGui::Text("Transform (World Position & Rotation):");
 
 		// FOV in degrees
 		float fovDeg = DirectX::XMConvertToDegrees(m_data.fov);

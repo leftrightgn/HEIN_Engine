@@ -56,6 +56,7 @@ namespace HEIN
 		case AssetType::MotionDB:      return ImVec4(0.68f, 0.42f, 0.86f, 1.0f);
 		case AssetType::VFX:           return ImVec4(0.96f, 0.60f, 0.20f, 1.0f);
 		case AssetType::PostProcess:   return ImVec4(0.45f, 0.84f, 0.56f, 1.0f);
+		case AssetType::FoliageData:   return ImVec4(0.32f, 0.88f, 0.36f, 1.0f);
 		case AssetType::Shader:        return ImVec4(0.54f, 0.62f, 0.72f, 1.0f);
 		default:                       return ImVec4(0.48f, 0.52f, 0.58f, 1.0f);
 		}
@@ -382,12 +383,12 @@ namespace HEIN
 		ImGui::SameLine();
 		static const char* kTypeFilters[] = {
 			"All Types", "Prefab", "Scene", "StaticMesh", "SkinnedMesh", "Animation",
-			"Texture", "Audio", "SoundBank", "Font", "Combat", "Stance", "AnimSet", "MotionDB", "VFX", "PostProcess", "Shader"
+			"Texture", "Audio", "SoundBank", "Font", "Combat", "Stance", "AnimSet", "MotionDB", "VFX", "PostProcess", "Foliage", "Shader"
 		};
 		static const AssetType kFilterMap[] = {
 			AssetType::Unknown, AssetType::Prefab, AssetType::Scene, AssetType::StaticMesh, AssetType::SkinnedMesh, AssetType::Animation,
 			AssetType::Texture, AssetType::Audio, AssetType::SoundBank, AssetType::Font, AssetType::CombatConfig, AssetType::Stance, AssetType::AnimSet,
-			AssetType::MotionDB, AssetType::VFX, AssetType::PostProcess, AssetType::Shader
+			AssetType::MotionDB, AssetType::VFX, AssetType::PostProcess, AssetType::FoliageData, AssetType::Shader
 		};
 		ImGui::SetNextItemWidth(130.0f);
 		ImGui::Combo("##CBTypeFilter", &m_typeFilterIndex, kTypeFilters, IM_ARRAYSIZE(kTypeFilters));

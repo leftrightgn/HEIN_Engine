@@ -1,4 +1,5 @@
 #pragma once
+#include <filesystem>
 #include <string>
 #include <string_view>
 #include <Windows.h>
@@ -15,7 +16,6 @@ namespace HEIN
 			{
 				return std::wstring();
 			}
-
 			const int wideLen = ::MultiByteToWideChar(
 				CP_UTF8,
 				0,
@@ -28,7 +28,6 @@ namespace HEIN
 			{
 				return std::wstring();
 			}
-
 			std::wstring result(static_cast<size_t>(wideLen), L'\0');
 			::MultiByteToWideChar(
 				CP_UTF8,
@@ -48,7 +47,6 @@ namespace HEIN
 			{
 				return std::string();
 			}
-
 			const int utf8Len = ::WideCharToMultiByte(
 				CP_UTF8,
 				0,
@@ -63,7 +61,6 @@ namespace HEIN
 			{
 				return std::string();
 			}
-
 			std::string result(static_cast<size_t>(utf8Len), '\0');
 			::WideCharToMultiByte(
 				CP_UTF8,
@@ -76,6 +73,28 @@ namespace HEIN
 				nullptr
 			);
 			return result;
+		}
+
+		// Convert a filesystem path directly from UTF-16 native storage to UTF-8.
+		// Avoids std::filesystem::path::string(), which uses Windows CP_ACP and throws
+		// ERROR_NO_UNICODE_TRANSLATION when any directory or filename contains characters
+		// outside the host system ANSI code page.
+		static inline std::string PathToUtf8(const std::filesystem::path& path)
+		{
+			return ToString(path.wstring());
+		}
+
+		// Convert a filesystem path to a forward-slash UTF-8 string without touching CP_ACP.
+		static inline std::string PathToGenericUtf8(const std::filesystem::path& path)
+		{
+			return ToString(path.generic_wstring());
+		}
+
+		// Construct a UTF-16 Windows filesystem path explicitly from a UTF-8 narrow string
+		// so narrow path inputs never depend on the host system ANSI code page.
+		static inline std::filesystem::path Utf8ToPath(std::string_view utf8Path)
+		{
+			return std::filesystem::path(ToWString(utf8Path));
 		}
 	};
 }

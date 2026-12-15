@@ -178,7 +178,7 @@ namespace HEIN
 			const std::filesystem::path resolved = registry->ResolveDiskPath(audioRef);
 			if (!resolved.empty() && std::filesystem::is_regular_file(resolved, ec))
 			{
-				return NormalizeSlashes(resolved.generic_string());
+				return NormalizeSlashes(StringUtils::PathToGenericUtf8(resolved));
 			}
 		}
 		return ResolveAudioFilePath(audioRef.cachedPath);
@@ -190,7 +190,7 @@ namespace HEIN
 		std::error_code ec;
 
 		const std::string clean = NormalizeSlashes(relativeOrRawPath);
-		const std::string filename = std::filesystem::path(clean).filename().string();
+		const std::string filename = StringUtils::PathToUtf8(StringUtils::Utf8ToPath(clean).filename());
 
 		// Resolve through the central AssetRegistry first (handles canonical Resources/... and legacy paths).
 		const std::string candidates[] = {
@@ -200,7 +200,9 @@ namespace HEIN
 		};
 		for (const std::string& candidate : candidates)
 		{
-			if (!candidate.empty() && std::filesystem::exists(candidate, ec) && std::filesystem::is_regular_file(candidate, ec))
+			if (candidate.empty()) continue;
+			const std::filesystem::path candidatePath = StringUtils::Utf8ToPath(candidate);
+			if (std::filesystem::exists(candidatePath, ec) && std::filesystem::is_regular_file(candidatePath, ec))
 			{
 				return NormalizeSlashes(candidate);
 			}
@@ -318,15 +320,15 @@ namespace HEIN
 		}
 
 		std::error_code ec;
-		const std::string audioDir = AssetRegistry::ResolvePath("Resources/Audio");
+		const std::filesystem::path audioDir = StringUtils::Utf8ToPath(AssetRegistry::ResolvePath("Resources/Audio"));
 		if (std::filesystem::exists(audioDir, ec) && std::filesystem::is_directory(audioDir, ec))
 		{
 			for (const auto& entry : std::filesystem::recursive_directory_iterator(audioDir, ec))
 			{
 				if (!entry.is_regular_file(ec)) continue;
-				const std::string ext = ToLowerAscii(entry.path().extension().string());
+				const std::string ext = ToLowerAscii(StringUtils::PathToUtf8(entry.path().extension()));
 				if (ext != ".wav") continue;
-				const std::string relPath = "Resources/Audio/" + entry.path().filename().string();
+				const std::string relPath = "Resources/Audio/" + StringUtils::PathToUtf8(entry.path().filename());
 				if (std::find(s_discoveredAudioFiles.begin(), s_discoveredAudioFiles.end(), relPath) == s_discoveredAudioFiles.end())
 				{
 					s_discoveredAudioFiles.push_back(relPath);

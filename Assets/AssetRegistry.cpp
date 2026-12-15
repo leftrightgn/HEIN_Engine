@@ -149,9 +149,9 @@ namespace HEIN
 				AssetMetadata meta;
 				meta.id = id;
 				meta.virtualPath = vpath;
-				const std::filesystem::path p(vpath);
-				meta.fileName = p.filename().string();
-				meta.extension = p.extension().string();
+				const std::filesystem::path p = StringUtils::Utf8ToPath(vpath);
+				meta.fileName = StringUtils::PathToUtf8(p.filename());
+				meta.extension = StringUtils::PathToUtf8(p.extension());
 				meta.type = ClassifyAssetType(vpath, meta.extension);
 				m_byID[id] = meta;
 				m_byLowerVirtualPath[CanonicalLookupKey(vpath)] = id;
@@ -320,8 +320,8 @@ namespace HEIN
 		AssetMetadata meta;
 		meta.id = id;
 		meta.virtualPath = vpath;
-		meta.fileName = filePath.filename().string();
-		meta.extension = filePath.extension().string();
+		meta.fileName = StringUtils::PathToUtf8(filePath.filename());
+		meta.extension = StringUtils::PathToUtf8(filePath.extension());
 		meta.type = ClassifyAssetType(vpath, meta.extension);
 		meta.fileSizeBytes = std::filesystem::file_size(filePath, ec);
 		const auto ftime = std::filesystem::last_write_time(filePath, ec);
@@ -340,7 +340,7 @@ namespace HEIN
 			const std::filesystem::path rel = std::filesystem::relative(absPath, m_contentRootDiskPath, ec);
 			if (!ec && !rel.empty())
 			{
-				const std::string relStr = NormalizeVirtualPath(rel.generic_string());
+				const std::string relStr = NormalizeVirtualPath(StringUtils::PathToGenericUtf8(rel));
 				if (!relStr.empty() && relStr != "." && relStr.rfind("..", 0) != 0)
 				{
 					return "Resources/" + relStr;
@@ -348,7 +348,7 @@ namespace HEIN
 			}
 		}
 
-		const std::string stripped = StripContentRootPrefix(diskOrRelativePath.generic_string());
+		const std::string stripped = StripContentRootPrefix(StringUtils::PathToGenericUtf8(diskOrRelativePath));
 		return stripped.empty() ? "Resources" : ("Resources/" + stripped);
 	}
 
@@ -378,14 +378,14 @@ namespace HEIN
 		const std::string rel = StripContentRootPrefix(virtualOrLegacyPath);
 		if (!m_contentRootDiskPath.empty())
 		{
-			const std::filesystem::path candidate = rel.empty() ? m_contentRootDiskPath : (m_contentRootDiskPath / rel);
+			const std::filesystem::path candidate = rel.empty() ? m_contentRootDiskPath : (m_contentRootDiskPath / StringUtils::Utf8ToPath(rel));
 			if (std::filesystem::exists(candidate, ec))
 			{
 				return candidate;
 			}
 		}
 
-		const std::filesystem::path raw(virtualOrLegacyPath);
+		const std::filesystem::path raw = StringUtils::Utf8ToPath(virtualOrLegacyPath);
 		if (std::filesystem::exists(raw, ec))
 		{
 			return std::filesystem::weakly_canonical(raw, ec);
@@ -393,7 +393,7 @@ namespace HEIN
 
 		if (!m_contentRootDiskPath.empty())
 		{
-			return rel.empty() ? m_contentRootDiskPath : (m_contentRootDiskPath / rel);
+			return rel.empty() ? m_contentRootDiskPath : (m_contentRootDiskPath / StringUtils::Utf8ToPath(rel));
 		}
 		return raw;
 	}
@@ -413,7 +413,7 @@ namespace HEIN
 			const std::filesystem::path resolved = s_activeInstance->ResolveDiskPath(virtualOrLegacyPath);
 			if (!resolved.empty())
 			{
-				return resolved.generic_string();
+				return StringUtils::PathToGenericUtf8(resolved);
 			}
 		}
 		return NormalizeVirtualPath(virtualOrLegacyPath);
@@ -460,8 +460,8 @@ namespace HEIN
 			const std::string rel = StripContentRootPrefix(virtualPath);
 			const std::filesystem::path dest = rel.empty()
 				? s_activeInstance->m_contentRootDiskPath
-				: (s_activeInstance->m_contentRootDiskPath / rel);
-			return dest.generic_string();
+				: (s_activeInstance->m_contentRootDiskPath / StringUtils::Utf8ToPath(rel));
+			return StringUtils::PathToGenericUtf8(dest);
 		}
 		return NormalizeVirtualPath(virtualPath);
 	}
@@ -607,11 +607,11 @@ namespace HEIN
 		std::error_code ec;
 		const std::filesystem::path oldDisk = ResolveDiskPath(it->second.virtualPath);
 		std::string finalName = newFileName;
-		if (std::filesystem::path(finalName).extension().empty() && !it->second.extension.empty())
+		if (StringUtils::Utf8ToPath(finalName).extension().empty() && !it->second.extension.empty())
 		{
 			finalName += it->second.extension;
 		}
-		const std::filesystem::path newDisk = oldDisk.parent_path() / finalName;
+		const std::filesystem::path newDisk = oldDisk.parent_path() / StringUtils::Utf8ToPath(finalName);
 		if (std::filesystem::exists(newDisk, ec))
 		{
 			if (outError) *outError = "An asset with that name already exists.";
@@ -628,8 +628,8 @@ namespace HEIN
 		// Preserve the exact same AssetID so AssetRef references survive renames intact.
 		m_byLowerVirtualPath.erase(CanonicalLookupKey(it->second.virtualPath));
 		it->second.virtualPath = MakeVirtualPath(newDisk);
-		it->second.fileName = newDisk.filename().string();
-		it->second.extension = newDisk.extension().string();
+		it->second.fileName = StringUtils::PathToUtf8(newDisk.filename());
+		it->second.extension = StringUtils::PathToUtf8(newDisk.extension());
 		it->second.type = ClassifyAssetType(it->second.virtualPath, it->second.extension);
 		m_byLowerVirtualPath[CanonicalLookupKey(it->second.virtualPath)] = id;
 		SaveRegistryIndex();

@@ -113,6 +113,15 @@ namespace HEIN
 		out.enableFilmGrain    = a.enableFilmGrain || b.enableFilmGrain;
 		out.filmGrainIntensity = LerpScalar(a.enableFilmGrain ? a.filmGrainIntensity : 0.0f, b.enableFilmGrain ? b.filmGrainIntensity : 0.0f, t);
 
+		out.enableFXAA           = a.enableFXAA || b.enableFXAA;
+		out.fxaaSubpix           = LerpScalar(a.enableFXAA ? a.fxaaSubpix : 0.0f, b.enableFXAA ? b.fxaaSubpix : 0.0f, t);
+		out.fxaaEdgeThreshold    = LerpScalar(a.fxaaEdgeThreshold, b.fxaaEdgeThreshold, t);
+		out.fxaaEdgeThresholdMin = LerpScalar(a.fxaaEdgeThresholdMin, b.fxaaEdgeThresholdMin, t);
+
+		out.enableTAA             = a.enableTAA || b.enableTAA;
+		out.taaBlendFactor        = LerpScalar(a.enableTAA ? a.taaBlendFactor : 0.0f, b.enableTAA ? b.taaBlendFactor : 0.0f, t);
+		out.taaVarianceClampGamma = LerpScalar(a.taaVarianceClampGamma, b.taaVarianceClampGamma, t);
+
 		return out;
 	}
 
@@ -275,6 +284,35 @@ namespace HEIN
 			enableFilmGrain        = true;
 			filmGrainIntensity     = 0.06f;
 			break;
+
+		case PostProcessPreset::SoulRealm:
+			tonemapMode               = static_cast<int>(TonemapMode::ACESFilmic);
+			enablePostProcess         = true;
+			enableWhiteBalance        = true;
+			temperature               = -72.0f;
+			tint                      = -8.0f;
+			enableColorGrading        = true;
+			postExposure              = -0.14f;
+			contrast                  = 1.12f;
+			saturation                = 0.52f;
+			colorFilter               = { 0.52f, 0.82f, 1.32f };
+			enableSplitToning         = true;
+			shadowTint                = { 0.08f, 0.22f, 0.52f };
+			highlightTint             = { 0.45f, 0.88f, 1.00f };
+			splitBalance              = -0.15f;
+			enableBloom               = true;
+			bloomThreshold            = 0.85f;
+			bloomIntensity            = 0.48f;
+			bloomTint                 = { 0.42f, 0.82f, 1.00f };
+			enableVignette            = true;
+			vignetteSmoothness        = 0.62f;
+			vignetteIntensity         = 0.46f;
+			vignetteColor             = { 0.02f, 0.14f, 0.34f };
+			enableChromaticAberration = true;
+			chromaticAberration       = 0.0045f;
+			enableRadialBlur          = false;
+			radialBlurStrength        = 0.0f;
+			break;
 		}
 	}
 
@@ -352,6 +390,15 @@ namespace HEIN
 
 		j["EnableFilmGrain"]    = enableFilmGrain;
 		j["FilmGrainIntensity"] = filmGrainIntensity;
+
+		j["EnableFXAA"]           = enableFXAA;
+		j["FXAASubpix"]           = fxaaSubpix;
+		j["FXAAEdgeThreshold"]    = fxaaEdgeThreshold;
+		j["FXAAEdgeThresholdMin"] = fxaaEdgeThresholdMin;
+
+		j["EnableTAA"]             = enableTAA;
+		j["TAABlendFactor"]        = taaBlendFactor;
+		j["TAAVarianceClampGamma"] = taaVarianceClampGamma;
 
 		return j;
 	}
@@ -440,6 +487,15 @@ namespace HEIN
 
 		if (j.contains("EnableFilmGrain"))    enableFilmGrain    = j["EnableFilmGrain"].get<bool>();
 		if (j.contains("FilmGrainIntensity")) filmGrainIntensity = j["FilmGrainIntensity"].get<float>();
+
+		if (j.contains("EnableFXAA"))           enableFXAA           = j["EnableFXAA"].get<bool>();
+		if (j.contains("FXAASubpix"))           fxaaSubpix           = j["FXAASubpix"].get<float>();
+		if (j.contains("FXAAEdgeThreshold"))    fxaaEdgeThreshold    = j["FXAAEdgeThreshold"].get<float>();
+		if (j.contains("FXAAEdgeThresholdMin")) fxaaEdgeThresholdMin = j["FXAAEdgeThresholdMin"].get<float>();
+
+		if (j.contains("EnableTAA"))             enableTAA             = j["EnableTAA"].get<bool>();
+		if (j.contains("TAABlendFactor"))        taaBlendFactor        = j["TAABlendFactor"].get<float>();
+		if (j.contains("TAAVarianceClampGamma")) taaVarianceClampGamma = j["TAAVarianceClampGamma"].get<float>();
 	}
 
 	bool PostProcessSettings::SaveToFile(const std::string& filePath) const
@@ -527,13 +583,24 @@ namespace HEIN
 		return effective;
 	}
 
+	bool PostProcessVolumeComponent::ShouldEvaluateForViewer(ActorID activeViewerID) const noexcept
+	{
+		if (!m_owner || !m_owner->IsActive()) return false;
+		if (m_activationScope == PostProcessActivationScope::ActiveViewerOnly)
+		{
+			return (activeViewerID != INVALID_ACTOR_ID && m_owner->GetID() == activeViewerID);
+		}
+		return true;
+	}
+
 	float PostProcessVolumeComponent::ComputeSpatialWeight(const DirectX::SimpleMath::Vector3& cameraPos) const
 	{
 		if (!m_owner || !m_owner->IsActive()) return 0.0f;
 
 		float masterW = std::clamp(m_blendWeight, 0.0f, 1.0f);
 		if (masterW <= 0.0001f) return 0.0f;
-		if (m_isGlobal) return masterW;
+		// Actor-bound scopes (ActorActive / ActiveViewerOnly) apply scene-wide whenever their actor condition passes.
+		if (m_activationScope != PostProcessActivationScope::Spatial || m_isGlobal) return masterW;
 
 		float signedDistOutside = 0.0f;
 		bool evaluatedCollider  = false;
@@ -587,23 +654,32 @@ namespace HEIN
 	nlohmann::json PostProcessVolumeComponent::Serialize()
 	{
 		nlohmann::json data;
-		data["IsGlobal"]      = m_isGlobal;
-		data["Priority"]      = m_priority;
-		data["BlendRadius"]   = m_blendRadius;
-		data["BlendDistance"] = m_blendDistance;
-		data["BlendWeight"]   = m_blendWeight;
-		data["Settings"]      = m_settings.ToJson();
+		data["ActivationScope"] = static_cast<int>(m_activationScope);
+		data["OverrideGlobal"]  = m_overrideGlobal;
+		data["IsGlobal"]        = m_isGlobal;
+		data["Priority"]        = m_priority;
+		data["BlendRadius"]     = m_blendRadius;
+		data["BlendDistance"]   = m_blendDistance;
+		data["BlendWeight"]     = m_blendWeight;
+		data["Settings"]        = m_settings.ToJson();
 		return data;
 	}
 
 	void PostProcessVolumeComponent::Deserialize(const nlohmann::json& data)
 	{
-		if (data.contains("IsGlobal"))      m_isGlobal      = data["IsGlobal"].get<bool>();
-		if (data.contains("Priority"))      m_priority      = data["Priority"].get<int>();
-		if (data.contains("BlendRadius"))   m_blendRadius   = data["BlendRadius"].get<float>();
-		if (data.contains("BlendDistance")) m_blendDistance = data["BlendDistance"].get<float>();
-		if (data.contains("BlendWeight"))   m_blendWeight   = data["BlendWeight"].get<float>();
-		if (data.contains("Settings"))      m_settings.FromJson(data["Settings"]);
+		if (data.contains("ActivationScope"))
+		{
+			int rawScope = data["ActivationScope"].get<int>();
+			rawScope = std::clamp(rawScope, 0, static_cast<int>(PostProcessActivationScope::ActiveViewerOnly));
+			m_activationScope = static_cast<PostProcessActivationScope>(rawScope);
+		}
+		if (data.contains("OverrideGlobal")) m_overrideGlobal = data["OverrideGlobal"].get<bool>();
+		if (data.contains("IsGlobal"))       m_isGlobal       = data["IsGlobal"].get<bool>();
+		if (data.contains("Priority"))       m_priority       = data["Priority"].get<int>();
+		if (data.contains("BlendRadius"))    m_blendRadius    = data["BlendRadius"].get<float>();
+		if (data.contains("BlendDistance"))  m_blendDistance  = data["BlendDistance"].get<float>();
+		if (data.contains("BlendWeight"))    m_blendWeight    = data["BlendWeight"].get<float>();
+		if (data.contains("Settings"))       m_settings.FromJson(data["Settings"]);
 	}
 
 	void PostProcessVolumeComponent::DrawSettingsEditorGUI(PostProcessSettings& settings, const char* idScope)
@@ -668,6 +744,8 @@ namespace HEIN
 		ImGui::SameLine();
 		if (ImGui::Button("Noir Contrast", ImVec2(btnW, 24.0f)))
 			settings.ApplyPreset(PostProcessPreset::HighContrastNoir);
+		if (ImGui::Button("Soul Realm", ImVec2(-1.0f, 24.0f)))
+			settings.ApplyPreset(PostProcessPreset::SoulRealm);
 
 		static char s_profileFileName[128] = "CustomLook.json";
 		ImGui::SetNextItemWidth(availW * 0.48f);
@@ -895,6 +973,23 @@ namespace HEIN
 			{
 				ImGui::SliderFloat("Film Grain Intensity", &settings.filmGrainIntensity, 0.0f, 0.25f, "%.3f");
 			}
+
+			ImGui::Separator();
+			ImGui::Checkbox("Enable Temporal Anti-Aliasing (TAA)", &settings.enableTAA);
+			if (settings.enableTAA)
+			{
+				ImGui::SliderFloat("TAA History Weight", &settings.taaBlendFactor, 0.50f, 0.96f, "%.2f");
+				ImGui::SliderFloat("TAA Variance Clamp Gamma", &settings.taaVarianceClampGamma, 0.75f, 2.0f, "%.2f");
+			}
+
+			ImGui::Separator();
+			ImGui::Checkbox("Enable Anti-Aliasing (Tone-Weighted FXAA)", &settings.enableFXAA);
+			if (settings.enableFXAA)
+			{
+				ImGui::SliderFloat("FXAA Subpixel Smoothing", &settings.fxaaSubpix, 0.0f, 1.0f, "%.2f");
+				ImGui::SliderFloat("FXAA Edge Threshold", &settings.fxaaEdgeThreshold, 0.063f, 0.333f, "%.3f");
+				ImGui::SliderFloat("FXAA Dark Threshold", &settings.fxaaEdgeThresholdMin, 0.015f, 0.083f, "%.3f");
+			}
 		}
 
 		ImGui::PopID();
@@ -909,16 +1004,34 @@ namespace HEIN
 #if HEIN_WITH_EDITOR
 		if (ImGui::CollapsingHeader("PostProcessVolumeComponent", ImGuiTreeNodeFlags_DefaultOpen))
 		{
-			ImGui::TextColored(ImVec4(0.45f, 0.85f, 1.0f, 1.0f), "Spatial Volume Blending (Unreal / Unity Style):");
-			ImGui::Checkbox("Is Global (Unbound Whole Scene)", &m_isGlobal);
+			ImGui::TextColored(ImVec4(0.45f, 0.85f, 1.0f, 1.0f), "Volume Scope & Priority Override:");
+			const char* scopeLabels[] = {
+				"Spatial (Global / Local Zone)",
+				"Actor Active (Follows Owner Active)",
+				"Active Viewer Only (Controlled Actor)"
+			};
+			int scopeIdx = static_cast<int>(m_activationScope);
+			if (ImGui::Combo("Activation Scope", &scopeIdx, scopeLabels, IM_ARRAYSIZE(scopeLabels)))
+			{
+				m_activationScope = static_cast<PostProcessActivationScope>(scopeIdx);
+			}
+			ImGui::Checkbox("Override Global Volume (Exclusive)", &m_overrideGlobal);
+			if (ImGui::IsItemHovered())
+			{
+				ImGui::SetTooltip("When active, suppresses lower-priority / Global volumes (zero extra GPU passes).");
+			}
 			ImGui::InputInt("Volume Priority", &m_priority);
 			ImGui::SliderFloat("Master Blend Weight", &m_blendWeight, 0.0f, 1.0f, "%.2f");
 
-			if (!m_isGlobal)
+			if (m_activationScope == PostProcessActivationScope::Spatial)
 			{
-				ImGui::SliderFloat("Inner Sphere Radius", &m_blendRadius, 1.0f, 500.0f, "%.1f m");
-				ImGui::SliderFloat("Outer Falloff Distance", &m_blendDistance, 0.5f, 200.0f, "%.1f m");
-				ImGui::TextDisabled("(Tip: Add an AABB or Sphere Collider to use exact box/sphere bounds)");
+				ImGui::Checkbox("Is Global (Unbound Whole Scene)", &m_isGlobal);
+				if (!m_isGlobal)
+				{
+					ImGui::SliderFloat("Inner Sphere Radius", &m_blendRadius, 1.0f, 500.0f, "%.1f m");
+					ImGui::SliderFloat("Outer Falloff Distance", &m_blendDistance, 0.5f, 200.0f, "%.1f m");
+					ImGui::TextDisabled("(Tip: Add an AABB or Sphere Collider to use exact box/sphere bounds)");
+				}
 			}
 
 			if (ImGui::Button("Test Combat Impact Pulse", ImVec2(-1.0f, 24.0f)))

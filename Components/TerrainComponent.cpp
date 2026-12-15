@@ -1390,11 +1390,63 @@ bool HEIN::TerrainComponent::InitializeBuffer(ID3D11Device* device)
 		}
 	}
 
+	// Upload height + surface normal map as a GPU R32G32B32A32F SRV for GPU-driven foliage & terrain queries.
+	UploadHeightNormalTexture(device);
+
 	// Release temporary colormap CPU buffer now that all vertex colors are baked into GPU buffers
 	m_colorMap.clear();
 	m_colorMap.shrink_to_fit();
 
 	return true;
+}
+
+void HEIN::TerrainComponent::UploadHeightNormalTexture(ID3D11Device* device)
+{
+	m_heightNormalTex.Reset();
+	m_heightNormalSRV.Reset();
+	m_minLocalHeight = 0.0f;
+	m_maxLocalHeight = 0.0f;
+
+	if (device == nullptr || m_terrainWidth <= 1 || m_terrainHeight <= 1 || m_heightMap.empty())
+	{
+		return;
+	}
+
+	const size_t pixelCount = static_cast<size_t>(m_terrainWidth) * static_cast<size_t>(m_terrainHeight);
+	if (m_heightMap.size() < pixelCount) return;
+
+	std::vector<DirectX::XMFLOAT4> pixels(pixelCount);
+	float minH = m_heightMap[0].y * m_heightScale;
+	float maxH = minH;
+
+	for (size_t i = 0; i < pixelCount; ++i)
+	{
+		const float h = m_heightMap[i].y * m_heightScale;
+		if (h < minH) minH = h;
+		if (h > maxH) maxH = h;
+		pixels[i] = DirectX::XMFLOAT4(h, m_heightMap[i].nx, m_heightMap[i].ny, m_heightMap[i].nz);
+	}
+	m_minLocalHeight = minH;
+	m_maxLocalHeight = maxH;
+
+	D3D11_TEXTURE2D_DESC texDesc = {};
+	texDesc.Width = static_cast<UINT>(m_terrainWidth);
+	texDesc.Height = static_cast<UINT>(m_terrainHeight);
+	texDesc.MipLevels = 1;
+	texDesc.ArraySize = 1;
+	texDesc.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+	texDesc.SampleDesc.Count = 1;
+	texDesc.Usage = D3D11_USAGE_IMMUTABLE;
+	texDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+
+	D3D11_SUBRESOURCE_DATA subData = {};
+	subData.pSysMem = pixels.data();
+	subData.SysMemPitch = static_cast<UINT>(m_terrainWidth * sizeof(DirectX::XMFLOAT4));
+
+	if (SUCCEEDED(device->CreateTexture2D(&texDesc, &subData, m_heightNormalTex.ReleaseAndGetAddressOf())))
+	{
+		device->CreateShaderResourceView(m_heightNormalTex.Get(), nullptr, m_heightNormalSRV.ReleaseAndGetAddressOf());
+	}
 }
 
 bool HEIN::TerrainComponent::LoadColorMap(const wchar_t* filename)

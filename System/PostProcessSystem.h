@@ -1,9 +1,11 @@
 #pragma once
 
+#include "Common/EngineTypes.h"
 #include "Common/OffscreenRenderTarget.h"
 #include "Components/PostProcessVolumeComponent.h"
 #include "SimpleMath.h"
 #include <d3d11.h>
+#include <vector>
 #include <wrl/client.h>
 
 struct GameContext;
@@ -17,8 +19,15 @@ class PostProcessSystem
 public:
     void Initialize(ID3D11Device* device);
     void Release();
-    PostProcessSettings EvaluateVolumes(ActorManager& actorManager, const DirectX::SimpleMath::Vector3& cameraPos);
+    PostProcessSettings EvaluateVolumes(ActorManager& actorManager, const DirectX::SimpleMath::Vector3& cameraPos, ActorID activeViewerID = INVALID_ACTOR_ID);
     void BeginHDRPass(ID3D11Device* device, ID3D11DeviceContext* context, OffscreenRenderTarget& hdrTarget, int width, int height, const float clearColor[4]);
+    DirectX::SimpleMath::Matrix ComputeJitteredProjection(
+        GameContext& gameContext,
+        const OffscreenRenderTarget& hdrTarget,
+        const DirectX::SimpleMath::Matrix& view,
+        const DirectX::SimpleMath::Matrix& proj,
+        const D3D11_VIEWPORT& viewport
+    );
     void ExecutePostProcess(GameContext& gameContext, OffscreenRenderTarget& hdrSource, ID3D11RenderTargetView* destRTV, const D3D11_VIEWPORT& destViewport, const DirectX::SimpleMath::Matrix& view, const DirectX::SimpleMath::Matrix& proj);
     void DrawStudioPanelGUI(GameContext& gameContext, ActorManager& actorManager);
     OffscreenRenderTarget& GetSceneHDRTarget() noexcept { return m_sceneHDRTarget; }
@@ -36,13 +45,40 @@ public:
     void Update(float deltaTime);
 
 private:
+    struct TAAViewportHistory
+    {
+        OffscreenRenderTarget history[2];
+        uint32_t readIdx = 0u;
+        uint32_t frameIndex = 0u;
+        DirectX::SimpleMath::Matrix prevViewProj = DirectX::SimpleMath::Matrix::Identity;
+        int lastWidth = 0;
+        int lastHeight = 0;
+        bool valid = false;
+
+        void Release()
+        {
+            history[0].Release();
+            history[1].Release();
+            readIdx = 0u;
+            frameIndex = 0u;
+            prevViewProj = DirectX::SimpleMath::Matrix::Identity;
+            lastWidth = 0;
+            lastHeight = 0;
+            valid = false;
+        }
+    };
+
+    TAAViewportHistory& ResolveTAAHistory(const OffscreenRenderTarget& hdrTarget);
+
     ID3D11Device* m_cachedDevice = nullptr;
     Microsoft::WRL::ComPtr<ID3D11VertexShader> m_fullscreenVS;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> m_bloomPS;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> m_uberPS;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> m_volumetricFogPS;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> m_taaPS;
     Microsoft::WRL::ComPtr<ID3D11Buffer> m_cbBloom;
     Microsoft::WRL::ComPtr<ID3D11Buffer> m_cbUber;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> m_cbTAA;
     Microsoft::WRL::ComPtr<ID3D11SamplerState> m_linearClampSampler;
     Microsoft::WRL::ComPtr<ID3D11SamplerState> m_pointClampSampler;
     Microsoft::WRL::ComPtr<ID3D11RasterizerState> m_fullscreenRS;
@@ -56,6 +92,9 @@ private:
     OffscreenRenderTarget m_bloomDownMips[4];
     OffscreenRenderTarget m_bloomUpMips[3];
     OffscreenRenderTarget m_volumetricFogTarget;
+    TAAViewportHistory m_sceneTaaHistory;
+    TAAViewportHistory m_gameTaaHistory;
+    TAAViewportHistory m_standaloneTaaHistory;
     PostProcessSettings m_defaultSettings;
     PostProcessSettings m_evaluatedSettings;
 
@@ -67,6 +106,7 @@ private:
 
     float m_runtimeOverrideWeight = 0.0f;
     PostProcessSettings m_runtimeOverrideSettings;
+    std::vector<PostProcessVolumeComponent*> m_scratchVolumes;
 };
 
 } // namespace HEIN

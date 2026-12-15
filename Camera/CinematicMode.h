@@ -119,7 +119,8 @@ namespace HEIN
 		void GenerateActorRevealTrack(
 			const std::string& trackName,
 			const DirectX::SimpleMath::Vector3& targetPos,
-			const DirectX::SimpleMath::Vector3& viewerPos
+			const DirectX::SimpleMath::Vector3& viewerPos,
+			float targetHeight = 18.0f
 		);
 		void GenerateOrbitTrack(
 			const std::string& trackName,

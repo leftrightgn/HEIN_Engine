@@ -133,6 +133,11 @@ namespace HEIN
 
 		Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_texture2;
 
+		Microsoft::WRL::ComPtr<ID3D11Texture2D> m_heightNormalTex;
+		Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_heightNormalSRV;
+		float m_minLocalHeight = 0.0f;
+		float m_maxLocalHeight = 0.0f;
+
 
 		float m_texutreTiling = DEFAULT_TEXTURE_TILING;
 
@@ -206,6 +211,15 @@ namespace HEIN
 		int GetTerrainHeight() const { return m_terrainHeight; }
 		float GetHeightScale() const { return m_heightScale; }
 		const std::vector<HeightMapType>& GetHeightMap() const { return m_heightMap; }
+		const std::wstring& GetColorMapFilename() const { return m_colorMapFilename; }
+		const std::wstring& GetAlphaMapFilename() const { return m_alphaMapFilename; }
+		ID3D11ShaderResourceView* GetAlphaTextureSRV() const { return m_alphaTexture.Get(); }
+		ID3D11ShaderResourceView* GetHeightNormalSRV() const { return m_heightNormalSRV.Get(); }
+		ID3D11ShaderResourceView* GetDiffuseTextureSRV() const { return m_texture.Get(); }
+		ID3D11ShaderResourceView* GetSecondaryTextureSRV() const { return m_texture2.Get(); }
+		float GetTextureTiling() const { return m_texutreTiling; }
+		float GetMinLocalHeight() const { return m_minLocalHeight; }
+		float GetMaxLocalHeight() const { return m_maxLocalHeight; }
 
 	private:
 
@@ -213,6 +227,7 @@ namespace HEIN
 		bool LoadRawHeightMap(const wchar_t* filename);
 		bool CalculateNormals();
 		bool InitializeBuffer(ID3D11Device* device);
+		void UploadHeightNormalTexture(ID3D11Device* device);
 		bool LoadColorMap(const wchar_t* filename);
 
 	};

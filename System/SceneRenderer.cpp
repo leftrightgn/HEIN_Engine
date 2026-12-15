@@ -325,12 +325,18 @@ namespace HEIN
 			const int targetH = std::max(1, static_cast<int>(desc.viewport.Height));
 			desc.postProcessSystem->BeginHDRPass(device, context, *desc.hdrTarget, targetW, targetH, desc.clearColor);
 
+			// Apply Halton(2, 3) sub-pixel projection jitter for Z-Prepass & Main 3D Pass when TAA is active.
+			// Keep desc.proj unjittered for TAA reprojection, SSAO, volumetric fog, and 2D/Debug overlays.
+			const DirectX::SimpleMath::Matrix renderProj = desc.postProcessSystem->ComputeJitteredProjection(
+				gameContext, *desc.hdrTarget, desc.view, desc.proj, desc.viewport
+			);
+
 			// Depth Pre-Pass (Z-Prepass): populate depth buffer with null pixel shader
 			ID3D11DepthStencilView* hdrDSV = desc.hdrTarget->GetDepthStencilView();
 			ID3D11RenderTargetView* nullRTV = nullptr;
 			context->OMSetRenderTargets(1, &nullRTV, hdrDSV);
 			context->OMSetDepthStencilState(desc.postProcessSystem->GetDepthPrepassDSS(), 0);
-			desc.actorManager->DrawDepthPrePass(gameContext, desc.view, desc.proj);
+			desc.actorManager->DrawDepthPrePass(gameContext, desc.view, renderProj);
 			if (profileMain) g_gpuPassTimer.Mark(context, 4);
 
 			// Main 3D HDR Pass with read-only depth testing
@@ -339,7 +345,7 @@ namespace HEIN
 			context->OMSetDepthStencilState(desc.postProcessSystem->GetDepthEqualReadOnlyDSS(), 0);
 
 			BindShadowResources(context, desc.shadowSystem);
-			RenderForwardSceneGeometry(gameContext, *desc.actorManager, desc.skybox, desc.view, desc.proj);
+			RenderForwardSceneGeometry(gameContext, *desc.actorManager, desc.skybox, desc.view, renderProj);
 			if (profileMain) g_gpuPassTimer.Mark(context, 5);
 
 			if (desc.clearOutputRTVBeforePostProcess)

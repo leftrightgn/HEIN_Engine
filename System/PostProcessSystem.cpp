@@ -22,6 +22,29 @@
 
 namespace HEIN
 {
+	struct alignas(16) CB_TAAPass
+	{
+		DirectX::XMMATRIX InvCurrViewProj;
+		DirectX::XMMATRIX PrevViewProj;
+		DirectX::SimpleMath::Vector4 TexelAndParams;
+		DirectX::SimpleMath::Vector4 FlagsAndPad;
+	};
+	static_assert(sizeof(CB_TAAPass) % 16 == 0, "CB_TAAPass must be 16-byte aligned.");
+
+	static float EvaluateHalton(uint32_t index, uint32_t base)
+	{
+		float result = 0.0f;
+		float f = 1.0f / static_cast<float>(base);
+		uint32_t i = index;
+		while (i > 0u)
+		{
+			result += f * static_cast<float>(i % base);
+			i /= base;
+			f /= static_cast<float>(base);
+		}
+		return result;
+	}
+
 	struct alignas(16) CB_BloomPass
 		{
 			DirectX::SimpleMath::Vector2 TexelSize;
@@ -136,6 +159,11 @@ namespace HEIN
 			float SharpenStrength;
 			int   EnableFilmGrain;
 			float FilmGrainIntensity;
+			int   EnableFXAA;
+
+			float FXAASubpix;
+			float FXAAEdgeThreshold;
+			float FXAAEdgeThresholdMin;
 			float Padding0;
 		};
 
@@ -192,7 +220,7 @@ namespace HEIN
 	void PostProcessSystem::Initialize(ID3D11Device* device)
 	{
 		if (!device) return;
-		if (m_cachedDevice == device && m_fullscreenVS && m_bloomPS && m_uberPS && m_volumetricFogPS) return;
+		if (m_cachedDevice == device && m_fullscreenVS && m_bloomPS && m_uberPS && m_volumetricFogPS && m_taaPS) return;
 
 		Release();
 		m_cachedDevice = device;
@@ -221,6 +249,12 @@ namespace HEIN
 			device->CreatePixelShader(fogBytes.data(), fogBytes.size(), nullptr, m_volumetricFogPS.ReleaseAndGetAddressOf());
 		}
 
+		std::vector<uint8_t> taaBytes;
+		if (LoadOrCompileShaderBytecode(L"PostProcess_TAA_PS.cso", L"PostProcess_TAA_PS.hlsl", "main", "ps_5_0", taaBytes))
+		{
+			device->CreatePixelShader(taaBytes.data(), taaBytes.size(), nullptr, m_taaPS.ReleaseAndGetAddressOf());
+		}
+
 		// Constant Buffers
 		D3D11_BUFFER_DESC cbDesc = {};
 		cbDesc.Usage          = D3D11_USAGE_DYNAMIC;
@@ -232,6 +266,9 @@ namespace HEIN
 
 		cbDesc.ByteWidth = sizeof(CB_PostProcessUber);
 		device->CreateBuffer(&cbDesc, nullptr, m_cbUber.ReleaseAndGetAddressOf());
+
+		cbDesc.ByteWidth = sizeof(CB_TAAPass);
+		device->CreateBuffer(&cbDesc, nullptr, m_cbTAA.ReleaseAndGetAddressOf());
 
 		// Samplers
 		D3D11_SAMPLER_DESC sampDesc = {};
@@ -288,8 +325,10 @@ namespace HEIN
 		m_bloomPS.Reset();
 		m_uberPS.Reset();
 		m_volumetricFogPS.Reset();
+		m_taaPS.Reset();
 		m_cbBloom.Reset();
 		m_cbUber.Reset();
+		m_cbTAA.Reset();
 		m_linearClampSampler.Reset();
 		m_pointClampSampler.Reset();
 		m_fullscreenRS.Reset();
@@ -304,6 +343,9 @@ namespace HEIN
 		for (auto& m : m_bloomDownMips) m.Release();
 		for (auto& m : m_bloomUpMips)   m.Release();
 		m_volumetricFogTarget.Release();
+		m_sceneTaaHistory.Release();
+		m_gameTaaHistory.Release();
+		m_standaloneTaaHistory.Release();
 
 		m_cachedDevice = nullptr;
 	}
@@ -340,20 +382,42 @@ namespace HEIN
 		m_runtimeOverrideWeight = 0.0f;
 	}
 
-	PostProcessSettings PostProcessSystem::EvaluateVolumes(ActorManager& actorManager, const DirectX::SimpleMath::Vector3& cameraPos)
+	PostProcessSettings PostProcessSystem::EvaluateVolumes(ActorManager& actorManager, const DirectX::SimpleMath::Vector3& cameraPos, ActorID activeViewerID)
 	{
-		std::vector<PostProcessVolumeComponent*> volumes;
-		for (const auto& [id, actor] : actorManager.GetAllActors())
+		// Read from ActorManager's cached active-component bucket so only active actors owning a volume are visited.
+		const auto& activeVolumes = actorManager.GetActiveComponents<PostProcessVolumeComponent>();
+		m_scratchVolumes.clear();
+
+		// Find the highest-priority exclusive override volume first so a full-weight actor override can bypass global volumes.
+		const PostProcessVolumeComponent* bestOverride = nullptr;
+		float bestOverrideWeight = 0.0f;
+
+		for (PostProcessVolumeComponent* vol : activeVolumes)
 		{
-			if (!actor || !actor->IsActive()) continue;
-			if (auto* vol = actor->GetComponent<PostProcessVolumeComponent>())
+			if (!vol || !vol->ShouldEvaluateForViewer(activeViewerID)) continue;
+			const float w = vol->ComputeSpatialWeight(cameraPos);
+			if (w <= 0.0001f) continue;
+
+			if (vol->IsOverrideGlobal())
 			{
-				volumes.push_back(vol);
+				const bool isHigherPriority = !bestOverride
+					|| (vol->GetPriority() > bestOverride->GetPriority())
+					|| (vol->GetPriority() == bestOverride->GetPriority()
+						&& static_cast<int>(vol->GetActivationScope()) >= static_cast<int>(bestOverride->GetActivationScope()));
+				if (isHigherPriority)
+				{
+					bestOverride = vol;
+					bestOverrideWeight = w;
+				}
+			}
+			else
+			{
+				m_scratchVolumes.push_back(vol);
 			}
 		}
 
 		// Strictly component-driven unless a runtime look override is active: if neither exists, pass through unedited.
-		if (volumes.empty() && m_runtimeOverrideWeight <= 0.0001f)
+		if (bestOverride == nullptr && m_scratchVolumes.empty() && m_runtimeOverrideWeight <= 0.0001f)
 		{
 			PostProcessSettings passThrough;
 			passThrough.enablePostProcess = false;
@@ -361,32 +425,55 @@ namespace HEIN
 			return passThrough;
 		}
 
-		// Sort volumes by priority ascending so higher-priority volumes override lower-priority volumes
-		std::sort(volumes.begin(), volumes.end(), [](const PostProcessVolumeComponent* a, const PostProcessVolumeComponent* b) {
-			if (a->IsGlobal() != b->IsGlobal())
-			{
-				return a->IsGlobal(); // Global baseline volumes evaluate first when priorities match
-			}
-			return a->GetPriority() < b->GetPriority();
-		});
-
 		PostProcessSettings result;
 		result.enablePostProcess = false;
 		bool initialized = false;
 
-		for (const auto* vol : volumes)
+		// Fast-path exclusive overwrite: when an actor/override volume is active at full weight, skip Global/lower volumes completely.
+		if (bestOverride != nullptr && bestOverrideWeight >= 0.999f)
 		{
-			float w = vol->ComputeSpatialWeight(cameraPos);
-			if (w <= 0.0001f) continue;
+			result = bestOverride->GetEffectiveSettings();
+			initialized = true;
+		}
+		else
+		{
+			// Sort non-override volumes by priority ascending so higher-priority volumes layer on top of Global baseline.
+			std::sort(m_scratchVolumes.begin(), m_scratchVolumes.end(), [](const PostProcessVolumeComponent* a, const PostProcessVolumeComponent* b) {
+				if (a->IsGlobal() != b->IsGlobal())
+				{
+					return a->IsGlobal(); // Global baseline volumes evaluate first when priorities match
+				}
+				return a->GetPriority() < b->GetPriority();
+			});
 
-			if (!initialized)
+			for (const auto* vol : m_scratchVolumes)
 			{
-				result = vol->GetEffectiveSettings();
-				initialized = true;
+				const float w = vol->ComputeSpatialWeight(cameraPos);
+				if (w <= 0.0001f) continue;
+
+				if (!initialized)
+				{
+					result = vol->GetEffectiveSettings();
+					initialized = true;
+				}
+				else
+				{
+					result = PostProcessSettings::Lerp(result, vol->GetEffectiveSettings(), w);
+				}
 			}
-			else
+
+			// Partial-weight exclusive override blends cleanly from the baseline volume into the override look.
+			if (bestOverride != nullptr)
 			{
-				result = PostProcessSettings::Lerp(result, vol->GetEffectiveSettings(), w);
+				if (!initialized)
+				{
+					result = bestOverride->GetEffectiveSettings();
+					initialized = true;
+				}
+				else
+				{
+					result = PostProcessSettings::Lerp(result, bestOverride->GetEffectiveSettings(), bestOverrideWeight);
+				}
 			}
 		}
 
@@ -450,6 +537,47 @@ namespace HEIN
 		hdrTarget.Begin(context, clearColor);
 	}
 
+	PostProcessSystem::TAAViewportHistory& PostProcessSystem::ResolveTAAHistory(const OffscreenRenderTarget& hdrTarget)
+	{
+		if (&hdrTarget == &m_sceneHDRTarget) return m_sceneTaaHistory;
+		if (&hdrTarget == &m_gameHDRTarget) return m_gameTaaHistory;
+		return m_standaloneTaaHistory;
+	}
+
+	DirectX::SimpleMath::Matrix PostProcessSystem::ComputeJitteredProjection(
+		GameContext& gameContext,
+		const OffscreenRenderTarget& hdrTarget,
+		const DirectX::SimpleMath::Matrix& view,
+		const DirectX::SimpleMath::Matrix& proj,
+		const D3D11_VIEWPORT& viewport)
+	{
+		if (!m_taaPS || viewport.Width < 2.0f || viewport.Height < 2.0f) return proj;
+
+		DirectX::SimpleMath::Matrix invView = DirectX::SimpleMath::Matrix::Identity;
+		if (std::abs(view.Determinant()) > 1e-6f) invView = view.Invert();
+
+		PostProcessSettings settings;
+		settings.enablePostProcess = false;
+		if (gameContext.actorManager != nullptr)
+		{
+			settings = EvaluateVolumes(*gameContext.actorManager, invView.Translation(), gameContext.activeViewerActorID);
+		}
+		if (!settings.enablePostProcess || !settings.enableTAA) return proj;
+
+		const TAAViewportHistory& taa = ResolveTAAHistory(hdrTarget);
+		const uint32_t sampleIdx = (taa.frameIndex % 8u) + 1u;
+		const float jitterX = EvaluateHalton(sampleIdx, 2u) - 0.5f;
+		const float jitterY = EvaluateHalton(sampleIdx, 3u) - 0.5f;
+
+		DirectX::SimpleMath::Matrix jittered = proj;
+		const float ndcShiftX = (jitterX * 2.0f) / viewport.Width;
+		const float ndcShiftY = (jitterY * 2.0f) / viewport.Height;
+		const float projW = (std::abs(proj._34) > 1e-5f) ? proj._34 : -1.0f;
+		jittered._31 += ndcShiftX * projW;
+		jittered._32 += ndcShiftY * projW;
+		return jittered;
+	}
+
 	void PostProcessSystem::ExecutePostProcess(
 		GameContext& gameContext,
 		OffscreenRenderTarget& hdrSource,
@@ -483,7 +611,7 @@ namespace HEIN
 		settings.enablePostProcess = false;
 		if (gameContext.actorManager != nullptr)
 		{
-			settings = EvaluateVolumes(*gameContext.actorManager, cameraPos);
+			settings = EvaluateVolumes(*gameContext.actorManager, cameraPos, gameContext.activeViewerActorID);
 		}
 		else
 		{
@@ -505,6 +633,78 @@ namespace HEIN
 		{
 			ID3D11SamplerState* shadowCmp = gameContext.shadowSystem->GetShadowSampler();
 			context->PSSetSamplers(2, 1, &shadowCmp);
+		}
+
+		// ------------------------------------------------------------------
+		// TEMPORAL ANTI-ALIASING (TAA) RESOLVE IN LINEAR HDR SPACE
+		// Stabilizes sub-pixel geometric grass blades and highlights prior to Bloom & Tonemapping.
+		// ------------------------------------------------------------------
+		ID3D11ShaderResourceView* resolvedHdrSRV = hdrSource.GetShaderResourceView();
+		TAAViewportHistory& taaState = ResolveTAAHistory(hdrSource);
+		const DirectX::SimpleMath::Matrix currViewProj = view * proj;
+
+		if (settings.enablePostProcess && settings.enableTAA && m_taaPS && m_cbTAA && hdrSource.GetWidth() > 0 && hdrSource.GetHeight() > 0)
+		{
+			const int hdrW = hdrSource.GetWidth();
+			const int hdrH = hdrSource.GetHeight();
+			const bool sizeChanged = (taaState.lastWidth != hdrW || taaState.lastHeight != hdrH);
+			if (sizeChanged)
+			{
+				taaState.history[0].Resize(device, hdrW, hdrH, DXGI_FORMAT_R11G11B10_FLOAT, DXGI_FORMAT_UNKNOWN);
+				taaState.history[1].Resize(device, hdrW, hdrH, DXGI_FORMAT_R11G11B10_FLOAT, DXGI_FORMAT_UNKNOWN);
+				taaState.lastWidth = hdrW;
+				taaState.lastHeight = hdrH;
+				taaState.valid = false;
+			}
+
+			const uint32_t writeIdx = 1u - taaState.readIdx;
+			const float blackClear[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+			taaState.history[writeIdx].Begin(context, blackClear);
+
+			DirectX::SimpleMath::Matrix invCurrVP = DirectX::SimpleMath::Matrix::Identity;
+			if (std::abs(currViewProj.Determinant()) > 1e-6f) invCurrVP = currViewProj.Invert();
+
+			D3D11_MAPPED_SUBRESOURCE mappedTaa = {};
+			if (SUCCEEDED(context->Map(m_cbTAA.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mappedTaa)))
+			{
+				auto* cb = static_cast<CB_TAAPass*>(mappedTaa.pData);
+				cb->InvCurrViewProj = DirectX::XMMatrixTranspose(invCurrVP);
+				cb->PrevViewProj = DirectX::XMMatrixTranspose(taaState.prevViewProj);
+				cb->TexelAndParams = DirectX::SimpleMath::Vector4(
+					1.0f / static_cast<float>(hdrW),
+					1.0f / static_cast<float>(hdrH),
+					settings.taaBlendFactor,
+					settings.taaVarianceClampGamma
+				);
+				cb->FlagsAndPad = DirectX::SimpleMath::Vector4(taaState.valid ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f);
+				context->Unmap(m_cbTAA.Get(), 0);
+			}
+
+			context->PSSetShader(m_taaPS.Get(), nullptr, 0);
+			ID3D11Buffer* taaCBs[1] = { m_cbTAA.Get() };
+			context->PSSetConstantBuffers(0, 1, taaCBs);
+			ID3D11ShaderResourceView* taaSRVs[3] = {
+				hdrSource.GetShaderResourceView(),
+				taaState.history[taaState.readIdx].GetShaderResourceView(),
+				hdrSource.GetDepthShaderResourceView()
+			};
+			context->PSSetShaderResources(0, 3, taaSRVs);
+			context->Draw(3, 0);
+
+			ID3D11ShaderResourceView* nullTaaSRVs[3] = { nullptr, nullptr, nullptr };
+			context->PSSetShaderResources(0, 3, nullTaaSRVs);
+			taaState.history[writeIdx].End(context);
+
+			resolvedHdrSRV = taaState.history[writeIdx].GetShaderResourceView();
+			taaState.readIdx = writeIdx;
+			taaState.prevViewProj = currViewProj;
+			taaState.frameIndex++;
+			taaState.valid = true;
+		}
+		else
+		{
+			taaState.valid = false;
+			taaState.prevViewProj = currViewProj;
 		}
 
 		// ------------------------------------------------------------------
@@ -537,7 +737,7 @@ namespace HEIN
 			for (int i = 0; i < 4; ++i)
 			{
 				ID3D11ShaderResourceView* srcSRV = (i == 0)
-					? hdrSource.GetShaderResourceView()
+					? resolvedHdrSRV
 					: m_bloomDownMips[i - 1].GetShaderResourceView();
 				int srcW = (i == 0) ? hdrSource.GetWidth()  : m_bloomDownMips[i - 1].GetWidth();
 				int srcH = (i == 0) ? hdrSource.GetHeight() : m_bloomDownMips[i - 1].GetHeight();
@@ -730,7 +930,12 @@ namespace HEIN
 
 			cb->EnableFilmGrain    = settings.enableFilmGrain ? 1 : 0;
 			cb->FilmGrainIntensity = settings.filmGrainIntensity;
-			cb->Padding0           = 0.0f;
+			cb->EnableFXAA         = settings.enableFXAA ? 1 : 0;
+
+			cb->FXAASubpix           = settings.fxaaSubpix;
+			cb->FXAAEdgeThreshold    = settings.fxaaEdgeThreshold;
+			cb->FXAAEdgeThresholdMin = settings.fxaaEdgeThresholdMin;
+			cb->Padding0             = 0.0f;
 
 			context->Unmap(m_cbUber.Get(), 0);
 		}
@@ -791,7 +996,7 @@ namespace HEIN
 		context->PSSetConstantBuffers(0, 1, uberCBs);
 
 		ID3D11ShaderResourceView* uberSRVs[5] = {
-			hdrSource.GetShaderResourceView(),
+			resolvedHdrSRV,
 			hdrSource.GetDepthShaderResourceView(),
 			finalBloomSRV,
 			shadowSRV,
@@ -875,14 +1080,28 @@ namespace HEIN
 				PostProcessVolumeComponent* v = volumes[i];
 				Actor* owner = v->GetOwner();
 				std::string name = owner ? StringUtils::ToString(owner->GetTag()) : "Volume";
-				float liveWeight = v->ComputeSpatialWeight(camPos);
+				float liveWeight = v->ShouldEvaluateForViewer(gameContext.activeViewerActorID) ? v->ComputeSpatialWeight(camPos) : 0.0f;
 
 				ImGui::PushID(i);
 				bool isSelected = (s_selectedVolumeIdx == i);
+				const char* scopeTag = "Local";
+				if (v->GetActivationScope() == PostProcessActivationScope::ActorActive)
+				{
+					scopeTag = "Actor";
+				}
+				else if (v->GetActivationScope() == PostProcessActivationScope::ActiveViewerOnly)
+				{
+					scopeTag = "Viewer";
+				}
+				else if (v->IsGlobal())
+				{
+					scopeTag = "Global";
+				}
 				char labelBuf[256];
-				snprintf(labelBuf, sizeof(labelBuf), "%s [%s | Prio %d | Blend %.0f%%]",
+				snprintf(labelBuf, sizeof(labelBuf), "%s [%s%s | Prio %d | Blend %.0f%%]",
 					name.c_str(),
-					v->IsGlobal() ? "Global" : "Local",
+					scopeTag,
+					v->IsOverrideGlobal() ? " OVERRIDE" : "",
 					v->GetPriority(),
 					liveWeight * 100.0f);
 
@@ -926,18 +1145,33 @@ namespace HEIN
 		if (s_selectedVolumeIdx >= 0 && s_selectedVolumeIdx < static_cast<int>(volumes.size()))
 		{
 			PostProcessVolumeComponent* activeVol = volumes[s_selectedVolumeIdx];
-			bool isGlob = activeVol->IsGlobal();
-			if (ImGui::Checkbox("Is Global Volume", &isGlob)) activeVol->SetIsGlobal(isGlob);
+			const char* scopeLabels[] = {
+				"Spatial (Global / Local)",
+				"Actor Active",
+				"Active Viewer Only"
+			};
+			int scopeIdx = static_cast<int>(activeVol->GetActivationScope());
+			if (ImGui::Combo("Activation Scope", &scopeIdx, scopeLabels, IM_ARRAYSIZE(scopeLabels)))
+			{
+				activeVol->SetActivationScope(static_cast<PostProcessActivationScope>(scopeIdx));
+			}
+			bool overrideGlob = activeVol->IsOverrideGlobal();
+			if (ImGui::Checkbox("Override Global Volume", &overrideGlob)) activeVol->SetOverrideGlobal(overrideGlob);
 			int prio = activeVol->GetPriority();
 			if (ImGui::InputInt("Priority", &prio)) activeVol->SetPriority(prio);
 			float weight = activeVol->GetBlendWeight();
 			if (ImGui::SliderFloat("Master Weight", &weight, 0.0f, 1.0f)) activeVol->SetBlendWeight(weight);
-			if (!isGlob)
+			if (activeVol->GetActivationScope() == PostProcessActivationScope::Spatial)
 			{
-				float rad = activeVol->GetBlendRadius();
-				if (ImGui::SliderFloat("Inner Radius", &rad, 1.0f, 500.0f)) activeVol->SetBlendRadius(rad);
-				float dist = activeVol->GetBlendDistance();
-				if (ImGui::SliderFloat("Falloff Distance", &dist, 0.5f, 200.0f)) activeVol->SetBlendDistance(dist);
+				bool isGlob = activeVol->IsGlobal();
+				if (ImGui::Checkbox("Is Global Volume", &isGlob)) activeVol->SetIsGlobal(isGlob);
+				if (!isGlob)
+				{
+					float rad = activeVol->GetBlendRadius();
+					if (ImGui::SliderFloat("Inner Radius", &rad, 1.0f, 500.0f)) activeVol->SetBlendRadius(rad);
+					float dist = activeVol->GetBlendDistance();
+					if (ImGui::SliderFloat("Falloff Distance", &dist, 0.5f, 200.0f)) activeVol->SetBlendDistance(dist);
+				}
 			}
 			if (ImGui::Button("Trigger Impact Pulse Preview", ImVec2(-1.0f, 24.0f)))
 			{

@@ -122,6 +122,11 @@ cbuffer cbPostProcessUber : register(b0)
     float  SharpenStrength;
     int    EnableFilmGrain;
     float  FilmGrainIntensity;
+    int    EnableFXAA;
+
+    float  FXAASubpix;
+    float  FXAAEdgeThreshold;
+    float  FXAAEdgeThresholdMin;
     float  Padding0;
 };
 
@@ -508,6 +513,155 @@ float3 EvalExposureHeatMap(float lum)
     return (t < 0.33f) ? col01 : ((t < 0.66f) ? col12 : col23);
 }
 
+// Reversible Karis/Reinhard HDR compression so FXAA blends in perceptual space without HDR highlight halos.
+float3 CompressHDRForAA(float3 hdrColor)
+{
+    float3 clamped = max(hdrColor, 0.0f);
+    float peak = max(clamped.r, max(clamped.g, clamped.b));
+    return clamped / (1.0f + peak);
+}
+
+float3 ExpandHDRFromAA(float3 compressedColor)
+{
+    float peak = max(compressedColor.r, max(compressedColor.g, compressedColor.b));
+    return compressedColor / max(1.0f - peak, 0.001f);
+}
+
+float EvalPerceptualLuma(float3 compressedColor)
+{
+    return dot(compressedColor, float3(0.299f, 0.587f, 0.114f));
+}
+
+// Single-pass Tone-Weighted FXAA 3.11 hybrid: early-outs on flat pixels (5 taps), smooths jagged silhouettes and thin sub-pixel blades.
+float3 ApplyToneWeightedFXAA(float2 uv, float3 centerHDR)
+{
+    float3 cM = CompressHDRForAA(centerHDR);
+    float3 cN = CompressHDRForAA(SceneColorTex.SampleLevel(LinearClampSampler, uv + float2(0.0f, -InvViewportSize.y), 0).rgb);
+    float3 cS = CompressHDRForAA(SceneColorTex.SampleLevel(LinearClampSampler, uv + float2(0.0f,  InvViewportSize.y), 0).rgb);
+    float3 cW = CompressHDRForAA(SceneColorTex.SampleLevel(LinearClampSampler, uv + float2(-InvViewportSize.x, 0.0f), 0).rgb);
+    float3 cE = CompressHDRForAA(SceneColorTex.SampleLevel(LinearClampSampler, uv + float2( InvViewportSize.x, 0.0f), 0).rgb);
+
+    float lumaM = EvalPerceptualLuma(cM);
+    float lumaN = EvalPerceptualLuma(cN);
+    float lumaS = EvalPerceptualLuma(cS);
+    float lumaW = EvalPerceptualLuma(cW);
+    float lumaE = EvalPerceptualLuma(cE);
+
+    float lumaMin = min(lumaM, min(min(lumaN, lumaS), min(lumaW, lumaE)));
+    float lumaMax = max(lumaM, max(max(lumaN, lumaS), max(lumaW, lumaE)));
+    float lumaRange = lumaMax - lumaMin;
+
+    // Early skip on low-contrast interiors to keep GPU cost minimal without fxc early-return X4000 warnings.
+    float3 resultHDR = centerHDR;
+    [branch]
+    if (lumaRange >= max(FXAAEdgeThresholdMin, lumaMax * FXAAEdgeThreshold))
+    {
+        float lumaNW = EvalPerceptualLuma(CompressHDRForAA(SceneColorTex.SampleLevel(LinearClampSampler, uv + float2(-InvViewportSize.x, -InvViewportSize.y), 0).rgb));
+        float lumaNE = EvalPerceptualLuma(CompressHDRForAA(SceneColorTex.SampleLevel(LinearClampSampler, uv + float2( InvViewportSize.x, -InvViewportSize.y), 0).rgb));
+        float lumaSW = EvalPerceptualLuma(CompressHDRForAA(SceneColorTex.SampleLevel(LinearClampSampler, uv + float2(-InvViewportSize.x,  InvViewportSize.y), 0).rgb));
+        float lumaSE = EvalPerceptualLuma(CompressHDRForAA(SceneColorTex.SampleLevel(LinearClampSampler, uv + float2( InvViewportSize.x,  InvViewportSize.y), 0).rgb));
+
+        // Sub-pixel aliasing filter calms isolated 1-pixel grass tips and thin specular features.
+        float lumaLowPass = (2.0f * (lumaN + lumaS + lumaW + lumaE) + (lumaNW + lumaNE + lumaSW + lumaSE)) * (1.0f / 12.0f);
+        float subpixFactor = saturate(abs(lumaLowPass - lumaM) / max(lumaRange, 0.0001f));
+        float subpixSmooth = (-2.0f * subpixFactor + 3.0f) * subpixFactor * subpixFactor;
+        float subpixBlend = subpixSmooth * subpixSmooth * saturate(FXAASubpix);
+
+        // Determine whether the local contrast edge runs horizontally or vertically.
+        float edgeHorz = abs((lumaNW + lumaSW) - 2.0f * lumaW)
+                       + 2.0f * abs((lumaN + lumaS) - 2.0f * lumaM)
+                       + abs((lumaNE + lumaSE) - 2.0f * lumaE);
+        float edgeVert = abs((lumaNW + lumaNE) - 2.0f * lumaN)
+                       + 2.0f * abs((lumaW + lumaE) - 2.0f * lumaM)
+                       + abs((lumaSW + lumaSE) - 2.0f * lumaS);
+        bool isHorizontal = (edgeHorz >= edgeVert);
+
+        float luma1 = isHorizontal ? lumaN : lumaW;
+        float luma2 = isHorizontal ? lumaS : lumaE;
+        float grad1 = abs(luma1 - lumaM);
+        float grad2 = abs(luma2 - lumaM);
+
+        float stepLength = isHorizontal ? InvViewportSize.y : InvViewportSize.x;
+        float3 stepNeighborColor = isHorizontal ? cS : cE;
+        float lumaLocalAvg = 0.5f * (luma2 + lumaM);
+        if (grad1 >= grad2)
+        {
+            stepLength = -stepLength;
+            stepNeighborColor = isHorizontal ? cN : cW;
+            lumaLocalAvg = 0.5f * (luma1 + lumaM);
+        }
+
+        float gradScaled = 0.25f * max(grad1, grad2);
+
+        // Walk along both directions of the detected edge to estimate staircase span length.
+        float2 baseUV = uv;
+        if (isHorizontal)
+        {
+            baseUV.y += stepLength * 0.5f;
+        }
+        else
+        {
+            baseUV.x += stepLength * 0.5f;
+        }
+
+        float2 edgeOffset = isHorizontal ? float2(InvViewportSize.x, 0.0f) : float2(0.0f, InvViewportSize.y);
+        float2 uv1 = baseUV - edgeOffset;
+        float2 uv2 = baseUV + edgeOffset;
+        float lumaEnd1 = EvalPerceptualLuma(CompressHDRForAA(SceneColorTex.SampleLevel(LinearClampSampler, uv1, 0).rgb)) - lumaLocalAvg;
+        float lumaEnd2 = EvalPerceptualLuma(CompressHDRForAA(SceneColorTex.SampleLevel(LinearClampSampler, uv2, 0).rgb)) - lumaLocalAvg;
+
+        bool reached1 = abs(lumaEnd1) >= gradScaled;
+        bool reached2 = abs(lumaEnd2) >= gradScaled;
+        static const float kEdgeSteps[4] = { 1.0f, 1.5f, 2.0f, 4.0f };
+
+        [unroll]
+        for (int i = 0; i < 4; ++i)
+        {
+            if (reached1 && reached2)
+            {
+                break;
+            }
+            if (!reached1)
+            {
+                uv1 -= edgeOffset * kEdgeSteps[i];
+                lumaEnd1 = EvalPerceptualLuma(CompressHDRForAA(SceneColorTex.SampleLevel(LinearClampSampler, uv1, 0).rgb)) - lumaLocalAvg;
+                reached1 = abs(lumaEnd1) >= gradScaled;
+            }
+            if (!reached2)
+            {
+                uv2 += edgeOffset * kEdgeSteps[i];
+                lumaEnd2 = EvalPerceptualLuma(CompressHDRForAA(SceneColorTex.SampleLevel(LinearClampSampler, uv2, 0).rgb)) - lumaLocalAvg;
+                reached2 = abs(lumaEnd2) >= gradScaled;
+            }
+        }
+
+        float dist1 = isHorizontal ? (uv.x - uv1.x) : (uv.y - uv1.y);
+        float dist2 = isHorizontal ? (uv2.x - uv.x) : (uv2.y - uv.y);
+        bool isDir1Closer = (dist1 < dist2);
+        float distClosest = min(dist1, dist2);
+        float spanLength = max(dist1 + dist2, 1e-5f);
+
+        bool isCenterSmaller = (lumaM < lumaLocalAvg);
+        bool correctVariation = ((isDir1Closer ? lumaEnd1 : lumaEnd2) < 0.0f) != isCenterSmaller;
+        float edgeBlend = correctVariation ? saturate(0.5f - distClosest / spanLength) : 0.0f;
+
+        float3 blendedCompressed = cM;
+        if (edgeBlend >= subpixBlend * 0.5f)
+        {
+            blendedCompressed = lerp(cM, stepNeighborColor, edgeBlend);
+        }
+        else
+        {
+            float3 cardinalAvg = (cN + cS + cW + cE) * 0.25f;
+            blendedCompressed = lerp(cM, cardinalAvg, subpixBlend * 0.5f);
+        }
+
+        resultHDR = ExpandHDRFromAA(blendedCompressed);
+    }
+
+    return resultHDR;
+}
+
 float4 main(VSOutput input) : SV_TARGET
 {
     float2 uv       = input.TexCoord;
@@ -536,8 +690,14 @@ float4 main(VSOutput input) : SV_TARGET
         return float4(saturate(rawSceneHDR), 1.0f);
     }
 
-    // Sample Scene Color with optional Chromatic Aberration & Radial Impact Blur
+    // Sample Scene Color with optional Tone-Weighted FXAA, Chromatic Aberration & Radial Impact Blur
     float3 workingHDR = rawSceneHDR;
+
+    [branch]
+    if (EnableFXAA != 0)
+    {
+        workingHDR = ApplyToneWeightedFXAA(uv, workingHDR);
+    }
 
     [branch]
     if (EnableChromaticAberration != 0 && ChromaticAberration > 0.0001f)

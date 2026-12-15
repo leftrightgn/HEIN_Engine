@@ -1,5 +1,6 @@
 #pragma once
 #include "IComponent.h"
+#include "Assets/AssetTypes.h"
 #include "SimpleMath.h"
 #include "Common/json.hpp"
 #include <cstdint>
@@ -14,81 +15,72 @@ namespace HEIN
 {
 	class TerrainComponent;
 
-	// ==================================================================================
-	// ENUMERATIONS & DATA STRUCTURES
-	// ==================================================================================
-
 	/// <summary>
-	/// Foliage species/type enumeration used for indexing into arrays and determining shader logic.
+	/// Four distinct procedural grass blade species inspired by Ghost of Tsushima fields.
 	/// </summary>
-	enum class FoliageType : uint32_t
+	enum class GrassSpecies : uint32_t
 	{
-		Grass = 0,
-		Flower = 1,
-		Tree = 2,
-		Count = 3
+		Meadow = 0,        // Lush emerald mid-height curved meadow blade
+		TallPampas = 1,    // Tall sweeping Susuki pampas reed with feathered sunlit plume
+		GoldenWild = 2,    // Warm autumn golden-ochre wild grass
+		LowGroundcover = 3,// Short broad ground-hugging carpet tuft
+		Count = 4
 	};
 
 	/// <summary>
-	/// Ultra-compact foliage instance representation (24 bytes per instance).
-	/// Maximizes memory efficiency so tens of thousands of instances occupy minimal memory footprint.
+	/// Compact 20-byte per-blade grass instance layout shared identically between
+	/// binary disk storage, CPU arrays, and GPU StructuredBuffers.
 	/// </summary>
-	struct FoliageInstanceData
+	struct GrassBladeInstance
 	{
-		DirectX::SimpleMath::Vector3 worldPos{}; // 12 bytes: World-space position
-		float rotation = 0.0f;                   // 4 bytes: Yaw angle in radians for variation
-		float scale = 1.0f;                      // 4 bytes: Uniform scale multiplier
-		uint32_t type = 0;                       // 4 bytes: Identifier (0 = Grass, 1 = Flower, 2 = Tree)
+		DirectX::XMFLOAT3 worldPos{ 0.0f, 0.0f, 0.0f }; // 12 bytes: World-space blade root position
+		uint32_t packedTransform = 0;                    // 4 bytes: bits 0..11 yaw, 12..19 heightScale, 20..25 widthScale, 26..31 lean
+		uint32_t packedSurface = 0;                      // 4 bytes: bits 0..9 normalX, 10..19 normalZ, 20..29 bladeHash, 30..31 speciesId
+	};
+	static_assert(sizeof(GrassBladeInstance) == 20, "GrassBladeInstance must remain 20 bytes to match HLSL StructuredBuffer layout.");
+
+	/// <summary>
+	/// Lightweight 12-byte vertex layout for procedural pointed-tip grass blade LOD meshes.
+	/// </summary>
+	struct GrassBladeVertex
+	{
+		float side;    // -1.0 left edge, 0.0 pointed tip, +1.0 right edge
+		float heightT; // 0.0 root -> 1.0 tip
+		float texU;    // 0.0 left -> 0.5 tip -> 1.0 right
 	};
 
 	/// <summary>
-	/// Vertex structure for foliage cards and procedural meshes.
-	/// Passed to the GPU via the static mesh buffer (Slot 0).
+	/// Spatial world-space chunk partitioning blades into contiguous GPU buffer ranges
+	/// for fast coarse CPU frustum/distance culling before per-blade GPU compute culling.
 	/// </summary>
-	struct FoliageVertex
+	struct GrassChunk
 	{
-		DirectX::XMFLOAT3 position;
-		DirectX::XMFLOAT3 normal;
-		DirectX::XMFLOAT2 texCoord;
-		float windWeight; // 0.0 at base/root (stiff), 1.0 at blade/leaf tip (full sway)
-		DirectX::XMFLOAT4 color;
+		DirectX::BoundingBox worldBounds;
+		uint32_t startIndex = 0;
+		uint32_t bladeCount = 0;
+		bool visibleThisFrame = false;
 	};
 
 	/// <summary>
-	/// Spatial partition cell. Contains instances localized to a specific chunk of the world.
-	/// Utilized to perform rapid frustum culling, sending only visible instances to the GPU.
+	/// Editable, serializable visual & shape profile for each procedural grass species.
 	/// </summary>
-	struct FoliageCell
+	struct GrassSpeciesProfile
 	{
-		// The world-space bounding box used for camera frustum culling tests.
-		DirectX::BoundingBox boundingBox;
-
-		// Instance data arrays isolated to this specific spatial grid cell.
-		std::vector<FoliageInstanceData> instances[static_cast<size_t>(FoliageType::Count)];
-
-		// Dedicated dynamic GPU buffers for streaming this cell's data to the graphics card.
-		Microsoft::WRL::ComPtr<ID3D11Buffer> instanceBuffers[static_cast<size_t>(FoliageType::Count)];
-		uint32_t instanceBufferCapacities[static_cast<size_t>(FoliageType::Count)] = {};
-
-		// Flags indicating whether the CPU instance array has changed and requires a GPU buffer update.
-		bool bufferDirty[static_cast<size_t>(FoliageType::Count)] = { true, true, true };
-
-		// Default constructor initializes an "inside-out" box so the first added instance expands it correctly.
-		FoliageCell()
-		{
-			boundingBox.Center = DirectX::SimpleMath::Vector3::Zero;
-			boundingBox.Extents = DirectX::SimpleMath::Vector3(-1.0f, -1.0f, -1.0f);
-		}
+		DirectX::SimpleMath::Vector4 rootColor = DirectX::SimpleMath::Vector4(0.09f, 0.24f, 0.07f, 1.0f);
+		DirectX::SimpleMath::Vector4 midColor = DirectX::SimpleMath::Vector4(0.24f, 0.52f, 0.12f, 1.0f);
+		DirectX::SimpleMath::Vector4 tipColor = DirectX::SimpleMath::Vector4(0.56f, 0.74f, 0.22f, 1.0f);
+		DirectX::SimpleMath::Vector4 accentColor = DirectX::SimpleMath::Vector4(0.95f, 0.86f, 0.48f, 1.0f);
+		float heightMultiplier = 1.0f;
+		float widthMultiplier = 1.0f;
+		float bendMultiplier = 1.0f;
+		float sssMultiplier = 1.0f;
 	};
 
-	// ==================================================================================
-	// FOLIAGE COMPONENT
-	// ==================================================================================
-
 	/// <summary>
-	/// Memory-efficient Instanced Foliage System with real-time Editor Brush,
-	/// stylized wind swaying via scrolling noise, terrain color map integration,
-	/// and spatial grid partitioning for high-performance frustum culling.
+	/// High-performance Chunked + GPU-Driven Multi-Species Procedural Grass System:
+	/// binary v3 storage, 2-level spatial chunk + GPU compute culling, 2-tier indirect LOD,
+	/// 4 Ghost of Tsushima grass species, Voronoi clumping, arc-preserving dual-layer wind,
+	/// opaque Early-Z shading, live height sculpting, and generic actor trampling.
 	/// </summary>
 	class FoliageComponent : public IComponent
 	{
@@ -96,97 +88,202 @@ namespace HEIN
 		enum class BrushMode
 		{
 			Paint = 0,
-			Erase = 1
+			Erase = 1,
+			HeightSculpt = 2,
+			SpeciesPaint = 3
 		};
 
-		// Modifiable grass shape parameters exported to the shader.
-		float m_maxGrassHeight = 3.0f;
-		float m_maxGrassWidth = 0.9f;
-		float m_tilt = 8.0f;
-		float m_bend = 0.45f;
+		enum class PlacementMode
+		{
+			BakedBinary = 0,
+			ProceduralGpuTiles = 1
+		};
+
+		enum class GrassPreset
+		{
+			EmeraldMeadow = 0,
+			GoldenPampas = 1,
+			SilverTwilight = 2
+		};
+
+		static constexpr uint32_t kSpeciesCount = static_cast<uint32_t>(GrassSpecies::Count);
+
+		// Top-level modifiable blade shape parameters exported live to the vertex shader.
+		float m_maxGrassHeight = 2.6f;
+		float m_globalHeightScale = 1.0f;
+		float m_maxGrassWidth = 0.26f;
+		float m_restTiltRadians = 0.40f;
+		float m_bend = 0.55f;
 
 	private:
-		// Shaders & D3D11 Pipeline Resources
+		static constexpr uint32_t kLodCount = 3;
+		static constexpr uint32_t kTelemetryRingCount = 2;
+		static constexpr uint32_t kTrailResolution = 512u;
+		static constexpr uint32_t kMaxTrailInteractors = 128u;
+		static constexpr float kSpatialCellSize = 8.0f;
+
+		// D3D11 Shaders & Pipeline States
+		Microsoft::WRL::ComPtr<ID3D11ComputeShader> m_cullShader;
+		Microsoft::WRL::ComPtr<ID3D11ComputeShader> m_placeShader;
+		Microsoft::WRL::ComPtr<ID3D11ComputeShader> m_trailUpdateShader;
 		Microsoft::WRL::ComPtr<ID3D11VertexShader> m_vertexShader;
+		Microsoft::WRL::ComPtr<ID3D11VertexShader> m_shadowVertexShader;
 		Microsoft::WRL::ComPtr<ID3D11PixelShader> m_pixelShader;
 		Microsoft::WRL::ComPtr<ID3D11InputLayout> m_inputLayout;
 
+		Microsoft::WRL::ComPtr<ID3D11Buffer> m_cullConstantBuffer;
+		Microsoft::WRL::ComPtr<ID3D11Buffer> m_placeConstantBuffer;
+		Microsoft::WRL::ComPtr<ID3D11Buffer> m_trailConstantBuffer;
+		Microsoft::WRL::ComPtr<ID3D11Buffer> m_shadowConstantBuffer;
 		Microsoft::WRL::ComPtr<ID3D11Buffer> m_perFrameBuffer;
 		Microsoft::WRL::ComPtr<ID3D11Buffer> m_settingsBuffer;
 
 		Microsoft::WRL::ComPtr<ID3D11SamplerState> m_samplerWrap;
 		Microsoft::WRL::ComPtr<ID3D11SamplerState> m_samplerClamp;
+		Microsoft::WRL::ComPtr<ID3D11SamplerState> m_samplerPointWrap;
 		Microsoft::WRL::ComPtr<ID3D11SamplerState> m_shadowSampler;
 		Microsoft::WRL::ComPtr<ID3D11RasterizerState> m_rasterizerState;
 		Microsoft::WRL::ComPtr<ID3D11DepthStencilState> m_depthStencilState;
 
-		// Shared static meshes (geometry) per foliage type. Reused by all instances.
-		Microsoft::WRL::ComPtr<ID3D11Buffer> m_meshVB[static_cast<size_t>(FoliageType::Count)];
-		Microsoft::WRL::ComPtr<ID3D11Buffer> m_meshIB[static_cast<size_t>(FoliageType::Count)];
-		uint32_t m_vertexCount[static_cast<size_t>(FoliageType::Count)] = {};
-		uint32_t m_indexCount[static_cast<size_t>(FoliageType::Count)] = {};
+		// 3-Tier Procedural Pointed-Tip Blade Meshes (LOD0: 5-seg near, LOD1: 3-seg mid, LOD2: 1-seg far)
+		Microsoft::WRL::ComPtr<ID3D11Buffer> m_lodMeshVB[kLodCount];
+		Microsoft::WRL::ComPtr<ID3D11Buffer> m_lodMeshIB[kLodCount];
+		uint32_t m_lodIndexCount[kLodCount] = {};
 
-		// Spatial Grid Map mapping 64-bit coordinate hashes to specific foliage cells.
-		std::unordered_map<uint64_t, std::unique_ptr<FoliageCell>> m_cells;
+		// GPU-Driven Chunked / Procedural Tile Instance & Indirect Culling Buffers
+		Microsoft::WRL::ComPtr<ID3D11Buffer> m_allBladesBuffer;
+		Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_allBladesSRV;
+		Microsoft::WRL::ComPtr<ID3D11Buffer> m_proceduralBladesBuffer;
+		Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_proceduralBladesSRV;
+		Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> m_proceduralBladesUAV;
+		Microsoft::WRL::ComPtr<ID3D11Buffer> m_proceduralCounterBuffer;
+		Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> m_proceduralCounterUAV;
+		Microsoft::WRL::ComPtr<ID3D11Buffer> m_lodVisibleBuffer[kLodCount];
+		Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_lodVisibleSRV[kLodCount];
+		Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> m_lodVisibleUAV[kLodCount];
+		Microsoft::WRL::ComPtr<ID3D11Buffer> m_lodIndirectArgs[kLodCount];
+		uint32_t m_gpuBladeCapacity = 0;
+		uint32_t m_lodVisibleCapacity = 0;
+		uint32_t m_proceduralPoolCapacity = 0;
+		bool m_gpuBufferDirty = true;
+		bool m_chunksDirty = true;
 
-		// Temporary holding array utilized during JSON deserialization before the Terrain is fully loaded.
-		std::vector<FoliageInstanceData> m_tempLoadedInstances;
+#if HEIN_WITH_EDITOR
+		Microsoft::WRL::ComPtr<ID3D11Buffer> m_telemetryStaging[kTelemetryRingCount];
+		uint32_t m_telemetryWriteSlot = 0;
+		bool m_telemetryPending[kTelemetryRingCount] = {};
+		uint32_t m_lastVisibleLod0Count = 0;
+		uint32_t m_lastVisibleLod1Count = 0;
+		uint32_t m_lastVisibleLod2Count = 0;
+		uint32_t m_lastVisibleChunkCount = 0;
+		uint32_t m_lastVisibleChunkBladeCount = 0;
+		bool m_showChunkBounds = false;
+#endif
 
-		// Textures & SRVs
-		Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_foliageSRV;
-		Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_noiseSRV;
+		// CPU Master Blade Storage + Spatial Chunks + Editor Spacing Spatial Hash
+		std::vector<GrassBladeInstance> m_blades;
+		std::vector<GrassChunk> m_chunks;
+		float m_chunkSize = 128.0f;
+		std::unordered_map<uint64_t, std::vector<uint32_t>> m_spatialGrid;
+		bool m_spatialGridDirty = true;
+
+		// Textures & SRVs (Procedural wind noise, pre-baked Voronoi clump map, persistent trail clipmap, terrain color map)
+		Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_windNoiseSRV;
+		Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_clumpMapSRV;
 		Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_colorMapSRV;
-		Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_defaultAtlasSRV;
-		Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_grassMaskSRV;
+		std::wstring m_loadedColorMapPath;
 
-		std::vector<unsigned char> m_grassMaskData;
-		int m_maskWidth = 0;
-		int m_maskHeight = 0;
-		bool m_grassGenerated = false;
+		// Persistent World-Space Deformation Trail Clipmap (Ping-Pong 512x512 R16G16B16A16F)
+		Microsoft::WRL::ComPtr<ID3D11Texture2D> m_trailTex[2];
+		Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_trailSRV[2];
+		Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> m_trailUAV[2];
+		Microsoft::WRL::ComPtr<ID3D11Buffer> m_interactorBuffer;
+		Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_interactorSRV;
+		uint32_t m_trailReadIdx = 0u;
+		float m_trailOriginX = 0.0f;
+		float m_trailOriginZ = 0.0f;
+		float m_trailWorldSize = 64.0f;
+		float m_trailRecoveryRate = 1.25f;
+		float m_trailMaxVerticalDist = 3.5f;
+		float m_pendingTrailDeltaTime = 0.0f;
+		bool m_enablePersistentTrail = true;
+		bool m_trailInitialized = false;
 
-		std::wstring m_foliageTexturePath;
-		std::wstring m_noiseTexturePath;
-		std::wstring m_colorMapTexturePath;
-		std::wstring m_grassMaskTexturePath;
-		std::string m_foliageDataPath = "Resources/Data/FoliageData.json";
+		// Binary Data Storage (connected to AssetRegistry / Content Browser + legacy JSON migration)
+		AssetID m_foliageAssetID = INVALID_ASSET_ID;
 		std::string m_binaryDataPath = "Resources/Data/FoliageData.bin";
+		std::string m_legacyJsonPath = "Resources/Data/FoliageData.json";
+		std::string m_targetTerrainActorName;
+		char m_newAssetNameBuf[128] = "SceneFoliageData.bin";
+		bool m_needsNormalBakeFromTerrain = false;
 
-		// Wind & Animation Controls (Stylized Wind Breezing via scrolling noise)
-		DirectX::SimpleMath::Vector2 m_windDirection = DirectX::SimpleMath::Vector2(1.0f, 0.35f);
-		float m_windSpeed = 1.5f;
-		float m_windStrength = 0.35f;
-		float m_noiseScale = 0.05f;
+		// Blade Wind-Response Animation Controls (Global/Local Wind is authored via WindZoneComponent)
+		float m_secondaryTipCurl = 0.35f;
 		float m_timeAccumulator = 0.0f;
 
-		// Color & Stylization Palette
-		DirectX::SimpleMath::Vector4 m_grassRootColor = DirectX::SimpleMath::Vector4(0.08f, 0.22f, 0.06f, 1.0f);
-		DirectX::SimpleMath::Vector4 m_grassTipColor = DirectX::SimpleMath::Vector4(0.55f, 0.82f, 0.20f, 1.0f);
-		DirectX::SimpleMath::Vector4 m_flowerColor = DirectX::SimpleMath::Vector4(0.95f, 0.28f, 0.38f, 1.0f);
-		DirectX::SimpleMath::Vector4 m_leafColor = DirectX::SimpleMath::Vector4(0.18f, 0.58f, 0.15f, 1.0f);
-		DirectX::SimpleMath::Vector4 m_barkColor = DirectX::SimpleMath::Vector4(0.35f, 0.22f, 0.12f, 1.0f);
-		float m_alphaCutoff = 0.35f;
+		// 4 Grass Species Profiles & Painterly Shading Settings
+		GrassSpeciesProfile m_species[kSpeciesCount];
+		float m_clumpScale = 0.10f;
+		float m_clumpStrength = 0.65f;
+		float m_clumpColorStrength = 0.32f;
+		DirectX::SimpleMath::Vector4 m_sssColor = DirectX::SimpleMath::Vector4(0.88f, 0.96f, 0.42f, 0.65f);
+		DirectX::SimpleMath::Vector4 m_specularColor = DirectX::SimpleMath::Vector4(1.0f, 0.96f, 0.84f, 0.28f);
+		float m_aoDarkness = 0.52f;
+		float m_aoPower = 1.05f;
+		float m_terrainNormalBlend = 0.68f;
+		float m_colorMapBlend = 0.40f;
+		float m_terrainSplatBlend = 0.55f;
+		float m_shadowDarkness = 0.48f;
+		float m_viewThickenStrength = 0.70f;
 		bool m_useColorMap = true;
-		bool m_useTexture = true;
+		bool m_castShadows = false;
+		bool m_hasShadowInputReady = false;
+		ID3D11ShaderResourceView* m_lastShadowBladesSRV = nullptr;
 
-		// Editor Brush Settings
+		// Hierarchical Chunk / GPU Procedural Tile Culling & 3-Tier Distance LOD Settings
+		PlacementMode m_placementMode = PlacementMode::BakedBinary;
+		float m_proceduralTileSize = 16.0f;
+		int m_proceduralNearGridDim = 32;
+		float m_roadExclusionThreshold = 0.35f;
+		int m_maxProceduralBlades = 262144;
+		bool m_enableFrustumCulling = true;
+		bool m_cullToMainCamera = true;
+		bool m_freezeFrustum = false;
+		DirectX::SimpleMath::Vector4 m_frozenPlanes[6] = {};
+		DirectX::SimpleMath::Vector3 m_frozenCameraPos = DirectX::SimpleMath::Vector3::Zero;
+		float m_lod0Distance = 35.0f;
+		float m_lodSwitchDistance = 140.0f;
+		float m_thinStartDistance = 280.0f;
+		float m_maxRenderDistance = 900.0f;
+		float m_minFarDensity = 0.28f;
+		float m_farWidthBoost = 1.65f;
+		float m_farFilterStart = 30.0f;
+		float m_farNormalConvergence = 0.85f;
+		float m_minPixelWidth = 1.15f;
+
+		// Editor Brush, Height Sculpt & Procedural Scatter Settings
 		bool m_brushActive = true;
 		BrushMode m_brushMode = BrushMode::Paint;
-		int m_selectedTypeIndex = 0; // Active brush foliage category (Grass, Flower, or Tree)
-		float m_brushRadius = 5.0f;
-		int m_brushDensity = 12;
-		float m_minSpacing = 0.35f;
-		float m_minScale = 0.8f;
-		float m_maxScale = 1.25f;
+		int m_brushSpeciesSelection = 4; // 0..3 = specific species, 4 = Mixed Natural Blend
+		bool m_sculptRaise = true;
+		float m_sculptTargetScale = 2.0f;
+		float m_sculptSpeed = 0.45f;
+		float m_brushRadius = 15.0f;
+		int m_brushDensity = 36;
+		float m_minSpacing = 0.25f;
+		float m_minScale = 0.80f;
+		float m_maxScale = 1.35f;
+		float m_maxSlopeDegrees = 65.0f;
+		int m_proceduralTargetCount = 150000;
 		bool m_randomYaw = true;
-		bool m_alignToNormal = true;
-		bool m_eraseSelectedOnly = false;
 		float m_paintCooldown = 0.0f;
+		int m_inspectorEditSpeciesIdx = 0;
 
-		bool m_enableFrustumCulling = true;
-		bool m_freezeFrustum = false;
-		DirectX::BoundingFrustum m_frozenFrustum;
-
-		// Cached camera & viewport from Draw to calculate raycasting in editor
+		// Cached Terrain & Separate Scene View Camera State for Editor Raycasting
+		TerrainComponent* m_cachedTerrain = nullptr;
+		DirectX::SimpleMath::Matrix m_sceneViewMatrix = DirectX::SimpleMath::Matrix::Identity;
+		DirectX::SimpleMath::Matrix m_sceneProjMatrix = DirectX::SimpleMath::Matrix::Identity;
+		bool m_hasSceneViewMatrices = false;
 		DirectX::SimpleMath::Matrix m_cachedView = DirectX::SimpleMath::Matrix::Identity;
 		DirectX::SimpleMath::Matrix m_cachedProj = DirectX::SimpleMath::Matrix::Identity;
 		D3D11_VIEWPORT m_cachedViewport = {};
@@ -211,42 +308,67 @@ namespace HEIN
 			const DirectX::SimpleMath::Matrix& view,
 			const DirectX::SimpleMath::Matrix& proj
 		) override;
+		void DrawShadow(
+			GameContext& gameContext,
+			const DirectX::SimpleMath::Matrix& lightViewProj
+		) override;
 
 		void OnInspectorGUI(GameContext& gameContext) override;
 		nlohmann::json Serialize() override;
 		void Deserialize(const nlohmann::json& data) override;
 		void InitializeAfterDeserialize(GameContext& gameContext) override;
 
-		// Manual Placement & Management API
-		void AddInstance(FoliageType type, const DirectX::SimpleMath::Vector3& position, float rotation, float scale, TerrainComponent* terrain);
-		void ClearType(FoliageType type);
+		// Grass Blade Management API
+		void AddGrassBlade(
+			const DirectX::SimpleMath::Vector3& position,
+			float yawRadians,
+			float heightScale,
+			float widthScale,
+			float stiffnessLean,
+			const DirectX::SimpleMath::Vector3& terrainNormal,
+			GrassSpecies species = GrassSpecies::Meadow
+		);
 		void ClearAll();
-		size_t GetInstanceCount(FoliageType type) const;
-		size_t GetTotalInstanceCount() const;
+		size_t GetBladeCount() const { return m_blades.size(); }
+		size_t GetChunkCount() const { return m_chunks.size(); }
+		void ApplyVisualPreset(GrassPreset preset);
+		void MixSpeciesAcrossField();
 
-		// Data Storage API (Separate JSON & Binary fallback)
-		bool SaveInstancesToJson(const std::string& path);
-		bool LoadInstancesFromJson(const std::string& path);
+		// Binary Data Storage API (with Legacy JSON / v1 / v2 Migration)
 		bool SaveInstancesToBinary(const std::string& path);
 		bool LoadInstancesFromBinary(const std::string& path);
+		bool ImportLegacyJson(const std::string& path);
 		std::string ResolveDataPath(const std::string& path, bool forWriting) const;
-		std::string ResolveBinaryPath(const std::string& path, bool forWriting) const;
-		const std::string& GetFoliageDataPath() const { return m_foliageDataPath; }
-		void SetFoliageDataPath(const std::string& path) { m_foliageDataPath = path; }
 		const std::string& GetBinaryDataPath() const { return m_binaryDataPath; }
 		void SetBinaryDataPath(const std::string& path) { m_binaryDataPath = path; }
 
+		// Procedural Multi-Species Field Population
+		void GenerateProceduralField(TerrainComponent* terrain, int targetBladeCount);
+
 	private:
+		void InitDefaultSpeciesProfiles();
 		bool InitializeResources(ID3D11Device* device);
-		void BuildFoliageMeshes(ID3D11Device* device);
-		void BuildDefaultAtlas(ID3D11Device* device);
+		void BuildBladeLodMeshes(ID3D11Device* device);
+		void BuildProceduralWindTexture(ID3D11Device* device);
+		void BuildVoronoiClumpTexture(ID3D11Device* device);
+		void UpdatePersistentTrail(
+			ID3D11DeviceContext* context,
+			GameContext& gameContext,
+			const DirectX::SimpleMath::Vector3& focusPos
+		);
+		void SyncTerrainColorMap(ID3D11Device* device, TerrainComponent* terrain);
+		void RebuildSpatialChunks();
+		void EnsureLodVisibleBuffers(ID3D11Device* device, uint32_t requiredCapacity);
+		void EnsureProceduralGpuBuffers(ID3D11Device* device, uint32_t requiredCapacity);
+		void UploadBladeBufferToGPU(ID3D11Device* device);
 		bool LoadTexture(ID3D11Device* device, const std::wstring& path, Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>& outSrv);
 
-		// Spatial Grid Processing Methods
-		uint64_t GetTerrainAlignedCellKey(const DirectX::SimpleMath::Vector3& worldPos, TerrainComponent* terrain) const;
-		void UpdateCellBuffers(ID3D11Device* device, ID3D11DeviceContext* context, FoliageCell* cell);
+		// Editor Spatial Grid Helpers
+		uint64_t ComputeSpatialKey(float worldX, float worldZ) const;
+		void EnsureSpatialGridBuilt();
+		bool HasNearbyBladeWithinSpacing(float worldX, float worldZ, float minSpacingSq);
 
-		// Terrain Interaction Methods
+		// Terrain Query Helpers
 		TerrainComponent* FindTerrain(GameContext& gameContext);
 		bool RaycastTerrain(
 			TerrainComponent* terrain,
@@ -270,9 +392,11 @@ namespace HEIN
 			DirectX::SimpleMath::Vector3& outNormal
 		);
 
-		// Editor Painting Methods
-		void HandleEditorPainting(GameContext& gameContext, TerrainComponent* terrain, const DirectX::SimpleMath::Vector3& hitPos);
+		// Editor Painting, Sculpting & Species Repainting Helpers
+		GrassSpecies PickNaturalSpeciesForPosition(float worldX, float worldZ, float randVal) const;
 		void PaintInstances(TerrainComponent* terrain, const DirectX::SimpleMath::Vector3& center);
 		void EraseInstances(const DirectX::SimpleMath::Vector3& center);
+		void SculptHeightInstances(const DirectX::SimpleMath::Vector3& center);
+		void RepaintSpeciesInstances(const DirectX::SimpleMath::Vector3& center);
 	};
 }

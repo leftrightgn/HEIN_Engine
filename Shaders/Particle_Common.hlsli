@@ -25,6 +25,7 @@ cbuffer cbParticleFrame : register(b0)
     float4 ImageUVParams;   // xy = UVScale, zw = UVScrollSpeed
     float4 ImageFlipParams; // x = FlipbookCols, y = FlipbookRows, z = FlipbookCycles, w = Reserved
     matrix AnchorWorld;     // World transform of the actor to which the particle is attached
+    float4 WindForce;       // xyz = shared WindFieldSystem acceleration, w = slot wind influence
 };
 // 96-byte (6 x float4) GPU Particle Seed stored in StructuredBuffer<GPUParticleSeed> : register(t1)
 struct GPUParticleSeed

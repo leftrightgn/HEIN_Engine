@@ -45,8 +45,8 @@ namespace HEIN
 		}
 		else if (!inOutVirtualPath.empty())
 		{
-			const std::filesystem::path p(inOutVirtualPath);
-			displayText = std::string("[") + AssetTypeToShortBadge(filterType) + "] " + p.filename().string();
+			const std::filesystem::path p = StringUtils::Utf8ToPath(inOutVirtualPath);
+			displayText = std::string("[") + AssetTypeToShortBadge(filterType) + "] " + StringUtils::PathToUtf8(p.filename());
 		}
 
 		const float clearBtnW = 24.0f;
