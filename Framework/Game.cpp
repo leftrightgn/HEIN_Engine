@@ -6,8 +6,7 @@
 #include "Game.h"
 #include "Factory/ComponentFactory.h"
 #include "Message/Messenger.h"
-#include "Components/UIButtonComponent.h"
-#include "Components/GaugeComponent.h"
+#include "Components/UIComponent.h"
 #include "Components/ParticleComponent.h"
 #include "Camera/CameraController.h"
 #include "System/AudioSystem.h"
@@ -86,8 +85,7 @@ Game::~Game()
 
     m_debugCollisionRenderer.ReleaseGPUResources();
     m_sharedSpriteBatch.reset();
-    HEIN::UIButtonComponent::ReleaseStaticGPUResources();
-    HEIN::GaugeComponent::ReleaseStaticGPUResources();
+    HEIN::UIComponent::ReleaseStaticGPUResources();
     HEIN::ParticleComponent::ReleaseStaticGPUResources();
     FlushDeviceCleanupCallbacks();
     HEIN::Messenger::DestroyInstance();
@@ -217,7 +215,7 @@ void Game::Update(DX::StepTimer const& timer)
     m_gameContext->mouseState = mouse ;
     m_gameContext->keyboardState = keyboard;
     m_gameContext->gameViewport = m_deviceResources->GetScreenViewport();
-    HEIN::UIButtonComponent::SetActiveUIViewport(m_gameContext->gameViewport);
+    HEIN::UIComponent::SetActiveUIViewport(m_gameContext->gameViewport);
     if (HEIN::Messenger* messenger = HEIN::Messenger::GetInstance())
     {
         messenger->Update(elapsedTime);
@@ -546,8 +544,7 @@ void Game::OnDeviceLost()
     }
     m_sharedSpriteBatch.reset();
     m_debugCollisionRenderer.ReleaseGPUResources();
-    HEIN::UIButtonComponent::ReleaseStaticGPUResources();
-    HEIN::GaugeComponent::ReleaseStaticGPUResources();
+    HEIN::UIComponent::ReleaseStaticGPUResources();
     HEIN::ParticleComponent::ReleaseStaticGPUResources();
     FlushDeviceCleanupCallbacks();
 }

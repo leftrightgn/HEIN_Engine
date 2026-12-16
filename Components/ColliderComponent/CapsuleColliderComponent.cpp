@@ -75,14 +75,7 @@ void HEIN::CapsuleColliderComponent::Draw(
 
 	const float effectiveRadius = GetEffectiveRadius();
 	const float effectiveHeight = GetEffectiveHeight();
-	const bool effectiveEnabled = m_isEnabled && (!m_runtimeModifier.hasOverride || m_runtimeModifier.enabled);
-	DirectX::SimpleMath::Color debugColor = effectiveEnabled
-		? DirectX::SimpleMath::Color(DirectX::Colors::Red)
-		: DirectX::SimpleMath::Color(DirectX::Colors::Gray);
-	if (m_isCollidingThisFrame)
-	{
-		debugColor = DirectX::Colors::Yellow;
-	}
+	const DirectX::SimpleMath::Color debugColor = ResolveDebugColor(gameContext);
 
 	gameContext.debugCollisionRenderer->QueueLine(
 		m_worldTopCenter + (m_worldrightDir * effectiveRadius),

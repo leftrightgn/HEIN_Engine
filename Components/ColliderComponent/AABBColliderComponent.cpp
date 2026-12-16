@@ -78,11 +78,7 @@ void HEIN::AABBColliderComponent::Draw(
 
     SyncColliderState();
 
-    DirectX::SimpleMath::Color debugColor = DirectX::SimpleMath::Color(DirectX::Colors::Red);
-    if (m_isTrigger)
-    {
-        debugColor = DirectX::Colors::Yellow;
-    }
+    const DirectX::SimpleMath::Color debugColor = ResolveDebugColor(gameContext);
 
     gameContext.debugCollisionRenderer->QueueAABB(m_worldAABB, debugColor);
 }

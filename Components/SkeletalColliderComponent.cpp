@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "Components/SkeletalColliderComponent.h"
+#include "Components/ColliderComponent/ColliderComponent.h"
 #include "Common/IBonePoseProvider.h"
 #include "Common/StringUtils.h"
 #include "Assets/AssetRegistry.h"
@@ -335,26 +336,38 @@ void SkeletalColliderComponent::Draw(
 {
 	if (!gameContext.showColliders || gameContext.debugCollisionRenderer == nullptr) return;
 
+	ColliderDebugVisualState ownerOverride = ColliderDebugVisualState::Active;
+	const bool hasOwnerOverride = ColliderComponent::ResolveOwnerDebugVisualState(GetOwner(), ownerOverride);
+
 	for (size_t i = 0; i < m_entries.size(); ++i)
 	{
 		const BoneColliderEntry& entry = m_entries[i];
 		if (!entry.worldValid) continue;
 
 		const bool effectiveEnabled = entry.enabled && (!entry.runtimeModifier.hasOverride || entry.runtimeModifier.enabled);
-		DirectX::SimpleMath::Color debugColor = effectiveEnabled
-			? DirectX::SimpleMath::Color(DirectX::Colors::Red)
-			: DirectX::SimpleMath::Color(DirectX::Colors::Gray);
+		ColliderDebugVisualState state = ColliderDebugVisualState::Active;
+		if (!effectiveEnabled || (hasOwnerOverride && ownerOverride == ColliderDebugVisualState::Disabled))
+		{
+			state = ColliderDebugVisualState::Disabled;
+		}
+		else if (hasOwnerOverride && ownerOverride == ColliderDebugVisualState::Invincible)
+		{
+			state = ColliderDebugVisualState::Invincible;
+		}
+		else if (entry.isCollidingThisFrame)
+		{
+			state = ColliderDebugVisualState::Colliding;
+		}
+		else if (entry.isTrigger)
+		{
+			state = ColliderDebugVisualState::Trigger;
+		}
 
+		bool isSelected = false;
 #if HEIN_WITH_EDITOR
-		if (effectiveEnabled && HEIN::g_ActiveGizmoTarget == this && static_cast<int>(i) == m_selectedEntryIndex)
-		{
-			debugColor = DirectX::Colors::Cyan;
-		}
+		isSelected = (HEIN::g_ActiveGizmoTarget == this && static_cast<int>(i) == m_selectedEntryIndex);
 #endif
-		if (entry.isCollidingThisFrame)
-		{
-			debugColor = DirectX::Colors::Yellow;
-		}
+		const DirectX::SimpleMath::Color debugColor = gameContext.debugCollisionRenderer->ResolveColliderColor(state, isSelected);
 
 		if (entry.shape == ColliderShape::Sphere)
 		{

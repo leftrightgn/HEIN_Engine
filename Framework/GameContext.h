@@ -27,14 +27,16 @@ namespace HEIN
 	class ActorManager;
 	class AssetRegistry;
 	class PostProcessSystem;
+	class WindFieldSystem;
 	class MemoryProfiler;
 }
 
 enum class EditorViewportLayout
 {
-	SceneViewOnly = 0, // Editing view: Debug/Editor Camera + Colliders + Frustums + ImGuizmo (NO Game HUD!)
-	GameViewOnly  = 1, // Player view: Main Gameplay Camera + Game HUD + Scene Transitions (NO Colliders/Gizmos!)
-	SplitSideBySide = 2 // Unity-style Split View: Left half = Scene View, Right half = Game View
+	SceneViewOnly = 0,   // Editing view: Debug/Editor Camera + Colliders + Frustums + ImGuizmo (NO Game HUD!)
+	GameViewOnly  = 1,   // Player view: Main Gameplay Camera + Game HUD + Scene Transitions (NO Colliders/Gizmos!)
+	SplitSideBySide = 2, // Split View: Left half = Scene View, Right half = Game View
+	UIViewOnly = 3       // Isolated 2D UI Canvas View: skips 3D scene pass and renders only 2D UI + alignment grid + 2D gizmos
 };
 
 /**
@@ -94,10 +96,14 @@ struct GameContext
 	HEIN::ShadowSystem* shadowSystem = nullptr;
 	const HEIN::CachedLightingEnvironment* lightingOverride = nullptr;
 	HEIN::PostProcessSystem* postProcessSystem = nullptr;
+	HEIN::WindFieldSystem* windFieldSystem = nullptr;
 	HEIN::MemoryProfiler* memoryProfiler = nullptr;
 
 	/// @brief Active game viewport (screen-space rect of the gameplay view)
 	D3D11_VIEWPORT gameViewport = {};
+	/// @brief Active editor Scene View content rect in screen coordinates (for viewport brush/picking tools)
+	D3D11_VIEWPORT sceneViewport = {};
+	bool isSceneViewHovered = false;
 	bool isEditorApplication = false;
 	bool isEditorMode = false;
 	bool showColliders = false;

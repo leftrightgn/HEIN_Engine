@@ -4,7 +4,7 @@
 #include "Message/Messenger.h"
 #include "Components/SkinnedModelComponent.h"
 #include "Components/StaticModelComponent.h"
-#include "Components/UIButtonComponent.h"
+#include "Components/UIComponent.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -99,7 +99,7 @@ namespace HEIN
         if (!device) return;
 
         // If active font path does not exist on disk, remove path keeping
-        if (!m_currentTransitionDesc.spriteFontPath.empty() && !UIButtonComponent::DoesFontExist(m_currentTransitionDesc.spriteFontPath))
+        if (!m_currentTransitionDesc.spriteFontPath.empty() && !UIComponent::DoesFontExist(m_currentTransitionDesc.spriteFontPath))
         {
             m_currentTransitionDesc.spriteFontPath = L"";
             m_defaultTransitionDesc.spriteFontPath = L"";
@@ -115,7 +115,7 @@ namespace HEIN
 
         if (!desiredPath.empty())
         {
-            m_spriteFont = UIButtonComponent::GetOrCreateFont(device, desiredPath);
+            m_spriteFont = UIComponent::GetOrCreateFont(device, desiredPath);
             if (m_spriteFont)
             {
                 m_loadedFontPath = desiredPath;
@@ -129,10 +129,10 @@ namespace HEIN
         }
 
         // Fallback candidate fonts from discovered font assets on disk
-        const auto fontCandidates = UIButtonComponent::GetDiscoveredFontPaths();
+        const auto fontCandidates = UIComponent::GetDiscoveredFontPaths();
         for (const auto& candidate : fontCandidates)
         {
-            m_spriteFont = UIButtonComponent::GetOrCreateFont(device, candidate);
+            m_spriteFont = UIComponent::GetOrCreateFont(device, candidate);
             if (m_spriteFont)
             {
                 m_loadedFontPath = candidate;
@@ -143,7 +143,7 @@ namespace HEIN
 
     void SceneManager::LoadFont(ID3D11Device* device, const std::wstring& path)
     {
-        if (path.empty() || !UIButtonComponent::DoesFontExist(path))
+        if (path.empty() || !UIComponent::DoesFontExist(path))
         {
             m_currentTransitionDesc.spriteFontPath = L"";
             m_loadedFontPath = L"";
@@ -158,7 +158,7 @@ namespace HEIN
             m_spriteFont.reset();
             return;
         }
-        m_spriteFont = UIButtonComponent::GetOrCreateFont(device, path);
+        m_spriteFont = UIComponent::GetOrCreateFont(device, path);
         if (!m_spriteFont)
         {
             m_currentTransitionDesc.spriteFontPath = L"";
@@ -167,7 +167,7 @@ namespace HEIN
 
     void SceneManager::SetSpriteFontPath(const std::wstring& path, ID3D11Device* device)
     {
-        if (path.empty() || !UIButtonComponent::DoesFontExist(path))
+        if (path.empty() || !UIComponent::DoesFontExist(path))
         {
             m_defaultTransitionDesc.spriteFontPath = L"";
             m_currentTransitionDesc.spriteFontPath = L"";
@@ -485,7 +485,7 @@ namespace HEIN
             if (j.contains("SpriteFontPath"))
             {
                 m_defaultTransitionDesc.spriteFontPath = HEIN::StringUtils::ToWString(j["SpriteFontPath"].get<std::string>());
-                if (!m_defaultTransitionDesc.spriteFontPath.empty() && !UIButtonComponent::DoesFontExist(m_defaultTransitionDesc.spriteFontPath))
+                if (!m_defaultTransitionDesc.spriteFontPath.empty() && !UIComponent::DoesFontExist(m_defaultTransitionDesc.spriteFontPath))
                 {
                     m_defaultTransitionDesc.spriteFontPath = L"";
                 }
@@ -642,7 +642,7 @@ namespace HEIN
             j["BarFillTexturePath"] = HEIN::StringUtils::ToString(m_defaultTransitionDesc.barFillTexturePath);
             j["BarNeedleTexturePath"] = HEIN::StringUtils::ToString(m_defaultTransitionDesc.barNeedleTexturePath);
             std::wstring fontToSave = m_defaultTransitionDesc.spriteFontPath;
-            if (!fontToSave.empty() && !UIButtonComponent::DoesFontExist(fontToSave))
+            if (!fontToSave.empty() && !UIComponent::DoesFontExist(fontToSave))
             {
                 fontToSave = L"";
             }

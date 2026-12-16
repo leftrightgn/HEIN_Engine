@@ -6,10 +6,10 @@
 #include <array>
 #include <cstdint>
 #include <d3d11.h>
+#include <functional>
 #include <string>
 #include <vector>
 #include <wrl/client.h>
-#include "System/DamageSystem.h"
 #if HEIN_WITH_EDITOR
 #include <ImGui/imgui.h>
 #endif
@@ -18,6 +18,22 @@ namespace HEIN
 {
 	class Actor;
 	class ActorManager;
+
+	enum class CombatImpactType : uint8_t
+	{
+		Damage,
+		Block,
+		Parry,
+		GuardBreak
+	};
+
+	struct CombatImpactDesc
+	{
+		DirectX::SimpleMath::Vector3 contactPoint = DirectX::SimpleMath::Vector3::Zero;
+		DirectX::SimpleMath::Vector3 contactNormal = DirectX::SimpleMath::Vector3::UnitY;
+		CombatImpactType impactType = CombatImpactType::Damage;
+		float intensity = 1.0f;
+	};
 
 	/**
 	 * @enum ParticleBlendMode
@@ -180,6 +196,7 @@ namespace HEIN
 		DirectX::SimpleMath::Vector4 ImageUVParams     = DirectX::SimpleMath::Vector4(1.0f, 1.0f, 0.0f, 0.0f);
 		DirectX::SimpleMath::Vector4 ImageFlipParams   = DirectX::SimpleMath::Vector4(1.0f, 1.0f, 1.0f, 0.0f);
 		DirectX::SimpleMath::Matrix  AnchorWorld       = DirectX::SimpleMath::Matrix::Identity;
+		DirectX::SimpleMath::Vector4 WindForce         = DirectX::SimpleMath::Vector4::Zero;
 	};
 
 	/**
@@ -238,6 +255,7 @@ namespace HEIN
 		bool                         randomInitialRotation = false;
 		float                        radialVelocity        = 0.0f;
 		float                        vortexOrbitSpeed      = 0.0f;
+		float                        windInfluence         = 0.0f;
 		bool                         useMidColor           = false;
 		DirectX::SimpleMath::Vector4 midColor              = DirectX::SimpleMath::Vector4(1.0f, 1.0f, 1.0f, 1.0f);
 
@@ -582,7 +600,8 @@ std::string   m_assetPath;
 			GPUParticlePool& pool,
 			const DirectX::SimpleMath::Matrix& view,
 			const DirectX::SimpleMath::Matrix& proj,
-			int soloSlotIndex = -1
+			int soloSlotIndex = -1,
+			const DirectX::SimpleMath::Vector3& worldWindVel = DirectX::SimpleMath::Vector3::Zero
 		);
 
 		struct ExternalArcRibbon
@@ -781,6 +800,8 @@ void SetOffsets(const DirectX::SimpleMath::Vector3& baseLocal, const DirectX::Si
 
 		float GetImpactHeightOffset() const { return m_impactHeightOffset; }
 		void SetImpactHeightOffset(float offset) { m_impactHeightOffset = offset; }
+		using TrailEmitQueryFunc = std::function<bool(Actor* owner)>;
+		static void SetTrailEmitQuery(TrailEmitQueryFunc query);
 		static void ReleaseStaticGPUResources();
 
 #if HEIN_WITH_EDITOR

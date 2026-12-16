@@ -1,11 +1,22 @@
 #pragma once
 #include "Camera/ICameraMode.h"
 #include "Entities/Actor.h"
+#include <functional>
 
 namespace HEIN
 {
 	class ActorManager;
 	class TransformComponent;
+
+	// Generic game-layer targeting bridge so LockOnCameraMode stays free of combat/faction dependencies.
+	struct LockOnTargetProvider
+	{
+		std::function<DirectX::SimpleMath::Vector3(Actor* target, const DirectX::SimpleMath::Vector3& defaultOffset)> resolveAnchorOffset;
+		std::function<bool(Actor* owner, Actor* candidate)> isValidTarget;
+		std::function<void(ActorManager* manager, Actor* owner, const std::function<void(Actor*)>& visitor)> forEachCandidate;
+		std::function<bool(Actor* owner)> canOwnerLockOn;
+		std::function<void(Actor* owner, bool locked, ActorID targetID, bool updateTargetID)> syncOwnerLockState;
+	};
 
 	struct LockOnCameraConfig
 	{
@@ -93,6 +104,8 @@ namespace HEIN
 
 		bool IsAutoRetargetOnDeath() const { return m_autoRetargetOnDeath; }
 		void SetAutoRetargetOnDeath(bool enable) { m_autoRetargetOnDeath = enable; }
+
+		static void SetTargetProvider(LockOnTargetProvider provider);
 
 		static HEIN::ActorID FindBestLockOnTarget(
 			HEIN::ActorManager* manager,

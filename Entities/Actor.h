@@ -140,7 +140,7 @@ namespace HEIN
 		bool IsVisible() const { return m_isVisible; }
 		void SetVisible(bool visible) { m_isVisible = visible; }
 		bool IsActive() const { return m_isActive; }
-		void SetActive(bool active) { m_isActive = active; }
+		void SetActive(bool active);
 		bool IsFrustumCullingEnabled() const { return m_enableFrustumCulling; }
 		void SetEnableFrustumCulling(bool enable) { m_enableFrustumCulling = enable; }
 

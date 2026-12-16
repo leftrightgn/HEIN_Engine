@@ -1,27 +1,28 @@
 #include "pch.h"
 #include "LockOnCameraMode.h"
 #include "CameraCollisionHelper.h"
-#include "Components/FactionComponent.h"
-#include "Components/HealthComponent.h"
 #include "Components/SkinnedModelComponent.h"
 #include "Components/TransformComponent.h"
 #include "Entities/ActorManager.h"
 #include <algorithm>
 #include <cmath>
 
-
 namespace HEIN
 {
+static LockOnTargetProvider s_lockOnTargetProvider;
+
+void LockOnCameraMode::SetTargetProvider(LockOnTargetProvider provider)
+{
+	s_lockOnTargetProvider = std::move(provider);
+}
+
 static DirectX::SimpleMath::Vector3 ResolveAnchorOffset(
 	Actor* actor,
 	const DirectX::SimpleMath::Vector3& defaultOffset)
 {
-	if (actor != nullptr)
+	if (actor != nullptr && s_lockOnTargetProvider.resolveAnchorOffset)
 	{
-		if (const auto* faction = actor->GetComponent<FactionComponent>())
-		{
-			return faction->GetLockOnOffset();
-		}
+		return s_lockOnTargetProvider.resolveAnchorOffset(actor, defaultOffset);
 	}
 	return defaultOffset;
 }
@@ -32,45 +33,43 @@ static bool IsValidLockOnTarget(Actor* ownerActor, Actor* candidate)
 	{
 		return false;
 	}
-	if (const auto* health = candidate->GetComponent<HealthComponent>())
+	if (s_lockOnTargetProvider.isValidTarget)
 	{
-		if (health->isDead())
-		{
-			return false;
-		}
+		return s_lockOnTargetProvider.isValidTarget(ownerActor, candidate);
 	}
-	const auto* candFaction = candidate->GetComponent<FactionComponent>();
-	if (candFaction != nullptr && !candFaction->IsTargetable())
+	return true;
+}
+
+static bool CanOwnerUseLockOn(Actor* ownerActor)
+{
+	if (!ownerActor || !ownerActor->IsActive()) return false;
+	if (s_lockOnTargetProvider.canOwnerLockOn)
 	{
-		return false;
+		return s_lockOnTargetProvider.canOwnerLockOn(ownerActor);
 	}
-	if (ownerActor != nullptr)
+	return true;
+}
+
+static void SyncOwnerLockState(Actor* ownerActor, bool locked, ActorID targetID, bool updateTargetID)
+{
+	if (ownerActor && s_lockOnTargetProvider.syncOwnerLockState)
 	{
-		if (const auto* ownerFaction = ownerActor->GetComponent<FactionComponent>())
-		{
-			return ownerFaction->IsHostileTo(candFaction);
-		}
+		s_lockOnTargetProvider.syncOwnerLockState(ownerActor, locked, targetID, updateTargetID);
 	}
-	return candidate->GetComponent<HealthComponent>() != nullptr;
 }
 
 template <typename Fn>
 static void ForEachLockOnCandidate(ActorManager* manager, Actor* ownerActor, Fn&& fn)
 {
 	if (!manager) return;
-	if (ownerActor != nullptr && ownerActor->GetComponent<FactionComponent>() != nullptr)
+	if (s_lockOnTargetProvider.forEachCandidate)
 	{
-		// Fast path: check only active actors carrying FactionComponent instead of every prop/wall
-		for (FactionComponent* candFaction : manager->GetActiveComponents<FactionComponent>())
+		s_lockOnTargetProvider.forEachCandidate(manager, ownerActor, [&](Actor* cand)
 		{
-			if (candFaction && candFaction->GetOwner())
-			{
-				fn(candFaction->GetOwner());
-			}
-		}
+			if (cand) fn(cand);
+		});
 		return;
 	}
-
 	for (const auto& [id, actorPtr] : manager->GetAllActors())
 	{
 		if (actorPtr)
@@ -116,7 +115,7 @@ void HEIN::LockOnCameraMode::SetConfig(const LockOnCameraConfig& config)
 	m_config.baseFollowDistance = std::clamp(m_config.baseFollowDistance, m_config.minFollowDistance, m_config.maxFollowDistance);
 	m_config.separationDistanceScale = std::clamp(m_config.separationDistanceScale, 0.0f, 2.0f);
 	m_config.heightOffset = std::clamp(m_config.heightOffset, 2.0f, 60.0f);
-	m_config.shoulderOffsetX = std::clamp(m_config.shoulderOffsetX, -20.0f, 20.0f);
+	m_config.shoulderOffsetX = std::clamp(m_config.shoulderOffsetX, -50.0f, 50.0f);
 	m_config.fovDegrees = std::clamp(m_config.fovDegrees, 25.0f, 110.0f);
 	m_config.orbitFollowSpeed = std::clamp(m_config.orbitFollowSpeed, 1.0f, 30.0f);
 	m_config.lookTargetBias = std::clamp(m_config.lookTargetBias, 0.0f, 1.0f);
@@ -143,16 +142,9 @@ void HEIN::LockOnCameraMode::OnEnter(CameraData& data)
 	if (m_manager != nullptr)
 	{
 		HEIN::Actor* activeOwner = m_manager->GetActor(m_ownerID);
-		if (activeOwner != nullptr)
+		if (activeOwner != nullptr && !CanOwnerUseLockOn(activeOwner))
 		{
-			// Non-combat observer actors (untargetable with no hostile mask) cannot engage combat lock-on.
-			if (const auto* ownerFaction = activeOwner->GetComponent<FactionComponent>())
-			{
-				if (!ownerFaction->IsTargetable() && ownerFaction->GetHostileMask() == 0u)
-				{
-					return;
-				}
-			}
+			return;
 		}
 
 		if (m_targetID == HEIN::INVALID_ACTOR_ID || m_manager->GetActor(m_targetID) == nullptr)
@@ -164,15 +156,7 @@ void HEIN::LockOnCameraMode::OnEnter(CameraData& data)
 		{
 			HEIN::Actor* ownerActor = m_manager->GetActor(m_ownerID);
 			HEIN::Actor* target = m_manager->GetActor(m_targetID);
-			if (ownerActor != nullptr)
-			{
-				auto* tracking = ownerActor->GetComponent<FactionComponent>();
-				if (tracking != nullptr)
-				{
-					tracking->SetLockedOn(true);
-					tracking->SetTargetID(m_targetID);
-				}
-			}
+			SyncOwnerLockState(ownerActor, true, m_targetID, true);
 			if (ownerActor != nullptr && target != nullptr)
 			{
 				auto* pTrans = ownerActor->GetComponent<TransformComponent>();
@@ -222,15 +206,7 @@ void HEIN::LockOnCameraMode::OnExit(CameraData& /*data*/)
 {
 	if (m_manager != nullptr)
 	{
-		HEIN::Actor* ownerActor = m_manager->GetActor(m_ownerID);
-		if (ownerActor != nullptr)
-		{
-			if (auto* tracking = ownerActor->GetComponent<FactionComponent>())
-			{
-				tracking->SetLockedOn(false);
-				tracking->SetTargetID(HEIN::INVALID_ACTOR_ID);
-			}
-		}
+		SyncOwnerLockState(m_manager->GetActor(m_ownerID), false, HEIN::INVALID_ACTOR_ID, true);
 	}
 }
 
@@ -256,15 +232,7 @@ void HEIN::LockOnCameraMode::ProcessInput(const CameraInputState& input)
 
 			if (m_manager != nullptr)
 			{
-				HEIN::Actor* ownerActor = m_manager->GetActor(m_ownerID);
-				if (ownerActor != nullptr)
-				{
-					auto* tracking = ownerActor->GetComponent<FactionComponent>();
-					if (tracking != nullptr)
-					{
-						tracking->SetTargetID(newTarget);
-					}
-				}
+				SyncOwnerLockState(m_manager->GetActor(m_ownerID), true, newTarget, true);
 			}
 		}
 	}
@@ -279,17 +247,9 @@ void HEIN::LockOnCameraMode::Update(CameraData& outData, float deltaTime, ICamer
 	}
 
 	HEIN::Actor* ownerActor = m_manager ? m_manager->GetActor(m_ownerID) : nullptr;
-	const auto* ownerFaction = ownerActor ? ownerActor->GetComponent<FactionComponent>() : nullptr;
-	const bool ownerIsNonCombatObserver = (ownerFaction != nullptr && !ownerFaction->IsTargetable() && ownerFaction->GetHostileMask() == 0u);
-	if (ownerActor == nullptr || !ownerActor->IsActive() || ownerIsNonCombatObserver)
+	if (!CanOwnerUseLockOn(ownerActor))
 	{
-		if (ownerActor != nullptr)
-		{
-			if (auto* tracking = ownerActor->GetComponent<FactionComponent>())
-			{
-				tracking->SetLockedOn(false);
-			}
-		}
+		SyncOwnerLockState(ownerActor, false, HEIN::INVALID_ACTOR_ID, false);
 		controller.RequestSwitch(CameraType::Spring);
 		return;
 	}
@@ -326,14 +286,7 @@ void HEIN::LockOnCameraMode::Update(CameraData& outData, float deltaTime, ICamer
 				m_targetID = nextTarget;
 				targetActor = m_manager->GetActor(m_targetID);
 				m_switchCooldown = 0.35f;
-				if (ownerActor != nullptr)
-				{
-					auto* tracking = ownerActor->GetComponent<FactionComponent>();
-					if (tracking != nullptr)
-					{
-						tracking->SetTargetID(nextTarget);
-					}
-				}
+				SyncOwnerLockState(ownerActor, true, nextTarget, true);
 			}
 			else
 			{
@@ -349,12 +302,7 @@ void HEIN::LockOnCameraMode::Update(CameraData& outData, float deltaTime, ICamer
 	}
 
 	m_invalidFrames = 0;
-
-	if (auto* tracking = ownerActor->GetComponent<FactionComponent>())
-	{
-		tracking->SetLockedOn(true);
-		tracking->SetTargetID(m_targetID);
-	}
+	SyncOwnerLockState(ownerActor, true, m_targetID, true);
 
 	HEIN::TransformComponent* playerTrans = ownerActor->GetComponent<HEIN::TransformComponent>();
 	HEIN::TransformComponent* targetTrans = targetActor->GetComponent<HEIN::TransformComponent>();
@@ -627,14 +575,7 @@ void HEIN::LockOnCameraMode::SetTargetID(HEIN::ActorID target)
 	{
 		HEIN::Actor* ownerActor = m_manager->GetActor(m_ownerID);
 		HEIN::Actor* targetActor = m_manager->GetActor(m_targetID);
-		if (ownerActor != nullptr)
-		{
-			if (auto* tracking = ownerActor->GetComponent<FactionComponent>())
-			{
-				tracking->SetLockedOn(true);
-				tracking->SetTargetID(m_targetID);
-			}
-		}
+		SyncOwnerLockState(ownerActor, true, m_targetID, true);
 		if (!m_isInitialized && ownerActor != nullptr && targetActor != nullptr)
 		{
 			auto* pTrans = ownerActor->GetComponent<TransformComponent>();

@@ -279,11 +279,7 @@ void HEIN::MeshColliderComponent::Draw(
 
 	DirectX::SimpleMath::Matrix worldMatrix = GetCalculateWorldMatrix();
 
-	DirectX::SimpleMath::Color debugColor = DirectX::SimpleMath::Color(DirectX::Colors::Red);
-	if (m_isCollidingThisFrame)
-	{
-		debugColor = DirectX::Colors::Yellow;
-	}
+	const DirectX::SimpleMath::Color debugColor = ResolveDebugColor(gameContext);
 
 	gameContext.debugCollisionRenderer->QueueMesh(
 		m_vertexBuffer.Get(),

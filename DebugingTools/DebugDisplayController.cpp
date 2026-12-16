@@ -12,8 +12,7 @@
 #include "Effect/Skybox.h"
 #include <Entities/Actor.h>
 #include <Components/AnimatorComponent.h>
-#include <Components/UIButtonComponent.h>
-#include <Components/GaugeComponent.h>
+#include <Components/UIComponent.h>
 #include <Components/ParticleComponent.h>
 #include <Components/SocketAttachmentComponent.h>
 
@@ -82,7 +81,7 @@ namespace HEIN
             }
             return;
         }
-        m_isMagnified = (m_debugUI.GetViewportLayout() != EditorViewportLayout::GameViewOnly);
+        m_isMagnified = (m_debugUI.GetViewportLayout() == EditorViewportLayout::SceneViewOnly || m_debugUI.GetViewportLayout() == EditorViewportLayout::SplitSideBySide);
 
         HEIN::Actor* cameraActor = m_actorManager.GetActor(m_debugCameraID);
         HEIN::CameraController* cameraComp = nullptr;
@@ -94,7 +93,7 @@ namespace HEIN
         const float deltaTime = static_cast<float>(gameContext.timer.GetElapsedSeconds());
 
         bool hasSceneView = (m_debugUI.GetSceneContentSize().x > 10.0f && m_debugUI.GetSceneContentSize().y > 10.0f) ||
-                            (m_debugUI.GetViewportLayout() != EditorViewportLayout::GameViewOnly);
+                            (m_debugUI.GetViewportLayout() == EditorViewportLayout::SceneViewOnly || m_debugUI.GetViewportLayout() == EditorViewportLayout::SplitSideBySide);
 
         if (hasSceneView && cameraComp != nullptr)
         {
@@ -222,10 +221,10 @@ namespace HEIN
         }
 
         m_debugUI.Update(gameContext, mainActorManager, GetViewMatrix(), m_projMatrix, cameraComp);
-        m_isMagnified = (m_debugUI.GetViewportLayout() != EditorViewportLayout::GameViewOnly);
+        m_isMagnified = (m_debugUI.GetViewportLayout() == EditorViewportLayout::SceneViewOnly || m_debugUI.GetViewportLayout() == EditorViewportLayout::SplitSideBySide);
         D3D11_VIEWPORT gameVp = m_debugUI.GetGameViewport(gameContext);
         const_cast<GameContext&>(gameContext).gameViewport = gameVp;
-        UIButtonComponent::SetActiveUIViewport(gameVp);
+        UIComponent::SetActiveUIViewport(gameVp);
         const_cast<GameContext&>(gameContext).viewportLayout = m_debugUI.GetViewportLayout();
         const_cast<GameContext&>(gameContext).showUI = m_debugUI.IsShowUIEnabled();
         const_cast<GameContext&>(gameContext).showColliders = m_debugUI.IsShowCollidersEnabled();
@@ -248,7 +247,7 @@ namespace HEIN
         EditorViewportLayout layout = m_debugUI.GetViewportLayout();
         gameContext.viewportLayout = layout;
         gameContext.showUI = m_debugUI.IsShowUIEnabled();
-        gameContext.showColliders = (layout != EditorViewportLayout::GameViewOnly) && m_debugUI.IsShowCollidersEnabled();
+        gameContext.showColliders = (layout == EditorViewportLayout::SceneViewOnly || layout == EditorViewportLayout::SplitSideBySide) && m_debugUI.IsShowCollidersEnabled();
 
         ID3D11DeviceContext* context = gameContext.deviceResources.GetD3DDeviceContext();
         ID3D11RenderTargetView* rtv = gameContext.deviceResources.GetRenderTargetView();
@@ -345,6 +344,34 @@ namespace HEIN
             int targetW = std::max(1, static_cast<int>(vp.Width));
             int targetH = std::max(1, static_cast<int>(vp.Height));
             m_gameRenderTarget.Resize(device, targetW, targetH);
+
+            // Isolated 2D UI Canvas View: skip 3D world/shadow/post-process passes and render ONLY 2D UI widgets.
+            if (layout == EditorViewportLayout::UIViewOnly)
+            {
+                const float uiClearColor[4] = { 0.085f, 0.095f, 0.12f, 1.0f };
+                m_gameRenderTarget.Begin(context, uiClearColor);
+                const D3D11_VIEWPORT texVp = m_gameRenderTarget.GetViewport();
+                gameContext.gameViewport = texVp;
+                UIComponent::SetActiveUIViewport(texVp);
+                gameContext.isSceneViewPass = false;
+                gameContext.showUI = true;
+                gameContext.showColliders = false;
+                for (const auto& pair : actorManager.GetAllActors())
+                {
+                    HEIN::Actor* actor = pair.second.get();
+                    if (!actor || !actor->IsVisible() || !actor->IsActive()) continue;
+                    actor->ForEachComponent<HEIN::IComponent>([&](HEIN::IComponent* comp)
+                    {
+                        if (comp && comp->Is2D())
+                        {
+                            comp->Draw2D(gameContext);
+                        }
+                    });
+                }
+                m_gameRenderTarget.End(context);
+                return;
+            }
+
             const float gameClearColor[4] = { 0.10f, 0.10f, 0.12f, 1.0f };
 
             const bool useHDR = (gameContext.postProcessSystem != nullptr);
@@ -361,7 +388,7 @@ namespace HEIN
             bool isTransitionPaused = (gameContext.sceneManager && gameContext.sceneManager->IsTransitionPaused());
 
             gameContext.gameViewport = vp;
-            UIButtonComponent::SetActiveUIViewport(vp);
+            UIComponent::SetActiveUIViewport(vp);
             gameContext.isSceneViewPass = false;
             gameContext.showUI = m_debugUI.IsShowUIEnabled() && !isTransitioning; // Suppress HUD underneath active transition
             gameContext.showColliders = false; // NO Colliders in Game View!
@@ -690,8 +717,8 @@ namespace HEIN
         D3D11_VIEWPORT particleVp = m_debugUI.GetParticleViewport(gameContext);
         D3D11_VIEWPORT animVp = m_debugUI.GetAnimationViewport(gameContext);
 
-        bool shouldRenderScene = (layout != EditorViewportLayout::GameViewOnly) ||
-                                 (m_debugUI.GetSceneContentSize().x > 10.0f && m_debugUI.GetSceneContentSize().y > 10.0f);
+        bool shouldRenderScene = (layout != EditorViewportLayout::GameViewOnly && layout != EditorViewportLayout::UIViewOnly) ||
+                                 (layout != EditorViewportLayout::UIViewOnly && m_debugUI.GetSceneContentSize().x > 10.0f && m_debugUI.GetSceneContentSize().y > 10.0f);
         bool shouldRenderGame  = (layout != EditorViewportLayout::SceneViewOnly) ||
                                  (m_debugUI.GetGameContentSize().x > 10.0f && m_debugUI.GetGameContentSize().y > 10.0f);
 
@@ -748,7 +775,7 @@ namespace HEIN
             mainView,
             gameProj
         );
-        m_isMagnified = (m_debugUI.GetViewportLayout() != EditorViewportLayout::GameViewOnly);
+        m_isMagnified = (m_debugUI.GetViewportLayout() == EditorViewportLayout::SceneViewOnly || m_debugUI.GetViewportLayout() == EditorViewportLayout::SplitSideBySide);
     }
 
 	const DirectX::SimpleMath::Matrix DebugDisplayController::GetViewMatrix() const

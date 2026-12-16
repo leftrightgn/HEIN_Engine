@@ -58,8 +58,11 @@ namespace HEIN
 		bool m_isVisible = true;
 		bool m_isSceneViewActive = true;
 		EditorViewportLayout m_viewportLayout = EditorViewportLayout::SceneViewOnly;
+		EditorViewportLayout m_lastNonUILayout = EditorViewportLayout::SceneViewOnly;
 		bool m_showColliders = true;
 		bool m_showUI = true;
+		bool m_showUICanvasGrid = true;
+		bool m_focusGameViewNextFrame = false;
 
 		double m_lastleftClickTime = -1;
 		const double DOUBLE_CLICK_THRESHOLD = 0.3;
@@ -130,8 +133,16 @@ namespace HEIN
 		EditorViewportLayout GetViewportLayout() const { return m_viewportLayout; }
 		void SetViewportLayout(EditorViewportLayout layout)
 		{
+			if (m_viewportLayout != EditorViewportLayout::UIViewOnly && layout == EditorViewportLayout::UIViewOnly)
+			{
+				m_lastNonUILayout = m_viewportLayout;
+			}
 			m_viewportLayout = layout;
-			m_isSceneViewActive = (layout != EditorViewportLayout::GameViewOnly);
+			m_isSceneViewActive = (layout == EditorViewportLayout::SceneViewOnly || layout == EditorViewportLayout::SplitSideBySide);
+			if (layout == EditorViewportLayout::UIViewOnly || layout == EditorViewportLayout::GameViewOnly)
+			{
+				m_focusGameViewNextFrame = true;
+			}
 		}
 
 		bool IsUIVisible() const { return m_isVisible; }

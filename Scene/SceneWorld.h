@@ -5,11 +5,12 @@
 #include "Framework/GameContext.h"
 #include "Message/Messenger.h"
 #include "System/AudioSystem.h"
-#include "System/DamageSystem.h"
 #include "System/PhysicsSystem.h"
 #include "System/PostProcessSystem.h"
 #include "System/ShadowSystem.h"
 #include "System/SkeletalColliderSystem.h"
+#include "System/WindFieldSystem.h"
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -35,12 +36,16 @@ namespace HEIN
 	class SceneWorld
 	{
 	public:
+		using TriggerOverlapHandler = std::function<void(const TriggerEventPayLoad&, ActorManager&)>;
+		inline static TriggerOverlapHandler s_globalTriggerHandler = nullptr;
+		static void SetGlobalTriggerHandler(TriggerOverlapHandler handler) { s_globalTriggerHandler = std::move(handler); }
+
 		ActorManager actorManager;
 		PhysicsSystem physicsSystem;
 		SkeletalColliderSystem skeletalColliderSystem;
-		DamageSystem damageSystem;
 		ShadowSystem shadowSystem;
 		PostProcessSystem postProcessSystem;
+		WindFieldSystem windFieldSystem;
 		std::unique_ptr<Skybox> skybox;
 
 		void Initialize(GameContext& gameContext, const SceneWorldConfig& config = SceneWorldConfig{})
@@ -81,6 +86,7 @@ namespace HEIN
 				{
 					postProcessSystem.Initialize(device);
 				}
+				windFieldSystem.Initialize(device);
 			}
 
 			if (config.enableSkybox && !config.skyboxTexturePath.empty())
@@ -100,7 +106,10 @@ namespace HEIN
 			{
 				gameContext.eventManager->AddTriggerListener([this](const TriggerEventPayLoad& payLoad)
 				{
-					damageSystem.HandlTriggerHit(payLoad, actorManager);
+					if (s_globalTriggerHandler)
+					{
+						s_globalTriggerHandler(payLoad, actorManager);
+					}
 				});
 			}
 		}
@@ -113,6 +122,7 @@ namespace HEIN
 			{
 				gameContext.postProcessSystem = &postProcessSystem;
 			}
+			gameContext.windFieldSystem = &windFieldSystem;
 		}
 
 		// Executes one deterministic phased simulation step:
@@ -125,6 +135,7 @@ namespace HEIN
 			const double toMs = (freq.QuadPart > 0) ? (1000.0 / static_cast<double>(freq.QuadPart)) : 0.0;
 
 			QueryPerformanceCounter(&t0);
+			windFieldSystem.StepTime(deltaTime);
 			actorManager.UpdateAll(deltaTime);
 			QueryPerformanceCounter(&t1);
 			physicsSystem.UpdateMovement(gameContext, actorManager, deltaTime);
@@ -180,10 +191,12 @@ namespace HEIN
 			{
 				postProcessSystem.Release();
 			}
+			windFieldSystem.Release();
 
 			if (gameContext.actorManager == &actorManager) gameContext.actorManager = nullptr;
 			if (gameContext.shadowSystem == &shadowSystem) gameContext.shadowSystem = nullptr;
 			if (gameContext.postProcessSystem == &postProcessSystem) gameContext.postProcessSystem = nullptr;
+			if (gameContext.windFieldSystem == &windFieldSystem) gameContext.windFieldSystem = nullptr;
 
 			if (ID3D11DeviceContext* context = gameContext.deviceResources.GetD3DDeviceContext())
 			{

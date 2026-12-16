@@ -10,6 +10,7 @@
 #include "IComponent.h"
 #include <map>
 #include <memory>
+#include <random>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -74,8 +75,84 @@ namespace HEIN
 		std::vector<BoneRotationOffset> boneOffsets;
 	};
 
+	// Two-bone analytical inverse kinematics chain evaluated in AnimatorComponent::LateUpdate.
+	struct IKChain
+	{
+		std::wstring effectorBoneName;
+		std::wstring midBoneName;
+		std::wstring rootBoneName;
+		std::wstring toeBoneName;
+		float weight = 1.0f;
+		float heightOffset = 0.0f;
+		bool isFoot = false;
+		int cachedEffectorIdx = -1;
+		int cachedMidIdx = -1;
+		int cachedRootIdx = -1;
+		int cachedToeIdx = -1;
+		float currentOffset = 0.0f;
+		DirectX::SimpleMath::Vector3 currentNormal = DirectX::SimpleMath::Vector3::Up;
+		DirectX::SimpleMath::Vector3 lastHingeAxis = DirectX::SimpleMath::Vector3::Zero;
+	};
+
+	// Optional idle-break fidget module integrated into AnimatorComponent.
+	struct IdleVariantSettings
+	{
+		enum class Phase : int
+		{
+			BaseIdle = 0,
+			IdleBreak = 1
+		};
+
+		bool enabled = false;
+		bool requireLocomotionIdle = false;
+		std::vector<std::string> baseIdleClips;
+		std::vector<std::string> idleBreakClips;
+		float minBaseHoldSeconds = 2.5f;
+		float maxBaseHoldSeconds = 5.5f;
+		float blendInDuration = 0.50f;
+		float blendOutDuration = 0.55f;
+		float earlyReturnLeadTime = 0.38f;
+		float maxIdleSpeed = 0.20f;
+		bool applyActorTimeScale = false;
+		float actorTimeScale = 1.0f;
+
+		// Runtime state (not serialized)
+		Phase phase = Phase::BaseIdle;
+		float stateTimer = 0.0f;
+		float targetHoldDuration = 3.5f;
+		std::string activeClipName;
+		std::string lastBaseClip;
+		std::string lastBreakClip;
+		bool initializedPlayback = false;
+		std::mt19937 rng;
+	};
+
+	// Optional whole-body two-bone IK post-pass integrated into AnimatorComponent.
+	struct ProceduralIKSettings
+	{
+		struct DebugLine
+		{
+			DirectX::SimpleMath::Vector3 start;
+			DirectX::SimpleMath::Vector3 end;
+			DirectX::SimpleMath::Color color;
+		};
+
+		bool enabled = false;
+		float globalWeight = 1.0f;
+		std::vector<IKChain> chains;
+
+		// Runtime state (not serialized)
+		float pelvisOffset = 0.0f;
+		uint32_t cachedModelVersion = 0;
+		bool boneCacheDirty = true;
+		int cachedHipsIdx = -1;
+		int cachedSpineIdx = -1;
+		std::vector<DirectX::SimpleMath::Matrix> modifiedBones;
+		std::vector<DebugLine> debugLines;
+	};
+
 	// Unified animation brain owning clip/AnimSet loading, inertialized blending, root motion,
-	// locomotion IPoseSource evaluation, layered/additive masks, and reusable Idle/Walk/Run stances.
+	// locomotion IPoseSource evaluation, layered/additive masks, reusable stances, idle variants, and post-pose IK.
 	class AnimatorComponent : public IComponent
 	{
 	private:
@@ -89,6 +166,7 @@ namespace HEIN
 		std::unique_ptr<IPoseSource> m_poseSource;
 		uint32_t m_boundPoseSourceAnimVersion = 0;
 		bool m_locomotionDriven = false;
+		bool m_poseSourcePaused = false;
 		bool m_autoPredictTrajectory = true;
 		float m_trajectoryResponsiveness = 12.0f;
 		float m_defaultBlendDuration = 0.14f;
@@ -216,6 +294,10 @@ namespace HEIN
 		bool m_cachedStanceRuleFeatherSpine = false;
 		bool m_hasSmoothedStanceMask = false;
 
+		// Integrated optional Idle Variant and Whole-Body Procedural IK modules.
+		IdleVariantSettings m_idleVariant;
+		ProceduralIKSettings m_ik;
+
 #if HEIN_WITH_EDITOR
 		// Isolated state and scratch buffers for the dockable Animation View Studio.
 		struct AnimationStudioState
@@ -305,12 +387,67 @@ namespace HEIN
 		void LockRootBoneTRS(AnimationPose& pose, int rootIdx, const DX::AnimationSDKMESH* anim);
 		void ApplyRootMotionDeltaToWorld(const DirectX::SimpleMath::Vector3& localDelta, float deltaTime);
 
+		// Integrated Idle Variant helpers (implemented in AnimatorComponent_Procedural.cpp).
+		float RollIdleBaseHoldDuration();
+		std::string PickNextIdleClip(const std::vector<std::string>& pool, const std::string& avoidClip) const;
+		bool IsLocomotionAtRestForIdle() const;
+		void CancelIdleVariantToLocomotion();
+		void StartIdleVariant();
+		void UpdateIdleVariant(float deltaTime);
+
+		// Integrated Procedural IK helpers (implemented in AnimatorComponent_Procedural.cpp).
+		void RefreshIKBoneIndexCache(SkinnedModelComponent* model);
+		bool QueryIKGroundHeight(const DirectX::SimpleMath::Vector3& pos, float& outHeight, DirectX::SimpleMath::Vector3* outNormal = nullptr) const;
+		void SolveWholeBodyIK(float deltaTime);
+		void SolveTwoBoneIK(
+			SkinnedModelComponent* model,
+			DirectX::SimpleMath::Matrix* localBones,
+			int rootIdx, int midIdx, int effectorIdx, int toeIdx,
+			const DirectX::SimpleMath::Matrix& worldMatrix,
+			bool hasActorGround, float actorGroundHeight,
+			float weight, float heightOffset, bool alignToTerrain,
+			float deltaTime, float& currentOffset,
+			DirectX::SimpleMath::Vector3& currentNormal,
+			DirectX::SimpleMath::Vector3& lastHingeAxis
+		);
+
+		void SerializeProceduralModules(nlohmann::json& data) const;
+		void DeserializeProceduralModules(const nlohmann::json& data);
+		void DeserializeLegacyIdleVariant(const nlohmann::json& data);
+		void DeserializeLegacyProceduralIK(const nlohmann::json& data);
+		void DrawProceduralModulesInspectorGUI();
+
 	public:
 		AnimatorComponent(Actor* owner);
+		~AnimatorComponent() override;
 
+		void Start() override;
 		void Update(float /*deltaTime*/) override {}
+		void LateUpdate(float deltaTime) override;
+		void Draw(
+			GameContext& gameContext,
+			const DirectX::SimpleMath::Matrix& world,
+			const DirectX::SimpleMath::Matrix& view,
+			const DirectX::SimpleMath::Matrix& proj
+		) override;
 		TickPhase GetTickPhase() const noexcept override { return TickPhase::Animation; }
 		void EvaluateAnimation(float deltaTime);
+
+		// Integrated Idle Variant API.
+		bool IsIdleVariantEnabled() const noexcept { return m_idleVariant.enabled; }
+		void SetIdleVariantEnabled(bool enabled) noexcept { m_idleVariant.enabled = enabled; }
+		bool HasIdleVariantConfigured() const noexcept { return m_idleVariant.enabled || !m_idleVariant.baseIdleClips.empty() || !m_idleVariant.idleBreakClips.empty(); }
+		void TriggerRandomIdleBreakNow();
+		void ReturnToBaseIdle(bool instant = false);
+		IdleVariantSettings& EditIdleVariantSettings() noexcept { return m_idleVariant; }
+		const IdleVariantSettings& GetIdleVariantSettings() const noexcept { return m_idleVariant; }
+
+		// Integrated Procedural IK API.
+		bool IsIKEnabled() const noexcept { return m_ik.enabled; }
+		void SetIKEnabled(bool enabled) noexcept { m_ik.enabled = enabled; }
+		void EnsureDefaultFootIKChains();
+		ProceduralIKSettings& EditProceduralIKSettings() noexcept { return m_ik; }
+		const ProceduralIKSettings& GetProceduralIKSettings() const noexcept { return m_ik; }
 		void EvaluateImmediate();
 		void DriveLocomotionImmediate(float deltaTime = 0.0f);
 
@@ -324,6 +461,8 @@ namespace HEIN
 
 		void SetLocomotionDriven(bool enabled) noexcept { m_locomotionDriven = enabled; }
 		bool IsLocomotionDriven() const noexcept { return m_locomotionDriven; }
+		void SetPoseSourcePaused(bool paused) noexcept { m_poseSourcePaused = paused; }
+		bool IsPoseSourcePaused() const noexcept { return m_poseSourcePaused; }
 
 		void SetAutoPredictTrajectory(bool enabled) noexcept { m_autoPredictTrajectory = enabled; }
 		bool IsAutoPredictTrajectoryEnabled() const noexcept { return m_autoPredictTrajectory; }

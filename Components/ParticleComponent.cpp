@@ -3,8 +3,8 @@
 #include "Entities/Actor.h"
 #include "Entities/ActorManager.h"
 #include "Components/TransformComponent.h"
+#include "System/WindFieldSystem.h"
 #include "Components/SocketAttachmentComponent.h"
-#include "Components/DamageDealerComponent.h"
 #include "Components/ColliderComponent/ColliderComponent.h"
 #include "Components/ColliderComponent/AABBColliderComponent.h"
 #include "Components/ColliderComponent/OBBColliderComponent.h"
@@ -12,6 +12,7 @@
 #include "Message/Messenger.h"
 #include "Framework/GameContext.h"
 #include "Common/DeviceResources.h"
+#include "Common/StringUtils.h"
 #include "Effect/ReadData.h"
 #include "Assets/AssetRegistry.h"
 #include "DebugingTools/AssetPickerWidget.h"
@@ -104,6 +105,13 @@ namespace HEIN
 			oss << "raw";
 		}
 		return oss.str();
+	}
+
+	static ParticleComponent::TrailEmitQueryFunc s_trailEmitQuery;
+
+	void ParticleComponent::SetTrailEmitQuery(TrailEmitQueryFunc query)
+	{
+		s_trailEmitQuery = std::move(query);
 	}
 
 	void ParticleComponent::ReleaseStaticGPUResources()
@@ -899,12 +907,9 @@ namespace HEIN
 		}
 
 		bool shouldEmit = m_isTrailEmitting || m_alwaysEmitPreview;
-		if (auto* dealer = m_owner->GetComponent<DamageDealerComponent>())
+		if (!shouldEmit && s_trailEmitQuery && s_trailEmitQuery(m_owner))
 		{
-			if (dealer->IsActive())
-			{
-				shouldEmit = true;
-			}
+			shouldEmit = true;
 		}
 
 		if (!shouldEmit && m_gameplayTrail.count == 0)
@@ -1597,7 +1602,8 @@ namespace HEIN
 		GPUParticlePool& pool,
 		const DirectX::SimpleMath::Matrix& view,
 		const DirectX::SimpleMath::Matrix& proj,
-		int soloSlotIndex)
+		int soloSlotIndex,
+		const DirectX::SimpleMath::Vector3& worldWindVel)
 	{
 		const size_t totalSlots = GetTotalSlotCount();
 		if (totalSlots == 0) return;
@@ -1772,6 +1778,13 @@ namespace HEIN
 					0.0f
 				);
 				cb->AnchorWorld = DirectX::XMMatrixTranspose(anchorMat);
+				const float windScale = slot.windInfluence * 8.0f;
+				cb->WindForce = DirectX::SimpleMath::Vector4(
+					worldWindVel.x * windScale,
+					worldWindVel.y * windScale,
+					worldWindVel.z * windScale,
+					slot.windInfluence
+				);
 				context->Unmap(m_cbParticleFrame.Get(), 0);
 			}
 			if (pool.highWaterCount > 0)
@@ -1822,7 +1835,11 @@ namespace HEIN
 		context->VSSetShader(s_universalTrailVS.Get(), nullptr, 0);
 		context->VSSetConstantBuffers(0, 1, m_cbTrail.GetAddressOf());
 		ID3D11PixelShader* trailPS = ResolvePixelShader(device, style.shaderName);
-		if (!trailPS) trailPS = s_universalTrailPS.Get();
+		// Never bind the particle multi-style pixel shader to a trail/ribbon stream if a custom trail shader is missing.
+		if (!trailPS || trailPS == s_multiStyleParticlePS.Get())
+		{
+			trailPS = s_universalTrailPS.Get();
+		}
 		context->PSSetShader(trailPS, nullptr, 0);
 		context->PSSetConstantBuffers(0, 1, m_cbTrail.GetAddressOf());
 		ID3D11ShaderResourceView* noiseSRV = s_sharedNoiseSRV.Get();
@@ -2060,8 +2077,15 @@ namespace HEIN
 			gameContext.debugCollisionRenderer->QueueLine(dbgBase, dbgTip, DirectX::SimpleMath::Color(0.0f, 1.0f, 1.0f, 1.0f));
 		}
 
+		// - Sample shared engine wind field at emitter world position for wind-coupled slots
+		DirectX::SimpleMath::Vector3 sampledWind = DirectX::SimpleMath::Vector3::Zero;
+		if (gameContext.windFieldSystem != nullptr)
+		{
+			sampledWind = gameContext.windFieldSystem->SampleWindCPU(world.Translation());
+		}
+
 		// - Render GPU Billboard Emitters
-		DrawParticlePool(device, context, gameContext.commonStates, m_gameplayPool, view, proj, -1);
+		DrawParticlePool(device, context, gameContext.commonStates, m_gameplayPool, view, proj, -1, sampledWind);
 
 		// - Render Live-Tracked Ad-Hoc Particle Head Batches (e.g. Projectile Heads)
 		if (!m_adHocHeadBatches.empty())
@@ -2139,7 +2163,7 @@ namespace HEIN
 					{
 						m_adHocPool.slotActiveCounts[slotIdx] = 1;
 					}
-					DrawParticlePool(device, context, gameContext.commonStates, m_adHocPool, view, proj, static_cast<int>(slotIdx));
+					DrawParticlePool(device, context, gameContext.commonStates, m_adHocPool, view, proj, static_cast<int>(slotIdx), sampledWind);
 				}
 			}
 		}
@@ -2602,6 +2626,7 @@ namespace HEIN
 			s["RandomInitialRotation"] = slot.randomInitialRotation;
 			s["RadialVelocity"]        = slot.radialVelocity;
 			s["VortexOrbitSpeed"]      = slot.vortexOrbitSpeed;
+			s["WindInfluence"]         = slot.windInfluence;
 			s["UseMidColor"]           = slot.useMidColor;
 			s["MidColor"]              = { slot.midColor.x, slot.midColor.y, slot.midColor.z, slot.midColor.w };
 			s["ImageRevealMode"]       = static_cast<int>(slot.imageRevealMode);
@@ -2818,6 +2843,7 @@ namespace HEIN
 			if (s.contains("RandomInitialRotation") && s["RandomInitialRotation"].is_boolean()) slot.randomInitialRotation = s["RandomInitialRotation"].get<bool>();
 			if (s.contains("RadialVelocity") && s["RadialVelocity"].is_number()) slot.radialVelocity = s["RadialVelocity"].get<float>();
 			if (s.contains("VortexOrbitSpeed") && s["VortexOrbitSpeed"].is_number()) slot.vortexOrbitSpeed = s["VortexOrbitSpeed"].get<float>();
+			if (s.contains("WindInfluence") && s["WindInfluence"].is_number()) slot.windInfluence = s["WindInfluence"].get<float>();
 			if (s.contains("UseMidColor") && s["UseMidColor"].is_boolean()) slot.useMidColor = s["UseMidColor"].get<bool>();
 			if (s.contains("MidColor") && s["MidColor"].is_array() && s["MidColor"].size() >= 4)
 			{
@@ -2927,15 +2953,15 @@ namespace HEIN
 		}
 
 		std::error_code ec;
-		const std::string vfxDir = AssetRegistry::ResolvePath("Resources/Data/VFX");
+		const std::filesystem::path vfxDir = StringUtils::Utf8ToPath(AssetRegistry::ResolvePath("Resources/Data/VFX"));
 		if (std::filesystem::exists(vfxDir, ec) && std::filesystem::is_directory(vfxDir, ec))
 		{
 			for (const auto& entry : std::filesystem::directory_iterator(vfxDir, ec))
 			{
 				if (ec || !entry.is_regular_file()) continue;
-				if (entry.path().extension() == ".json")
+				if (entry.path().extension() == L".json")
 				{
-					assets.push_back("Resources/Data/VFX/" + entry.path().filename().string());
+					assets.push_back("Resources/Data/VFX/" + StringUtils::PathToUtf8(entry.path().filename()));
 				}
 			}
 		}
@@ -3474,7 +3500,7 @@ namespace HEIN
 			"Streak Spark (Sparks / Clash / Lightning)",
 			"Soft Wisp (Fire / Souls / Embers)",
 			"Shock Ring (Parry / Magic Circle Ring)",
-			"Square (CyberPunk vibe)",
+			"Sharp Quad (Geometric)",
 			"Textured Sprite (Custom RGBA)",
 			"Diamond Shape",
 			"Octagon (8-Sided Shockwave / Seal)",
@@ -3695,6 +3721,7 @@ namespace HEIN
 		ImGui::DragFloat("Velocity Stretch", &slot.stretchFactor, 0.005f, 0.0f, 0.5f, "%.3f");
 		ImGui::DragFloat("Radial Velocity", &slot.radialVelocity, 0.25f, -50.0f, 50.0f, "%.2f m/s");
 		ImGui::DragFloat("Vortex Orbit Speed", &slot.vortexOrbitSpeed, 0.1f, -20.0f, 20.0f, "%.2f rad/s");
+		ImGui::SliderFloat("Wind Field Influence", &slot.windInfluence, 0.0f, 3.0f, "%.2f");
 
 		ImGui::Separator();
 		ImGui::TextColored(ImVec4(0.55f, 0.85f, 1.0f, 1.0f), "Over Lifetime & Shader Parameters");

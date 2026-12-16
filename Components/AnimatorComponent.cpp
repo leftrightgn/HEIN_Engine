@@ -32,6 +32,8 @@ namespace HEIN
 		, m_poseSource(std::make_unique<DirectionalLocomotionPoseSource>())
 	{
 		m_sprintTagBit = TagRegistry::Instance().GetOrRegisterBit("Sprint");
+		std::random_device rd;
+		m_idleVariant.rng.seed(rd());
 	}
 
 	SkinnedModelComponent* AnimatorComponent::ResolveTargetModel() const
@@ -413,6 +415,20 @@ namespace HEIN
 		if (!model || !model->IsVisible() || !m_locomotionDriven || !m_poseSource)
 		{
 			return;
+		}
+
+		// Yield pose-source control to standstill idle variants only while truly stationary and free of upper-body overlays.
+		// Any movement input or overlay automatically resumes locomotion on the exact same frame with zero latency.
+		if (m_poseSourcePaused)
+		{
+			const bool hasMovement =
+				(m_intent.desiredVelocity.LengthSquared() >= 0.04f) ||
+				(m_intent.currentVelocity.LengthSquared() >= 0.04f);
+			if (!hasMovement && !m_overlayActive)
+			{
+				return;
+			}
+			m_poseSourcePaused = false;
 		}
 
 		auto* directional = GetDirectionalPoseSource();
@@ -832,6 +848,10 @@ namespace HEIN
 
 	void AnimatorComponent::EvaluateAnimation(float deltaTime)
 	{
+		if (deltaTime > 0.0f)
+		{
+			UpdateIdleVariant(deltaTime);
+		}
 		EvaluateAnimationInternal(deltaTime, false);
 	}
 
@@ -3339,11 +3359,28 @@ namespace HEIN
 			}
 			data["MotionMatchingConfig"] = mmJson;
 		}
+		SerializeProceduralModules(data);
 		return data;
 	}
 
 	void AnimatorComponent::Deserialize(const nlohmann::json& data)
 	{
+		// Backwards-compatible auto-migration when legacy IdleVariantComponent or ProceduralAnimationComponent JSON merges onto AnimatorComponent.
+		const bool isLegacyIdleOnly = !data.contains("Animations") && !data.contains("BaseAnimSetPath") &&
+			(data.contains("BaseIdleClips") || data.contains("IdleBreakClips"));
+		if (isLegacyIdleOnly)
+		{
+			DeserializeLegacyIdleVariant(data);
+			return;
+		}
+		const bool isLegacyIKOnly = !data.contains("Animations") && !data.contains("BaseAnimSetPath") &&
+			(data.contains("IKChains") || data.contains("GlobalIKWeight"));
+		if (isLegacyIKOnly)
+		{
+			DeserializeLegacyProceduralIK(data);
+			return;
+		}
+
 		IComponent::Deserialize(data);
 		m_baseAnimSetPath.clear();
 		m_baseAnimationPaths.clear();
@@ -3511,6 +3548,7 @@ namespace HEIN
 				motionMatching->SetConfig(cfg);
 			}
 		}
+		DeserializeProceduralModules(data);
 	}
 
 	void AnimatorComponent::InitializeAfterDeserialize(GameContext& /*gameContext*/)
@@ -4029,6 +4067,8 @@ namespace HEIN
 			}
 			ImGui::TreePop();
 		}
+
+		DrawProceduralModulesInspectorGUI();
 
 		if (poseEdited)
 		{

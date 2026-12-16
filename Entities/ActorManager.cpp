@@ -243,12 +243,12 @@ void HEIN::ActorManager::UpdateAll(float deltaTime)
 
 void HEIN::ActorManager::LateUpdateAll(float deltaTime)
 {
-    // Foot IK finishes across every actor before any attached child socket reads parent bone transforms.
+    // Post-physics IK inside AnimatorComponent::LateUpdate runs before attached sockets read parent bone transforms.
     LateUpdatePhaseAll(TickPhase::PostPhysicsIK, deltaTime);
+    LateUpdatePhaseAll(TickPhase::Animation, deltaTime);
     LateUpdatePhaseAll(TickPhase::Attachments, deltaTime);
     LateUpdatePhaseAll(TickPhase::Intent, deltaTime);
     LateUpdatePhaseAll(TickPhase::StateAndLoadout, deltaTime);
-    LateUpdatePhaseAll(TickPhase::Animation, deltaTime);
     LateUpdatePhaseAll(TickPhase::Locomotion, deltaTime);
     LateUpdatePhaseAll(TickPhase::Default, deltaTime);
 }

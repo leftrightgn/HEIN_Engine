@@ -9,28 +9,23 @@
 #include "Components/ColliderComponent/OBBColliderComponent.h"
 #include "Components/ColliderComponent/SphereColliderComponent.h"
 #include "Components/ColliderComponent/TerrainColliderComponent.h"
-#include "Components/DamageDealerComponent.h"
 #include "Components/FogComponent.h"
 #include "Components/FoliageComponent.h"
-#include "Components/GaugeComponent.h"
-#include "Components/HealthComponent.h"
+#include "Components/GrassInteractorComponent.h"
+#include "Components/WindZoneComponent.h"
 #include "Components/LightComponent.h"
-#include "Components/ProceduralAnimationComponent.h"
 #include "Components/RigidBodyComponent.h"
 #include "Components/SkeletalColliderComponent.h"
 #include "Components/SkinnedModelComponent.h"
-#include "Components/SlidingDoorComponent.h"
 #include "Components/SocketAttachmentComponent.h"
 #include "Components/SocketComponent.h"
 #include "Components/StaticModelComponent.h"
 #include "Components/TerrainComponent.h"
 #include "Components/TransformComponent.h"
-#include "Components/UIButtonComponent.h"
 #include "Components/UIComponent.h"
 #include "Components/ParticleComponent.h"
 #include "Components/SoundComponent.h"
 #include "Components/PostProcessVolumeComponent.h"
-#include "Components/FactionComponent.h"
 #include <algorithm>
 #include <functional>
 #include <string>
@@ -138,8 +133,6 @@ namespace HEIN
 		static void Initialize()
 		{
 			RegisterComponent<TransformComponent>("TransformComponent");
-			RegisterComponent<DamageDealerComponent>("DamageDealerComponent");
-			RegisterComponent<HealthComponent>("HealthComponent");
 			RegisterComponent<RigidBodyComponent>("RigidBodyComponent");
 			RegisterComponent<SkeletalColliderComponent>("SkeletalColliderComponent");
 			RegisterComponent<SkinnedModelComponent>("SkinnedModelComponent");
@@ -153,21 +146,37 @@ namespace HEIN
 			RegisterComponent<MeshColliderComponent>("MeshColliderComponent");
 			RegisterComponent<OBBColliderComponent>("OBBColliderComponent");
 			RegisterComponent<SphereColliderComponent>("SphereColliderComponent");
-			RegisterComponent<UIButtonComponent>("UIButtonComponent");
 			RegisterComponent<UIComponent>("UIComponent");
+			RegisterLegacyCreator("UIButtonComponent", [](HEIN::Actor* owner, [[maybe_unused]] HEIN::ActorManager* manager) -> HEIN::IComponent*
+			{
+				if (!owner) return nullptr;
+				if (auto* existing = owner->GetComponent<UIComponent>()) return existing;
+				return owner->AddComponent<UIComponent>();
+			});
 			RegisterComponent<TerrainComponent>("TerrainComponent");
 			RegisterComponent<TerrainColliderComponent>("TerrainColliderComponent");
 			RegisterComponent<LightComponent>("LightComponent");
-			RegisterComponent<SlidingDoorComponent>("SlidingDoorComponent");
-			RegisterComponent<ProceduralAnimationComponent>("ProceduralAnimationComponent");
+			auto legacyAnimatorModule = [](HEIN::Actor* owner, [[maybe_unused]] HEIN::ActorManager* manager) -> HEIN::IComponent*
+			{
+				if (!owner) return nullptr;
+				if (auto* existing = owner->GetComponent<AnimatorComponent>()) return existing;
+				return owner->AddComponent<AnimatorComponent>();
+			};
+			RegisterLegacyCreator("ProceduralAnimationComponent", legacyAnimatorModule);
+			RegisterLegacyCreator("IdleVariantComponent", legacyAnimatorModule);
 			RegisterComponent<FogComponent>("FogComponent");
 			RegisterComponent<FoliageComponent>("FoliageComponent");
-			RegisterComponent<GaugeComponent>("GaugeComponent");
+			RegisterComponent<GrassInteractorComponent>("GrassInteractorComponent");
+			RegisterComponent<WindZoneComponent>("WindZoneComponent");
+			RegisterLegacyCreator("GaugeComponent", [](HEIN::Actor* owner, [[maybe_unused]] HEIN::ActorManager* manager) -> HEIN::IComponent*
+			{
+				if (!owner) return nullptr;
+				if (auto* existing = owner->GetComponent<UIComponent>()) return existing;
+				return owner->AddComponent<UIComponent>();
+			});
 			RegisterComponent<ParticleComponent>("ParticleComponent");
 			RegisterComponent<SoundComponent>("SoundComponent");
 			RegisterComponent<PostProcessVolumeComponent>("PostProcessVolumeComponent");
-			RegisterComponent<FactionComponent>("FactionComponent");
-			RegisterAlias("TargetTrackingComponent", "FactionComponent");
 		}
 	};
 }

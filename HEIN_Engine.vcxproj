@@ -268,19 +268,18 @@
     <ClInclude Include="Common\ShaderStructures.h" />
     <ClInclude Include="Components\LightComponent.h" />
     <ClInclude Include="Components\ColliderComponent\TerrainColliderComponent.h" />
-    <ClInclude Include="Components\ProceduralAnimationComponent.h" />
     <ClInclude Include="Components\FogComponent.h" />
     <ClInclude Include="Components\FoliageComponent.h" />
+    <ClInclude Include="Components\GrassInteractorComponent.h" />
+    <ClInclude Include="Components\WindZoneComponent.h" />
     <ClInclude Include="Components\TerrainComponent.h" />
-    <ClInclude Include="Components\GaugeComponent.h" />
-    <ClInclude Include="Components\UIButtonComponent.h" />
     <ClInclude Include="Components\UIComponent.h" />
     <ClInclude Include="Components\ParticleComponent.h" />
     <ClInclude Include="Components\SoundComponent.h" />
     <ClInclude Include="Components\PostProcessVolumeComponent.h" />
-    <ClInclude Include="Components\FactionComponent.h" />
     <ClInclude Include="Components\HudVisibility.h" />
     <ClInclude Include="System\PostProcessSystem.h" />
+    <ClInclude Include="System\WindFieldSystem.h" />
     <ClInclude Include="System\SceneRenderer.h" />
     <ClInclude Include="System\AudioSystem.h" />
     <ClInclude Include="Assets\AssetTypes.h" />
@@ -300,18 +299,17 @@
     </ClCompile>
     <ClCompile Include="System\ShadowSystem.cpp" />
     <ClCompile Include="Components\ColliderComponent\TerrainColliderComponent.cpp" />
-    <ClCompile Include="Components\ProceduralAnimationComponent.cpp" />
     <ClCompile Include="Components\FogComponent.cpp" />
     <ClCompile Include="Components\FoliageComponent.cpp" />
+    <ClCompile Include="Components\GrassInteractorComponent.cpp" />
+    <ClCompile Include="Components\WindZoneComponent.cpp" />
     <ClCompile Include="Components\TerrainComponent.cpp" />
-    <ClCompile Include="Components\GaugeComponent.cpp" />
-    <ClCompile Include="Components\UIButtonComponent.cpp" />
     <ClCompile Include="Components\UIComponent.cpp" />
     <ClCompile Include="Components\ParticleComponent.cpp" />
     <ClCompile Include="Components\SoundComponent.cpp" />
     <ClCompile Include="Components\PostProcessVolumeComponent.cpp" />
-    <ClCompile Include="Components\FactionComponent.cpp" />
     <ClCompile Include="System\PostProcessSystem.cpp" />
+    <ClCompile Include="System\WindFieldSystem.cpp" />
     <ClCompile Include="System\SceneRenderer.cpp" />
     <ClCompile Include="System\AudioSystem.cpp" />
     <ClCompile Include="Components\LightComponent.cpp" />
@@ -376,6 +374,56 @@
       <ShaderType Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">Vertex</ShaderType>
       <ShaderModel Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">5.0</ShaderModel>
       <ShaderType Condition="'$(Configuration)|$(Platform)'=='Release|x64' or '$(Configuration)|$(Platform)'=='Shipping|x64'">Vertex</ShaderType>
+      <ShaderModel Condition="'$(Configuration)|$(Platform)'=='Release|x64' or '$(Configuration)|$(Platform)'=='Shipping|x64'">5.0</ShaderModel>
+    </FxCompile>
+    <FxCompile Include="Shaders\Foliage_Shadow_VS.hlsl">
+      <ShaderType Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">Vertex</ShaderType>
+      <ShaderModel Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">5.0</ShaderModel>
+      <ShaderType Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">Vertex</ShaderType>
+      <ShaderModel Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">5.0</ShaderModel>
+      <ShaderType Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">Vertex</ShaderType>
+      <ShaderModel Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">5.0</ShaderModel>
+      <ShaderType Condition="'$(Configuration)|$(Platform)'=='Release|x64' or '$(Configuration)|$(Platform)'=='Shipping|x64'">Vertex</ShaderType>
+      <ShaderModel Condition="'$(Configuration)|$(Platform)'=='Release|x64' or '$(Configuration)|$(Platform)'=='Shipping|x64'">5.0</ShaderModel>
+    </FxCompile>
+    <FxCompile Include="Shaders\GrassCull_CS.hlsl">
+      <ShaderType Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">Compute</ShaderType>
+      <ShaderModel Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">5.0</ShaderModel>
+      <ShaderType Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">Compute</ShaderType>
+      <ShaderModel Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">5.0</ShaderModel>
+      <ShaderType Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">Compute</ShaderType>
+      <ShaderModel Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">5.0</ShaderModel>
+      <ShaderType Condition="'$(Configuration)|$(Platform)'=='Release|x64' or '$(Configuration)|$(Platform)'=='Shipping|x64'">Compute</ShaderType>
+      <ShaderModel Condition="'$(Configuration)|$(Platform)'=='Release|x64' or '$(Configuration)|$(Platform)'=='Shipping|x64'">5.0</ShaderModel>
+    </FxCompile>
+    <FxCompile Include="Shaders\GrassPlace_CS.hlsl">
+      <ShaderType Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">Compute</ShaderType>
+      <ShaderModel Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">5.0</ShaderModel>
+      <ShaderType Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">Compute</ShaderType>
+      <ShaderModel Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">5.0</ShaderModel>
+      <ShaderType Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">Compute</ShaderType>
+      <ShaderModel Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">5.0</ShaderModel>
+      <ShaderType Condition="'$(Configuration)|$(Platform)'=='Release|x64' or '$(Configuration)|$(Platform)'=='Shipping|x64'">Compute</ShaderType>
+      <ShaderModel Condition="'$(Configuration)|$(Platform)'=='Release|x64' or '$(Configuration)|$(Platform)'=='Shipping|x64'">5.0</ShaderModel>
+    </FxCompile>
+    <FxCompile Include="Shaders\GrassTrailUpdate_CS.hlsl">
+      <ShaderType Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">Compute</ShaderType>
+      <ShaderModel Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">5.0</ShaderModel>
+      <ShaderType Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">Compute</ShaderType>
+      <ShaderModel Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">5.0</ShaderModel>
+      <ShaderType Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">Compute</ShaderType>
+      <ShaderModel Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">5.0</ShaderModel>
+      <ShaderType Condition="'$(Configuration)|$(Platform)'=='Release|x64' or '$(Configuration)|$(Platform)'=='Shipping|x64'">Compute</ShaderType>
+      <ShaderModel Condition="'$(Configuration)|$(Platform)'=='Release|x64' or '$(Configuration)|$(Platform)'=='Shipping|x64'">5.0</ShaderModel>
+    </FxCompile>
+    <FxCompile Include="Shaders\WindFieldUpdate_CS.hlsl">
+      <ShaderType Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">Compute</ShaderType>
+      <ShaderModel Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">5.0</ShaderModel>
+      <ShaderType Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">Compute</ShaderType>
+      <ShaderModel Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">5.0</ShaderModel>
+      <ShaderType Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">Compute</ShaderType>
+      <ShaderModel Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">5.0</ShaderModel>
+      <ShaderType Condition="'$(Configuration)|$(Platform)'=='Release|x64' or '$(Configuration)|$(Platform)'=='Shipping|x64'">Compute</ShaderType>
       <ShaderModel Condition="'$(Configuration)|$(Platform)'=='Release|x64' or '$(Configuration)|$(Platform)'=='Shipping|x64'">5.0</ShaderModel>
     </FxCompile>
     <FxCompile Include="Shaders\Particle_Cross_PS.hlsl">
@@ -590,6 +638,16 @@
       <ShaderType Condition="'$(Configuration)|$(Platform)'=='Release|x64' or '$(Configuration)|$(Platform)'=='Shipping|x64'">Pixel</ShaderType>
       <ShaderModel Condition="'$(Configuration)|$(Platform)'=='Release|x64' or '$(Configuration)|$(Platform)'=='Shipping|x64'">5.0</ShaderModel>
     </FxCompile>
+    <FxCompile Include="Shaders\EnergyRibbon_PS.hlsl">
+      <ShaderType Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">Pixel</ShaderType>
+      <ShaderModel Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">5.0</ShaderModel>
+      <ShaderType Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">Pixel</ShaderType>
+      <ShaderModel Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">5.0</ShaderModel>
+      <ShaderType Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">Pixel</ShaderType>
+      <ShaderModel Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">5.0</ShaderModel>
+      <ShaderType Condition="'$(Configuration)|$(Platform)'=='Release|x64' or '$(Configuration)|$(Platform)'=='Shipping|x64'">Pixel</ShaderType>
+      <ShaderModel Condition="'$(Configuration)|$(Platform)'=='Release|x64' or '$(Configuration)|$(Platform)'=='Shipping|x64'">5.0</ShaderModel>
+    </FxCompile>
     <FxCompile Include="Shaders\GaugeUI_PS.hlsl">
       <ShaderType Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">Pixel</ShaderType>
       <ShaderModel Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">5.0</ShaderModel>
@@ -651,6 +709,16 @@
       <ShaderModel Condition="'$(Configuration)|$(Platform)'=='Release|x64' or '$(Configuration)|$(Platform)'=='Shipping|x64'">5.0</ShaderModel>
     </FxCompile>
     <FxCompile Include="Shaders\PostProcess_VolumetricFog_PS.hlsl">
+      <ShaderType Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">Pixel</ShaderType>
+      <ShaderModel Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">5.0</ShaderModel>
+      <ShaderType Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">Pixel</ShaderType>
+      <ShaderModel Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">5.0</ShaderModel>
+      <ShaderType Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">Pixel</ShaderType>
+      <ShaderModel Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">5.0</ShaderModel>
+      <ShaderType Condition="'$(Configuration)|$(Platform)'=='Release|x64' or '$(Configuration)|$(Platform)'=='Shipping|x64'">Pixel</ShaderType>
+      <ShaderModel Condition="'$(Configuration)|$(Platform)'=='Release|x64' or '$(Configuration)|$(Platform)'=='Shipping|x64'">5.0</ShaderModel>
+    </FxCompile>
+    <FxCompile Include="Shaders\PostProcess_TAA_PS.hlsl">
       <ShaderType Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">Pixel</ShaderType>
       <ShaderModel Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">5.0</ShaderModel>
       <ShaderType Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">Pixel</ShaderType>
@@ -725,7 +793,6 @@
     <ClInclude Include="Components\RigidBodyComponent.h" />
     <ClInclude Include="Components\SkeletalColliderComponent.h" />
     <ClInclude Include="Components\SkinnedModelComponent.h" />
-    <ClInclude Include="Components\SlidingDoorComponent.h" />
     <ClInclude Include="Components\SocketAttachmentComponent.h" />
     <ClInclude Include="Components\SocketComponent.h" />
     <ClInclude Include="Components\StaticModelComponent.h" />
@@ -796,10 +863,10 @@
     <ClCompile Include="System\PhysicsSystem.cpp" />
     <ClCompile Include="System\SkeletalColliderSystem.cpp" />
     <ClCompile Include="Components\AnimatorComponent.cpp" />
+    <ClCompile Include="Components\AnimatorComponent_Procedural.cpp" />
     <ClCompile Include="Components\RigidBodyComponent.cpp" />
     <ClCompile Include="Components\SkeletalColliderComponent.cpp" />
     <ClCompile Include="Components\SkinnedModelComponent.cpp" />
-    <ClCompile Include="Components\SlidingDoorComponent.cpp" />
     <ClCompile Include="Components\SocketAttachmentComponent.cpp" />
     <ClCompile Include="Components\SocketComponent.cpp" />
     <ClCompile Include="Components\StaticModelComponent.cpp" />
@@ -871,16 +938,10 @@
     <None Include="Shaders\WeaponTrail_Common.hlsli" />
   </ItemGroup>
   <ItemGroup>
-    <ClInclude Include="System\DamageSystem.h" />
-    <ClInclude Include="Components\HealthComponent.h" />
-    <ClInclude Include="Components\DamageDealerComponent.h" />
     <ClInclude Include="Camera\LockOnCameraMode.h" />
     <ClInclude Include="Camera\TransitCameraMode.h" />
   </ItemGroup>
   <ItemGroup>
-    <ClCompile Include="System\DamageSystem.cpp" />
-    <ClCompile Include="Components\HealthComponent.cpp" />
-    <ClCompile Include="Components\DamageDealerComponent.cpp" />
     <ClCompile Include="Camera\LockOnCameraMode.cpp" />
     <ClCompile Include="Camera\TransitCameraMode.cpp" />
   </ItemGroup>

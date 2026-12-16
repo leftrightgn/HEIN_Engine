@@ -6,6 +6,7 @@
 #include "Assets/PrefabAsset.h"
 #include "Common/StringUtils.h"
 #include "DebugingTools/AssetPickerWidget.h"
+#include "DebugingTools/DebugCollisionRenderer.h"
 #include "System/PhysicsSystem.h"
 #include "ImGui/imgui_internal.h"
 #include <Components/StaticModelComponent.h>
@@ -21,9 +22,7 @@
 #include <Entities/ActorManager.h>
 #include <Components/ColliderComponent/MeshColliderComponent.h>
 #include <Factory/ComponentFactory.h>
-#include <Components/UIButtonComponent.h>
 #include <Components/UIComponent.h>
-#include <Components/GaugeComponent.h>
 #include <Components/HudVisibility.h>
 #include <Components/AnimatorComponent.h>
 #include <Components/SkinnedModelComponent.h>
@@ -128,8 +127,8 @@ namespace HEIN
 		const DirectX::SimpleMath::Vector3& spawnPos
 	)
 	{
-		const std::filesystem::path p(virtualPath);
-		const std::wstring baseName = StringUtils::ToWString(p.stem().string());
+		const std::filesystem::path p = StringUtils::Utf8ToPath(virtualPath);
+		const std::wstring baseName = p.stem().wstring();
 		std::wstring uniqueName = baseName.empty() ? L"MeshActor" : baseName;
 		int suffix = 1;
 		while (manager.GetActorByName(uniqueName) != nullptr)
@@ -144,7 +143,7 @@ namespace HEIN
 		if (tr) tr->SetPosition(spawnPos);
 
 		const std::wstring wModelPath = StringUtils::ToWString(virtualPath);
-		const std::wstring wTexDir = StringUtils::ToWString(p.parent_path().generic_string() + "/");
+		const std::wstring wTexDir = p.parent_path().generic_wstring() + L"/";
 		if (isSkinned)
 		{
 			auto* sk = actor->AddComponent<SkinnedModelComponent>();
@@ -364,6 +363,9 @@ namespace HEIN
 				nextLayout = EditorViewportLayout::SplitSideBySide;
 				break;
 			case EditorViewportLayout::SplitSideBySide:
+				nextLayout = EditorViewportLayout::UIViewOnly;
+				break;
+			case EditorViewportLayout::UIViewOnly:
 			default:
 				nextLayout = EditorViewportLayout::SceneViewOnly;
 				break;
@@ -833,12 +835,33 @@ namespace HEIN
 				m_rightPanelMode = RightPanelMode::UIStudio;
 				if (m_viewportLayout == EditorViewportLayout::SceneViewOnly)
 				{
-					SetViewportLayout(EditorViewportLayout::SplitSideBySide);
+					SetViewportLayout(EditorViewportLayout::UIViewOnly);
 				}
 				if (m_selectedActor != nullptr)
 				{
 					g_ActiveGizmoTarget = PickGizmoTargetForActor(m_selectedActor, m_rightPanelMode);
 				}
+			}
+			ImGui::PopStyleColor();
+		}
+
+		// One-click isolated 2D UI Canvas View toggle (hides 3D world and shows only 2D UI + alignment grid).
+		SameLineWrap(95.0f);
+		if (m_viewportLayout == EditorViewportLayout::UIViewOnly)
+		{
+			ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.12f, 0.72f, 0.88f, 1.0f));
+			if (ImGui::Button("UI VIEW [ON]"))
+			{
+				SetViewportLayout(m_lastNonUILayout);
+			}
+			ImGui::PopStyleColor();
+		}
+		else
+		{
+			ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.14f, 0.34f, 0.48f, 1.0f));
+			if (ImGui::Button("UI VIEW"))
+			{
+				SetViewportLayout(EditorViewportLayout::UIViewOnly);
 			}
 			ImGui::PopStyleColor();
 		}
@@ -944,39 +967,33 @@ namespace HEIN
 		{
 			HEIN::Actor* newActor = manager.CreateActor(L"UIButton");
 			newActor->AddComponent<HEIN::TransformComponent>();
-			auto* btn = newActor->AddComponent<HEIN::UIButtonComponent>();
-			btn->SetElementType(HEIN::UIElementType::Button);
-			btn->SetText("Button");
-			btn->Initialize(gameContext, nullptr, nullptr, nullptr);
+			auto* ui = newActor->AddComponent<HEIN::UIComponent>();
+			ui->AddButton("Button", { 100.0f, 100.0f }, { 200.0f, 50.0f }, "Button");
 			newActor->Start();
 			SelectActor(newActor);
-			g_ActiveGizmoTarget = btn;
+			g_ActiveGizmoTarget = ui;
 		}
 		SameLineWrap(90.0f);
 		if (ImGui::Button("+ UI Image"))
 		{
 			HEIN::Actor* newActor = manager.CreateActor(L"UIImage");
 			newActor->AddComponent<HEIN::TransformComponent>();
-			auto* img = newActor->AddComponent<HEIN::UIButtonComponent>();
-			img->SetElementType(HEIN::UIElementType::Image);
-			img->Initialize(gameContext, nullptr, nullptr, nullptr);
+			auto* ui = newActor->AddComponent<HEIN::UIComponent>();
+			ui->AddImage("Image", { 100.0f, 100.0f }, { 200.0f, 200.0f });
 			newActor->Start();
 			SelectActor(newActor);
-			g_ActiveGizmoTarget = img;
+			g_ActiveGizmoTarget = ui;
 		}
 		SameLineWrap(90.0f);
 		if (ImGui::Button("+ UI Text"))
 		{
 			HEIN::Actor* newActor = manager.CreateActor(L"UIText");
 			newActor->AddComponent<HEIN::TransformComponent>();
-			auto* txt = newActor->AddComponent<HEIN::UIButtonComponent>();
-			txt->SetElementType(HEIN::UIElementType::Text);
-			txt->SetText("New Text Label");
-			txt->SetFontSize(1.5f);
-			txt->Initialize(gameContext, nullptr, nullptr, nullptr);
+			auto* ui = newActor->AddComponent<HEIN::UIComponent>();
+			ui->AddText("Text", { 100.0f, 100.0f }, "New Text Label", 1.5f);
 			newActor->Start();
 			SelectActor(newActor);
-			g_ActiveGizmoTarget = txt;
+			g_ActiveGizmoTarget = ui;
 		}
 		SameLineWrap(80.0f);
 		if (ImGui::Button("+ Camera"))
@@ -1036,6 +1053,31 @@ namespace HEIN
 
 		SameLineWrap(115.0f);
 		ImGui::Checkbox("Show Colliders", &m_showColliders);
+		if (gameContext.debugCollisionRenderer != nullptr)
+		{
+			ImGui::SameLine(0.0f, 4.0f);
+			if (ImGui::SmallButton("Colors##ColliderPalette"))
+			{
+				ImGui::OpenPopup("ColliderDebugPalettePopup");
+			}
+			if (ImGui::BeginPopup("ColliderDebugPalettePopup"))
+			{
+				ColliderDebugPalette& pal = gameContext.debugCollisionRenderer->GetDebugPalette();
+				ImGui::TextDisabled("Collider Debug Colors");
+				ImGui::Separator();
+				ImGui::ColorEdit3("Active", &pal.activeColor.x);
+				ImGui::ColorEdit3("Disabled (Off)", &pal.disabledColor.x);
+				ImGui::ColorEdit3("Invincible (I-Frames)", &pal.invincibleColor.x);
+				ImGui::ColorEdit3("Trigger", &pal.triggerColor.x);
+				ImGui::ColorEdit3("Colliding", &pal.collidingColor.x);
+				ImGui::ColorEdit3("Selected", &pal.selectedColor.x);
+				if (ImGui::SmallButton("Reset Defaults"))
+				{
+					gameContext.debugCollisionRenderer->ResetDebugPalette();
+				}
+				ImGui::EndPopup();
+			}
+		}
 		SameLineWrap(85.0f);
 		ImGui::Checkbox("Show UI", &m_showUI);
 		SameLineWrap(125.0f);
@@ -1134,6 +1176,16 @@ namespace HEIN
 				m_sceneContentPos = contentPos;
 				m_isSceneViewHovered = ImGui::IsWindowHovered(ImGuiHoveredFlags_RootAndChildWindows | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
 				m_isSceneViewFocused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
+
+				D3D11_VIEWPORT editorSceneVp = {};
+				editorSceneVp.TopLeftX = contentPos.x;
+				editorSceneVp.TopLeftY = contentPos.y;
+				editorSceneVp.Width = contentSize.x;
+				editorSceneVp.Height = contentSize.y;
+				editorSceneVp.MinDepth = 0.0f;
+				editorSceneVp.MaxDepth = 1.0f;
+				const_cast<GameContext&>(gameContext).sceneViewport = editorSceneVp;
+				const_cast<GameContext&>(gameContext).isSceneViewHovered = m_isSceneViewHovered;
 
 				SetActiveViewportRect(contentPos.x, contentPos.y, contentSize.x, contentSize.y);
 
@@ -1271,6 +1323,11 @@ namespace HEIN
 		// -------------------------------------------------------------------------
 		// DRAW THE GAME VIEW WINDOW (Connectable & Dockable)
 		// -------------------------------------------------------------------------
+		if (m_focusGameViewNextFrame)
+		{
+			ImGui::SetNextWindowFocus();
+			m_focusGameViewNextFrame = false;
+		}
 		ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
 		if (ImGui::Begin("Game View", nullptr, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse))
 		{
@@ -1290,6 +1347,43 @@ namespace HEIN
 						reinterpret_cast<ImTextureID>(m_gameSRV),
 						contentSize
 					);
+				}
+
+				// Isolated 2D UI Canvas grid, safe-area guides, and mode badge when UIViewOnly is active.
+				if (m_viewportLayout == EditorViewportLayout::UIViewOnly)
+				{
+					ImDrawList* uiDl = ImGui::GetWindowDrawList();
+					if (m_showUICanvasGrid)
+					{
+						const float stepX = contentSize.x / 20.0f; // 64px in 1280 reference canvas
+						const float stepY = contentSize.y / 12.0f; // 60px in 720 reference canvas
+						const ImU32 gridCol = IM_COL32(255, 255, 255, 20);
+						const ImU32 centerCol = IM_COL32(90, 210, 255, 55);
+						const ImU32 safeCol = IM_COL32(255, 210, 80, 75);
+						for (int gx = 1; gx < 20; ++gx)
+						{
+							const float lx = contentPos.x + gx * stepX;
+							uiDl->AddLine(ImVec2(lx, contentPos.y), ImVec2(lx, contentPos.y + contentSize.y), (gx == 10) ? centerCol : gridCol, (gx == 10) ? 1.5f : 1.0f);
+						}
+						for (int gy = 1; gy < 12; ++gy)
+						{
+							const float ly = contentPos.y + gy * stepY;
+							uiDl->AddLine(ImVec2(contentPos.x, ly), ImVec2(contentPos.x + contentSize.x, ly), (gy == 6) ? centerCol : gridCol, (gy == 6) ? 1.5f : 1.0f);
+						}
+						// 90% title-safe guide box
+						const float padX = contentSize.x * 0.05f;
+						const float padY = contentSize.y * 0.05f;
+						uiDl->AddRect(
+							ImVec2(contentPos.x + padX, contentPos.y + padY),
+							ImVec2(contentPos.x + contentSize.x - padX, contentPos.y + contentSize.y - padY),
+							safeCol, 0.0f, 0, 1.0f
+						);
+					}
+					const char* uiBadge = "UI CANVAS ONLY (1280x720) — Click any UI widget to edit";
+					const ImVec2 bSz = ImGui::CalcTextSize(uiBadge);
+					const ImVec2 bPos(contentPos.x + 10.0f, contentPos.y + contentSize.y - bSz.y - 10.0f);
+					uiDl->AddRectFilled(ImVec2(bPos.x - 6.0f, bPos.y - 3.0f), ImVec2(bPos.x + bSz.x + 6.0f, bPos.y + bSz.y + 3.0f), IM_COL32(12, 24, 34, 215), 4.0f);
+					uiDl->AddText(bPos, IM_COL32(95, 235, 255, 255), uiBadge);
 				}
 
 				if (gameContext.showFPS)
@@ -1357,9 +1451,8 @@ namespace HEIN
 					g_ActiveGizmoTarget->DrawGizmo(gameView, gameProj, m_currentGinzmoOperation, m_currentGinzmo);
 				}
 
-				// Click-to-select 2D HUD widgets inside Game View when authoring in UI Studio
-				if (m_rightPanelMode == RightPanelMode::UIStudio &&
-					m_selectedActor != nullptr &&
+				// Click-to-select 2D HUD widgets inside Game View when authoring in UI Studio or UI-Only Canvas View
+				if ((m_rightPanelMode == RightPanelMode::UIStudio || m_viewportLayout == EditorViewportLayout::UIViewOnly) &&
 					!gameContext.isGameViewFocused &&
 					m_isGameViewHovered &&
 					!playBtnHovered &&
@@ -1369,80 +1462,62 @@ namespace HEIN
 				{
 					const float refX = (io.MousePos.x - contentPos.x) * (1280.0f / std::max(1.0f, contentSize.x));
 					const float refY = (io.MousePos.y - contentPos.y) * (720.0f / std::max(1.0f, contentSize.y));
-					const ActorID rootID = ResolveHudOwnerActorID(m_selectedActor, &manager);
-					Actor* rootActor = manager.GetActor(rootID);
-					if (rootActor != nullptr)
+
+					std::vector<Actor*> candidates;
+					std::unordered_set<ActorID> visited;
+					if (m_selectedActor != nullptr)
 					{
-						std::vector<Actor*> subtree;
-						std::unordered_set<ActorID> visited;
-						subtree.push_back(rootActor);
-						visited.insert(rootID);
-						for (size_t idx = 0; idx < subtree.size(); ++idx)
+						const ActorID rootID = ResolveHudOwnerActorID(m_selectedActor, &manager);
+						if (Actor* rootActor = manager.GetActor(rootID))
 						{
-							for (ActorID childID : subtree[idx]->GetChildren())
+							candidates.push_back(rootActor);
+							visited.insert(rootID);
+							for (size_t idx = 0; idx < candidates.size(); ++idx)
 							{
-								if (visited.insert(childID).second)
+								for (ActorID childID : candidates[idx]->GetChildren())
 								{
-									if (Actor* child = manager.GetActor(childID))
+									if (visited.insert(childID).second)
 									{
-										subtree.push_back(child);
+										if (Actor* child = manager.GetActor(childID))
+										{
+											candidates.push_back(child);
+										}
 									}
 								}
 							}
 						}
-
-						bool picked = false;
-						for (Actor* cand : subtree)
+					}
+					// In UI-Only view, allow picking any active/visible UI actor across the entire scene.
+					if (m_viewportLayout == EditorViewportLayout::UIViewOnly)
+					{
+						for (const auto& pair : manager.GetAllActors())
 						{
-							if (picked) break;
-							cand->ForEachComponent<IComponent>([&](IComponent* comp)
+							Actor* act = pair.second.get();
+							if (act && act->IsActive() && act->IsVisible() && visited.insert(act->GetID()).second)
 							{
-								if (picked || !comp) return;
-								if (auto* btn = dynamic_cast<UIButtonComponent*>(comp))
-								{
-									if (!btn->IsVisible()) return;
-									const auto pos = btn->GetPosition();
-									const auto sz = btn->GetSize();
-									if (refX >= pos.x && refX <= pos.x + sz.x && refY >= pos.y && refY <= pos.y + sz.y)
-									{
-										SelectActor(cand);
-										g_ActiveGizmoTarget = btn;
-										picked = true;
-									}
-								}
-								else if (auto* gauge = dynamic_cast<GaugeComponent*>(comp))
-								{
-									if (!gauge->IsVisible() || gauge->GetAnchorMode() != GaugeAnchorMode::ScreenSpace) return;
-									const auto anchor = gauge->GetScreenPosition();
-									for (int bi = 0; bi < gauge->GetBarCount(); ++bi)
-									{
-										if (const GaugeBarDef* bar = gauge->GetBar(bi))
-										{
-											const float bx = anchor.x + bar->offset.x;
-											const float by = anchor.y + bar->offset.y;
-											if (refX >= bx && refX <= bx + bar->size.x && refY >= by && refY <= by + bar->size.y)
-											{
-												SelectActor(cand);
-												g_ActiveGizmoTarget = gauge;
-												gauge->SetSelectedGizmoBarIndex(bi);
-												picked = true;
-												break;
-											}
-										}
-									}
-								}
-								else if (auto* editable = dynamic_cast<IGizmoEditable*>(comp))
-								{
-									if (!editable->Is2DGizmo()) return;
-									if (editable->HitTest2D(refX, refY))
-									{
-										SelectActor(cand);
-										g_ActiveGizmoTarget = editable;
-										picked = true;
-									}
-								}
-							});
+								candidates.push_back(act);
+							}
 						}
+					}
+
+					bool picked = false;
+					for (Actor* cand : candidates)
+					{
+						if (picked) break;
+						cand->ForEachComponent<IComponent>([&](IComponent* comp)
+						{
+							if (picked || !comp) return;
+							if (auto* editable = dynamic_cast<IGizmoEditable*>(comp))
+							{
+								if (!editable->Is2DGizmo()) return;
+								if (editable->HitTest2D(refX, refY))
+								{
+									SelectActor(cand);
+									g_ActiveGizmoTarget = editable;
+									picked = true;
+								}
+							}
+						});
 					}
 				}
 			}
@@ -2443,7 +2518,7 @@ namespace HEIN
 
 				// Style combo
 				const char* styleNames[] = {
-					"Elden Ring Needle",
+					"Thin Line & Sliding Needle",
 					"Solid Fill",
 					"Segmented",
 					"Custom Textured"
@@ -2578,7 +2653,7 @@ namespace HEIN
 				ImGui::DragFloat("Tip Title Font Size", &m_editorTransitionDesc.titleFontSize, 0.05f, 0.2f, 3.0f, "%.2fx");
 				ImGui::DragFloat("Tip Desc Font Size", &m_editorTransitionDesc.descFontSize, 0.05f, 0.2f, 3.0f, "%.2fx");
 
-				// SpriteFont Selection Dropdown Combo (Like UIButtonComponent)
+				// SpriteFont Selection Dropdown Combo
 				if (!m_editorTransitionDesc.spriteFontPath.empty() && !EditorUtils::DoesFontFileExistOnDisk(m_editorTransitionDesc.spriteFontPath))
 				{
 					m_editorTransitionDesc.spriteFontPath = L"";
@@ -2588,7 +2663,7 @@ namespace HEIN
 					}
 				}
 
-				auto discoveredFonts = UIButtonComponent::GetDiscoveredFontPaths();
+				auto discoveredFonts = UIComponent::GetDiscoveredFontPaths();
 				std::vector<std::string> comboItems;
 				comboItems.push_back("Default (Built-in / Fallback)");
 				int currentFontIdx = 0;
@@ -2655,7 +2730,7 @@ namespace HEIN
 					{
 						std::wstring ws = EditorUtils::ImportFontFileToResources(szFile);
 						m_editorTransitionDesc.spriteFontPath = ws;
-						UIButtonComponent::RegisterDiscoveredFont(ws);
+						UIComponent::RegisterDiscoveredFont(ws);
 						if (gameContext.sceneManager)
 						{
 							gameContext.sceneManager->SetSpriteFontPath(ws, gameContext.deviceResources.GetD3DDevice());
@@ -2886,8 +2961,15 @@ namespace HEIN
 		if (ImGui::SmallButton("Game")) SetViewportLayout(EditorViewportLayout::GameViewOnly);
 		ImGui::SameLine();
 		if (ImGui::SmallButton("Split")) SetViewportLayout(EditorViewportLayout::SplitSideBySide);
+		ImGui::SameLine();
+		if (ImGui::SmallButton("UI Only")) SetViewportLayout(EditorViewportLayout::UIViewOnly);
 
 		ImGui::Checkbox("Show All Characters' HUDs", &gameContext.showAllCharacterHudsInEditor);
+		if (m_viewportLayout == EditorViewportLayout::UIViewOnly)
+		{
+			ImGui::SameLine();
+			ImGui::Checkbox("Canvas Grid", &m_showUICanvasGrid);
+		}
 
 		ImGui::TextUnformatted("2D Gizmo Mode:");
 		ImGui::SameLine();
@@ -2917,51 +2999,41 @@ namespace HEIN
 		// Quick Create UI widgets owned by this character
 		ImGui::TextColored(ImVec4(0.35f, 0.90f, 0.78f, 1.0f), "Add UI to %s:", ActorLabel(rootActor).c_str());
 
-		if (!rootActor->GetComponent<HEIN::GaugeComponent>())
+		if (!rootActor->GetComponent<HEIN::UIComponent>())
 		{
-			if (ImGui::Button("+ Attach Gauge Panel"))
+			if (ImGui::Button("+ Attach HUD Canvas"))
 			{
-				auto* gauge = rootActor->AddComponent<HEIN::GaugeComponent>();
-				gauge->SetAnchorMode(HEIN::GaugeAnchorMode::ScreenSpace);
-				gauge->SetVisibilityMode(HEIN::HudVisibilityMode::ActiveViewerOnly);
-				gauge->SetUseRangeActivation(false);
-
-				HEIN::GaugeBarDef hp;
-				hp.name = "HP";
-				hp.gaugeType = HEIN::GaugeType::HP;
-				hp.offset = { 0.0f, -579.0f };
-				hp.size = { 241.0f, 36.0f };
-				gauge->AddBar(hp);
-
-				HEIN::GaugeBarDef stam;
-				stam.name = "Stamina";
-				stam.gaugeType = HEIN::GaugeType::Stamina;
-				stam.fillColor = { 0.2f, 0.85f, 0.3f, 1.0f };
-				stam.offset = { 0.0f, -535.0f };
-				stam.size = { 181.0f, 22.0f };
-				gauge->AddBar(stam);
-
-				gauge->Initialize(gameContext);
+				auto* ui = rootActor->AddComponent<HEIN::UIComponent>();
+				ui->SetHudVisibilityMode(HEIN::HudVisibilityMode::ActiveViewerOnly);
+				ui->AddGauge("HP", { 50.0f, 21.0f }, { 241.0f, 36.0f }, "Health", { 0.72f, 0.14f, 0.14f, 1.0f });
+				ui->AddGauge("Stamina", { 50.0f, 65.0f }, { 181.0f, 22.0f }, "Stamina", { 0.20f, 0.85f, 0.30f, 1.0f });
 				SelectActor(rootActor);
-				g_ActiveGizmoTarget = gauge;
-				gauge->SetSelectedGizmoBarIndex(-1);
+				g_ActiveGizmoTarget = ui;
 			}
 			ImGui::SameLine();
 		}
 
-		auto CreateChildUiWidget = [&](const std::wstring& childTag, HEIN::UIElementType elemType,
+		auto CreateChildUiWidget = [&](const std::wstring& childTag, HEIN::UIWidgetType widgetType,
 			const DirectX::SimpleMath::Vector2& pos, const DirectX::SimpleMath::Vector2& size, const std::string& label)
 		{
 			HEIN::Actor* child = manager.CreateActor(childTag);
 			manager.SetParent(child->GetID(), rootActor->GetID(), false);
 			child->AddComponent<HEIN::TransformComponent>();
-			auto* uiComp = child->AddComponent<HEIN::UIButtonComponent>();
-			uiComp->SetElementType(elemType);
+			auto* uiComp = child->AddComponent<HEIN::UIComponent>();
 			uiComp->SetHudVisibilityMode(HEIN::HudVisibilityMode::ActiveViewerOnly);
-			uiComp->SetPosition(pos);
-			uiComp->SetSize(size);
-			uiComp->SetText(label);
-			uiComp->Initialize(gameContext, nullptr, nullptr, nullptr);
+			if (widgetType == HEIN::UIWidgetType::Button)
+			{
+				uiComp->AddButton("Button", pos, size, label);
+			}
+			else if (widgetType == HEIN::UIWidgetType::Image)
+			{
+				uiComp->AddImage("Image", pos, size);
+			}
+			else
+			{
+				auto& elem = uiComp->AddText("Text", pos, label);
+				elem.layout.size = size;
+			}
 			child->Start();
 			SelectActor(child);
 			g_ActiveGizmoTarget = uiComp;
@@ -2969,17 +3041,17 @@ namespace HEIN
 
 		if (ImGui::Button("+ Child Button"))
 		{
-			CreateChildUiWidget(L"UI_Button", HEIN::UIElementType::Button, { 540.0f, 580.0f }, { 200.0f, 48.0f }, "Action");
+			CreateChildUiWidget(L"UI_Button", HEIN::UIWidgetType::Button, { 540.0f, 580.0f }, { 200.0f, 48.0f }, "Action");
 		}
 		ImGui::SameLine();
 		if (ImGui::Button("+ Child Image"))
 		{
-			CreateChildUiWidget(L"UI_Image", HEIN::UIElementType::Image, { 560.0f, 520.0f }, { 160.0f, 160.0f }, "");
+			CreateChildUiWidget(L"UI_Image", HEIN::UIWidgetType::Image, { 560.0f, 520.0f }, { 160.0f, 160.0f }, "");
 		}
 		ImGui::SameLine();
 		if (ImGui::Button("+ Child Text"))
 		{
-			CreateChildUiWidget(L"UI_Text", HEIN::UIElementType::Text, { 520.0f, 480.0f }, { 240.0f, 40.0f }, "HUD Label");
+			CreateChildUiWidget(L"UI_Text", HEIN::UIWidgetType::Text, { 520.0f, 480.0f }, { 240.0f, 40.0f }, "HUD Label");
 		}
 
 		std::vector<std::string> componentNames = HEIN::ComponentFactory::GetRegisteredComponentNames();
@@ -3060,177 +3132,18 @@ namespace HEIN
 				ImGui::PushID(compIdx++);
 				const std::string headerTitle = ActorLabel(actor) + " :: " + comp->GetComponentName();
 
-				if (auto* gauge = dynamic_cast<HEIN::GaugeComponent*>(comp))
+				if (ImGui::CollapsingHeader(headerTitle.c_str(), ImGuiTreeNodeFlags_DefaultOpen))
 				{
-					if (ImGui::CollapsingHeader(headerTitle.c_str(), ImGuiTreeNodeFlags_DefaultOpen))
+					if (editable != nullptr && editable->Is2DGizmo())
 					{
-						const bool isGroupActive = (g_ActiveGizmoTarget == gauge && gauge->GetSelectedGizmoBarIndex() < 0);
-						if (ImGui::SmallButton(isGroupActive ? "[Active: Group Gizmo]" : "Edit Group Gizmo"))
-						{
-							SelectActor(actor);
-							g_ActiveGizmoTarget = gauge;
-							gauge->SetSelectedGizmoBarIndex(-1);
-						}
-
-						const char* visModes[] = { "Always (World / Boss / Shared)", "Active / Selected Character Only" };
-						int visIdx = static_cast<int>(gauge->GetVisibilityMode());
-						if (ImGui::Combo("Visibility##UIS", &visIdx, visModes, IM_ARRAYSIZE(visModes)))
-						{
-							gauge->SetVisibilityMode(static_cast<HEIN::HudVisibilityMode>(visIdx));
-						}
-
-						const char* anchorModes[] = { "Screen Space", "World To Screen" };
-						int anchorIdx = static_cast<int>(gauge->GetAnchorMode());
-						if (ImGui::Combo("Anchor##UIS", &anchorIdx, anchorModes, IM_ARRAYSIZE(anchorModes)))
-						{
-							gauge->SetAnchorMode(static_cast<HEIN::GaugeAnchorMode>(anchorIdx));
-						}
-
-						if (ImGui::SmallButton("+ HP"))
-						{
-							HEIN::GaugeBarDef b;
-							b.name = "HP";
-							b.gaugeType = HEIN::GaugeType::HP;
-							b.offset = { 0.0f, static_cast<float>(gauge->GetBarCount()) * 28.0f };
-							b.autoBind = true;
-							gauge->AddBar(b);
-						}
-						ImGui::SameLine();
-						if (ImGui::SmallButton("+ Mana"))
-						{
-							HEIN::GaugeBarDef b;
-							b.name = "Mana";
-							b.gaugeType = HEIN::GaugeType::Mana;
-							b.fillColor = { 0.12f, 0.48f, 0.95f, 1.0f };
-							b.offset = { 0.0f, static_cast<float>(gauge->GetBarCount()) * 28.0f };
-							b.autoBind = true;
-							gauge->AddBar(b);
-						}
-						ImGui::SameLine();
-						if (ImGui::SmallButton("+ Stamina"))
-						{
-							HEIN::GaugeBarDef b;
-							b.name = "Stamina";
-							b.gaugeType = HEIN::GaugeType::Stamina;
-							b.fillColor = { 0.2f, 0.85f, 0.3f, 1.0f };
-							b.offset = { 0.0f, static_cast<float>(gauge->GetBarCount()) * 28.0f };
-							b.autoBind = true;
-							gauge->AddBar(b);
-						}
-						ImGui::SameLine();
-						if (ImGui::SmallButton("+ Custom"))
-						{
-							HEIN::GaugeBarDef b;
-							b.name = "Custom";
-							b.gaugeType = HEIN::GaugeType::Custom;
-							b.offset = { 0.0f, static_cast<float>(gauge->GetBarCount()) * 28.0f };
-							b.autoBind = false;
-							gauge->AddBar(b);
-						}
-
-						int removeBarIdx = -1;
-						for (int bi = 0; bi < gauge->GetBarCount(); ++bi)
-						{
-							HEIN::GaugeBarDef* bar = gauge->GetBar(bi);
-							if (!bar) continue;
-							ImGui::PushID(bi);
-							const bool barActive = (g_ActiveGizmoTarget == gauge && gauge->GetSelectedGizmoBarIndex() == bi);
-							if (ImGui::SmallButton(barActive ? "[Gizmo Active]" : "Gizmo"))
-							{
-								SelectActor(actor);
-								g_ActiveGizmoTarget = gauge;
-								gauge->SetSelectedGizmoBarIndex(barActive ? -1 : bi);
-							}
-							ImGui::SameLine();
-							ImGui::Text("[%d] %s", bi, bar->name.c_str());
-							ImGui::SameLine();
-							if (ImGui::SmallButton("Del"))
-							{
-								removeBarIdx = bi;
-							}
-
-							ImGui::DragFloat2("Offset", &bar->offset.x, 1.0f);
-							ImGui::DragFloat2("Size", &bar->size.x, 1.0f, 8.0f, 2000.0f);
-							ImGui::ColorEdit4("Fill Color", &bar->fillColor.x);
-							ImGui::Checkbox("Auto-Bind", &bar->autoBind);
-							ImGui::PopID();
-						}
-						if (removeBarIdx >= 0)
-						{
-							gauge->RemoveBar(removeBarIdx);
-						}
-
-						if (ImGui::TreeNode("Advanced Gauge Inspector"))
-						{
-							gauge->OnInspectorGUI(gameContext);
-							ImGui::TreePop();
-						}
-					}
-				}
-				else if (auto* btn = dynamic_cast<HEIN::UIButtonComponent*>(comp))
-				{
-					if (ImGui::CollapsingHeader(headerTitle.c_str(), ImGuiTreeNodeFlags_DefaultOpen))
-					{
-						const bool isActive = (g_ActiveGizmoTarget == btn);
+						const bool isActive = (g_ActiveGizmoTarget == editable);
 						if (ImGui::SmallButton(isActive ? "[Gizmo Active]" : "Edit 2D Gizmo"))
 						{
 							SelectActor(actor);
-							g_ActiveGizmoTarget = btn;
-						}
-
-						bool vis = btn->IsVisible();
-						if (ImGui::Checkbox("Visible##UIS", &vis))
-						{
-							btn->SetVisible(vis);
-						}
-
-						const char* visModes[] = { "Always (Menus / Global)", "Active / Selected Character Only" };
-						int visIdx = static_cast<int>(btn->GetHudVisibilityMode());
-						if (ImGui::Combo("HUD Visibility##UIS", &visIdx, visModes, IM_ARRAYSIZE(visModes)))
-						{
-							btn->SetHudVisibilityMode(static_cast<HEIN::HudVisibilityMode>(visIdx));
-						}
-
-						auto pos = btn->GetPosition();
-						if (ImGui::DragFloat2("Pos (1280x720)", &pos.x, 1.0f))
-						{
-							btn->SetPosition(pos);
-						}
-						auto sz = btn->GetSize();
-						if (ImGui::DragFloat2("Size", &sz.x, 1.0f, 8.0f, 4000.0f))
-						{
-							btn->SetSize(sz);
-						}
-
-						char textBuf[256] = {};
-						strncpy_s(textBuf, btn->GetText().c_str(), sizeof(textBuf) - 1);
-						if (ImGui::InputText("Text", textBuf, sizeof(textBuf)))
-						{
-							btn->SetText(textBuf);
-						}
-
-						if (ImGui::TreeNode("Advanced UI Element Inspector"))
-						{
-							btn->OnInspectorGUI(gameContext);
-							ImGui::TreePop();
+							g_ActiveGizmoTarget = editable;
 						}
 					}
-				}
-				else
-				{
-					if (ImGui::CollapsingHeader(headerTitle.c_str(), ImGuiTreeNodeFlags_DefaultOpen))
-					{
-						if (editable != nullptr && editable->Is2DGizmo())
-						{
-							const bool isActive = (g_ActiveGizmoTarget == editable);
-							if (ImGui::SmallButton(isActive ? "[Gizmo Active]" : "Edit 2D Gizmo"))
-							{
-								SelectActor(actor);
-								g_ActiveGizmoTarget = editable;
-							}
-						}
-						comp->OnInspectorGUI(gameContext);
-					}
+					comp->OnInspectorGUI(gameContext);
 				}
 
 				ImGui::PopID();

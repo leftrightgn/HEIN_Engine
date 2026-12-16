@@ -35,6 +35,17 @@ HEIN::Actor::~Actor()
 	m_components.clear();
 }
 
+void HEIN::Actor::SetActive(bool active)
+{
+	if (m_isActive == active) return;
+	m_isActive = active;
+	// Notify ActorManager immediately so cached active-component queries (e.g. PostProcessSystem) stay accurate on this frame.
+	if (m_manager != nullptr)
+	{
+		m_manager->InvalidateComponentCache();
+	}
+}
+
 void HEIN::Actor::BeginFrameTick(float deltaTime)
 {
 	if (!m_isActive) return;
@@ -107,10 +118,10 @@ void HEIN::Actor::LateUpdate(float deltaTime)
 	if (!m_isActive) return;
 
 	LateUpdatePhase(TickPhase::PostPhysicsIK, deltaTime);
+	LateUpdatePhase(TickPhase::Animation, deltaTime);
 	LateUpdatePhase(TickPhase::Attachments, deltaTime);
 	LateUpdatePhase(TickPhase::Intent, deltaTime);
 	LateUpdatePhase(TickPhase::StateAndLoadout, deltaTime);
-	LateUpdatePhase(TickPhase::Animation, deltaTime);
 	LateUpdatePhase(TickPhase::Locomotion, deltaTime);
 	LateUpdatePhase(TickPhase::Default, deltaTime);
 }

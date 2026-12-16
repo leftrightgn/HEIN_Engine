@@ -1,5 +1,6 @@
 #pragma once
 #include "Components/IComponent.h"
+#include <functional>
 #include "DebugingTools/IGizmoEditable.h"
 #include "System/ColliderPrimitives.h"
 #include <cstdint>
@@ -23,8 +24,8 @@ namespace HEIN
 	};
 
 	class SkinnedModelComponent;
-
 	class TransformComponent;
+	enum class ColliderDebugVisualState;
 
 	class ColliderComponent : public IComponent, public ICollisionShapeProvider, public IGizmoEditable
 	{
@@ -90,6 +91,12 @@ namespace HEIN
 		bool IsTrigger() const { return m_isTrigger; }
 		void SetEnabled(bool enabled) { m_isEnabled = enabled; }
 		bool IsEnabled() const { return m_isEnabled; }
+		bool IsEffectivelyEnabled() const noexcept
+		{
+			return m_isEnabled && (!m_runtimeModifier.hasOverride || m_runtimeModifier.enabled);
+		}
+		ColliderDebugVisualState EvaluateDebugVisualState() const;
+		DirectX::SimpleMath::Color ResolveDebugColor(const GameContext& gameContext) const;
 		void SetOffset(const DirectX::SimpleMath::Vector3& offset) { m_offset = offset; }
 		DirectX::SimpleMath::Vector3 GetOffset() const { return m_offset; }
 		void SetRotationOffset(const DirectX::SimpleMath::Vector3& rotation)
@@ -150,6 +157,11 @@ namespace HEIN
 		virtual bool TryGetWorldBounds(DirectX::BoundingBox& /*outBox*/) const { return false; }
 		virtual bool IntersectsFrustum(const DirectX::BoundingFrustum& /*frustum*/) const { return true; }
 		virtual void ReleaseDebugResources() {}
+
+		// Optional game-layer hook so collider debug colors reflect gameplay state (e.g., i-frames or inactive hitboxes) without engine-to-game coupling.
+		using DebugStateResolver = std::function<bool(Actor* owner, ColliderDebugVisualState& outState)>;
+		static void SetDebugStateResolver(DebugStateResolver resolver);
+		static bool ResolveOwnerDebugVisualState(Actor* owner, ColliderDebugVisualState& outState);
 
 		void FillCollisionShapeView(CollisionShapeView& outView) const
 		{

@@ -1,20 +1,25 @@
 #include "pch.h"
 #include "UIComponent.h"
+#include "Assets/AssetRegistry.h"
 #include "Common/StringUtils.h"
-#include "Components/HealthComponent.h"
 #include "Components/HudVisibility.h"
 #include "Components/SoundComponent.h"
 #include "Components/StaticModelComponent.h"
 #include "Components/TransformComponent.h"
-#include "Components/UIButtonComponent.h"
+#include "DebugingTools/EditorUtils.h"
+#include "Effect/ReadData.h"
 #include "Entities/Actor.h"
+#include "Entities/ActorManager.h"
 #include "Framework/Game.h"
 #include "Camera/CameraController.h"
 #include "Mouse.h"
+#include <Windows.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <d3dcompiler.h>
+#include <filesystem>
 
 #if HEIN_WITH_EDITOR
 #include "DebugingTools/DebugUIManager.h"
@@ -24,10 +29,41 @@
 
 namespace HEIN
 {
+	struct CB_UIGauge
+	{
+		DirectX::SimpleMath::Vector4 fillColor;
+		DirectX::SimpleMath::Vector4 trailColor;
+		DirectX::SimpleMath::Vector4 bgColor;
+		DirectX::SimpleMath::Vector4 borderColor;
+		float fillRatio;
+		float trailRatio;
+		float fillStart;
+		float fillEnd;
+		DirectX::SimpleMath::Vector2 barSizePixels;
+		float fillRightToLeft;
+		float hasFillTexture;
+		float hasBgTexture;
+		float clipTexture;
+		float fillTexMatchesFrame;
+		float useProceduralFrame;
+		float bevelIntensity;
+		float meniscusGlow;
+		float padding0;
+		float padding1;
+	};
+
 	static Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> s_uiWhiteTex;
+	static Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> s_uiGlowBeamTex;
 	static Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> s_uiPlaceholderCrest;
 	static Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> s_uiPlaceholderDiamond;
 	static Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> s_uiPlaceholderRing;
+	static Microsoft::WRL::ComPtr<ID3D11PixelShader> s_uiGaugePS;
+	static Microsoft::WRL::ComPtr<ID3D11Buffer> s_uiGaugeCB;
+	static Microsoft::WRL::ComPtr<ID3D11SamplerState> s_uiGaugeSampler;
+	static ID3D11Device* s_uiSharedDevice = nullptr;
+	static std::unordered_map<std::wstring, std::shared_ptr<DirectX::SpriteFont>> s_uiFontCache;
+	static std::vector<std::wstring> s_uiDiscoveredFonts;
+	static D3D11_VIEWPORT s_activeUIViewport = {};
 	static bool s_uiCleanupRegistered = false;
 
 	static void EnsureUICleanupRegistered()
@@ -59,6 +95,11 @@ namespace HEIN
 	{
 		if (!device) return nullptr;
 		EnsureUICleanupRegistered();
+		if (s_uiSharedDevice != device)
+		{
+			UIComponent::ReleaseStaticGPUResources();
+			s_uiSharedDevice = device;
+		}
 		if (s_uiWhiteTex) return s_uiWhiteTex.Get();
 
 		const uint32_t pixel = 0xFFFFFFFFu;
@@ -80,6 +121,57 @@ namespace HEIN
 		if (FAILED(device->CreateTexture2D(&desc, &initData, tex.GetAddressOf()))) return nullptr;
 		if (FAILED(device->CreateShaderResourceView(tex.Get(), nullptr, s_uiWhiteTex.GetAddressOf()))) return nullptr;
 		return s_uiWhiteTex.Get();
+	}
+
+	// Generates a soft horizontal radial glow beam texture used by ornamental hover buttons.
+	static ID3D11ShaderResourceView* GetOrCreateUIGlowBeamTex(ID3D11Device* device)
+	{
+		if (!device) return nullptr;
+		EnsureUICleanupRegistered();
+		if (s_uiSharedDevice != device)
+		{
+			UIComponent::ReleaseStaticGPUResources();
+			s_uiSharedDevice = device;
+		}
+		if (s_uiGlowBeamTex) return s_uiGlowBeamTex.Get();
+
+		constexpr UINT texW = 512;
+		constexpr UINT texH = 64;
+		std::vector<uint32_t> pixels(texW * texH);
+		for (UINT y = 0; y < texH; ++y)
+		{
+			const float v = (static_cast<float>(y) + 0.5f) / static_cast<float>(texH) * 2.0f - 1.0f;
+			const float cosV = std::max(0.0f, std::cos(v * 1.57079632679f));
+			const float vWeight = std::pow(cosV, 2.2f);
+			for (UINT x = 0; x < texW; ++x)
+			{
+				const float u = (static_cast<float>(x) + 0.5f) / static_cast<float>(texW) * 2.0f - 1.0f;
+				const float cosU = std::max(0.0f, std::cos(u * 1.57079632679f));
+				const float uWeight = std::pow(cosU, 1.6f);
+				const float alpha = std::clamp(uWeight * vWeight, 0.0f, 1.0f);
+				const uint32_t aByte = static_cast<uint32_t>(alpha * 255.0f);
+				pixels[y * texW + x] = (aByte << 24) | 0x00FFFFFFu;
+			}
+		}
+
+		D3D11_TEXTURE2D_DESC desc = {};
+		desc.Width = texW;
+		desc.Height = texH;
+		desc.MipLevels = 1;
+		desc.ArraySize = 1;
+		desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+		desc.SampleDesc.Count = 1;
+		desc.Usage = D3D11_USAGE_IMMUTABLE;
+		desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+
+		D3D11_SUBRESOURCE_DATA initData = {};
+		initData.pSysMem = pixels.data();
+		initData.SysMemPitch = texW * sizeof(uint32_t);
+
+		Microsoft::WRL::ComPtr<ID3D11Texture2D> tex;
+		if (FAILED(device->CreateTexture2D(&desc, &initData, tex.GetAddressOf()))) return nullptr;
+		if (FAILED(device->CreateShaderResourceView(tex.Get(), nullptr, s_uiGlowBeamTex.GetAddressOf()))) return nullptr;
+		return s_uiGlowBeamTex.Get();
 	}
 
 	// Builds a crisp procedural icon texture when an IconSlot has no custom texture assigned yet.
@@ -219,6 +311,12 @@ namespace HEIN
 		return s_registry;
 	}
 
+	std::unordered_map<std::string, UIBindingRegistry::SlotProvider>& UIBindingRegistry::GetSlotRegistry()
+	{
+		static std::unordered_map<std::string, SlotProvider> s_slotRegistry;
+		return s_slotRegistry;
+	}
+
 	void UIBindingRegistry::RegisterRangeProvider(const std::string& key, RangeProvider provider)
 	{
 		if (key.empty() || !provider) return;
@@ -234,16 +332,6 @@ namespace HEIN
 		{
 			return it->second(owner, outCurrent, outMax);
 		}
-		// Built-in engine Health fallback so Health gauges work out of the box with zero game setup.
-		if (key == "Health" || key == "HP")
-		{
-			if (const auto* health = owner->GetComponent<HealthComponent>())
-			{
-				outCurrent = std::max(0.0f, health->GetCurrentHealth());
-				outMax = std::max(1.0f, health->GetMaxHealth());
-				return true;
-			}
-		}
 		return false;
 	}
 
@@ -251,14 +339,42 @@ namespace HEIN
 	{
 		std::vector<std::string> keys;
 		const auto& reg = GetRegistry();
-		keys.reserve(reg.size() + 1);
-		bool hasHealth = false;
+		keys.reserve(reg.size());
 		for (const auto& pair : reg)
 		{
 			keys.push_back(pair.first);
-			if (pair.first == "Health") hasHealth = true;
 		}
-		if (!hasHealth) keys.push_back("Health");
+		std::sort(keys.begin(), keys.end());
+		return keys;
+	}
+
+	void UIBindingRegistry::RegisterSlotProvider(const std::string& key, SlotProvider provider)
+	{
+		if (key.empty() || !provider) return;
+		GetSlotRegistry()[key] = std::move(provider);
+	}
+
+	bool UIBindingRegistry::QuerySlot(const std::string& key, Actor* owner, const std::string& arg, UISlotBindingState& outState)
+	{
+		if (key.empty() || !owner) return false;
+		auto& reg = GetSlotRegistry();
+		auto it = reg.find(key);
+		if (it != reg.end() && it->second)
+		{
+			return it->second(owner, arg, outState);
+		}
+		return false;
+	}
+
+	std::vector<std::string> UIBindingRegistry::GetRegisteredSlotKeys()
+	{
+		std::vector<std::string> keys;
+		const auto& reg = GetSlotRegistry();
+		keys.reserve(reg.size());
+		for (const auto& pair : reg)
+		{
+			keys.push_back(pair.first);
+		}
 		std::sort(keys.begin(), keys.end());
 		return keys;
 	}
@@ -266,19 +382,256 @@ namespace HEIN
 	void UIBindingRegistry::ClearAll()
 	{
 		GetRegistry().clear();
+		GetSlotRegistry().clear();
+	}
+
+	static void GetUITextureDimensions(ID3D11ShaderResourceView* srv, UINT& outWidth, UINT& outHeight)
+	{
+		outWidth = 0;
+		outHeight = 0;
+		if (!srv) return;
+		Microsoft::WRL::ComPtr<ID3D11Resource> res;
+		srv->GetResource(res.GetAddressOf());
+		if (!res) return;
+		Microsoft::WRL::ComPtr<ID3D11Texture2D> tex2D;
+		if (SUCCEEDED(res.As(&tex2D)) && tex2D)
+		{
+			D3D11_TEXTURE2D_DESC desc;
+			tex2D->GetDesc(&desc);
+			outWidth = desc.Width;
+			outHeight = desc.Height;
+		}
+	}
+
+	static bool EnsureUIGaugeShader(ID3D11Device* device)
+	{
+		if (!device) return false;
+		EnsureUICleanupRegistered();
+		if (s_uiSharedDevice != device)
+		{
+			UIComponent::ReleaseStaticGPUResources();
+			s_uiSharedDevice = device;
+		}
+		if (!s_uiGaugePS)
+		{
+			std::vector<uint8_t> psData;
+			bool loadedCso = false;
+			try
+			{
+				psData = DX::ReadData(AssetRegistry::ResolveShaderPathW(L"GaugeUI_PS.cso").c_str());
+				loadedCso = !psData.empty();
+			}
+			catch (...)
+			{
+				loadedCso = false;
+			}
+			if (loadedCso)
+			{
+				device->CreatePixelShader(psData.data(), psData.size(), nullptr, s_uiGaugePS.ReleaseAndGetAddressOf());
+			}
+			else
+			{
+				Microsoft::WRL::ComPtr<ID3DBlob> psBlob;
+				Microsoft::WRL::ComPtr<ID3DBlob> errBlob;
+				HRESULT hr = D3DCompileFromFile(L"../External/Engine/Shaders/GaugeUI_PS.hlsl", nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE, "main", "ps_5_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, psBlob.GetAddressOf(), errBlob.GetAddressOf());
+				if (FAILED(hr))
+				{
+					hr = D3DCompileFromFile(L"External/Engine/Shaders/GaugeUI_PS.hlsl", nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE, "main", "ps_5_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, psBlob.GetAddressOf(), errBlob.GetAddressOf());
+				}
+				if (SUCCEEDED(hr) && psBlob)
+				{
+					device->CreatePixelShader(psBlob->GetBufferPointer(), psBlob->GetBufferSize(), nullptr, s_uiGaugePS.ReleaseAndGetAddressOf());
+				}
+			}
+		}
+		if (!s_uiGaugeCB)
+		{
+			D3D11_BUFFER_DESC cbDesc = {};
+			cbDesc.Usage = D3D11_USAGE_DYNAMIC;
+			cbDesc.ByteWidth = sizeof(CB_UIGauge);
+			cbDesc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+			cbDesc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+			device->CreateBuffer(&cbDesc, nullptr, s_uiGaugeCB.ReleaseAndGetAddressOf());
+		}
+		if (!s_uiGaugeSampler)
+		{
+			D3D11_SAMPLER_DESC sampDesc = {};
+			sampDesc.Filter = D3D11_FILTER_ANISOTROPIC;
+			sampDesc.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP;
+			sampDesc.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP;
+			sampDesc.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+			sampDesc.MaxAnisotropy = 16;
+			sampDesc.ComparisonFunc = D3D11_COMPARISON_NEVER;
+			sampDesc.MinLOD = 0.0f;
+			sampDesc.MaxLOD = D3D11_FLOAT32_MAX;
+			device->CreateSamplerState(&sampDesc, s_uiGaugeSampler.ReleaseAndGetAddressOf());
+		}
+		return (s_uiGaugePS != nullptr && s_uiGaugeCB != nullptr && s_uiGaugeSampler != nullptr);
+	}
+
+	// -------------------------------------------------------------------------
+	// UIComponent Static Engine UI Services
+	// -------------------------------------------------------------------------
+	void UIComponent::ReleaseStaticGPUResources()
+	{
+		s_uiWhiteTex.Reset();
+		s_uiGlowBeamTex.Reset();
+		s_uiPlaceholderCrest.Reset();
+		s_uiPlaceholderDiamond.Reset();
+		s_uiPlaceholderRing.Reset();
+		s_uiGaugePS.Reset();
+		s_uiGaugeCB.Reset();
+		s_uiGaugeSampler.Reset();
+		s_uiFontCache.clear();
+		s_uiSharedDevice = nullptr;
+	}
+
+	void UIComponent::SetActiveUIViewport(const D3D11_VIEWPORT& vp)
+	{
+		s_activeUIViewport = vp;
+	}
+
+	D3D11_VIEWPORT UIComponent::GetActiveUIViewport()
+	{
+		return s_activeUIViewport;
+	}
+
+	bool UIComponent::DoesFontExist(const std::wstring& path)
+	{
+		return EditorUtils::DoesFontFileExistOnDisk(path);
+	}
+
+	void UIComponent::RefreshDiscoveredFonts()
+	{
+		s_uiDiscoveredFonts.clear();
+		for (auto it = s_uiFontCache.begin(); it != s_uiFontCache.end();)
+		{
+			if (!DoesFontExist(it->first)) it = s_uiFontCache.erase(it);
+			else ++it;
+		}
+		if (AssetRegistry* registry = AssetRegistry::GetActiveInstance())
+		{
+			for (const AssetMetadata* meta : registry->GetAssetsByType(AssetType::Font))
+			{
+				if (!meta) continue;
+				const std::wstring relPath = StringUtils::ToWString(meta->virtualPath);
+				if (std::find(s_uiDiscoveredFonts.begin(), s_uiDiscoveredFonts.end(), relPath) == s_uiDiscoveredFonts.end())
+				{
+					s_uiDiscoveredFonts.push_back(relPath);
+				}
+			}
+			return;
+		}
+		const std::string fallbackDir = AssetRegistry::ResolvePath("Resources/Font");
+		std::error_code ec;
+		if (std::filesystem::exists(fallbackDir, ec) && std::filesystem::is_directory(fallbackDir, ec))
+		{
+			for (const auto& entry : std::filesystem::directory_iterator(fallbackDir, ec))
+			{
+				if (entry.is_regular_file(ec) && entry.path().extension() == ".spritefont")
+				{
+					const std::wstring relPath = L"Resources/Font/" + entry.path().filename().wstring();
+					if (std::find(s_uiDiscoveredFonts.begin(), s_uiDiscoveredFonts.end(), relPath) == s_uiDiscoveredFonts.end())
+					{
+						s_uiDiscoveredFonts.push_back(relPath);
+					}
+				}
+			}
+		}
+	}
+
+	std::vector<std::wstring> UIComponent::GetDiscoveredFontPaths()
+	{
+		RefreshDiscoveredFonts();
+		return s_uiDiscoveredFonts;
+	}
+
+	void UIComponent::RegisterDiscoveredFont(const std::wstring& path)
+	{
+		if (path.empty() || !DoesFontExist(path)) return;
+		if (std::find(s_uiDiscoveredFonts.begin(), s_uiDiscoveredFonts.end(), path) == s_uiDiscoveredFonts.end())
+		{
+			s_uiDiscoveredFonts.push_back(path);
+		}
+	}
+
+	std::shared_ptr<DirectX::SpriteFont> UIComponent::GetOrCreateFont(ID3D11Device* device, const std::wstring& path)
+	{
+		if (!device || path.empty()) return nullptr;
+		EnsureUICleanupRegistered();
+		if (s_uiSharedDevice != device)
+		{
+			ReleaseStaticGPUResources();
+			s_uiSharedDevice = device;
+		}
+		if (!DoesFontExist(path))
+		{
+			s_uiFontCache.erase(path);
+			return nullptr;
+		}
+		auto it = s_uiFontCache.find(path);
+		if (it != s_uiFontCache.end() && it->second) return it->second;
+
+		const std::filesystem::path p(path);
+		const std::wstring filename = p.filename().wstring();
+		const std::vector<std::wstring> candidates = {
+			AssetRegistry::ResolvePathW(path),
+			AssetRegistry::ResolvePathW(L"Resources/Font/" + filename),
+			path
+		};
+		for (const auto& candidate : candidates)
+		{
+			try
+			{
+				if (std::filesystem::exists(candidate) && std::filesystem::is_regular_file(candidate))
+				{
+					auto font = std::make_shared<DirectX::SpriteFont>(device, candidate.c_str());
+					if (font)
+					{
+						font->SetDefaultCharacter(L'?');
+						s_uiFontCache[path] = font;
+						RegisterDiscoveredFont(path);
+						return font;
+					}
+				}
+			}
+			catch (...)
+			{
+			}
+		}
+		return nullptr;
+	}
+
+	Actor* UIComponent::FindActorByActionId(
+		ActorManager& actorManager,
+		const std::string& actionId,
+		const std::wstring& legacyFallbackName)
+	{
+		if (!actionId.empty())
+		{
+			for (const auto& pair : actorManager.GetAllActors())
+			{
+				Actor* actor = pair.second.get();
+				if (!actor) continue;
+				if (const auto* ui = actor->GetComponent<UIComponent>())
+				{
+					if (ui->HasActionId(actionId))
+					{
+						return actor;
+					}
+				}
+			}
+		}
+		if (!legacyFallbackName.empty())
+		{
+			return actorManager.GetActorByName(legacyFallbackName);
+		}
+		return nullptr;
 	}
 
 	// -------------------------------------------------------------------------
 	// UIComponent
 	// -------------------------------------------------------------------------
-	void UIComponent::ReleaseStaticGPUResources()
-	{
-		s_uiWhiteTex.Reset();
-		s_uiPlaceholderCrest.Reset();
-		s_uiPlaceholderDiamond.Reset();
-		s_uiPlaceholderRing.Reset();
-	}
-
 	UIComponent::UIComponent(Actor* owner)
 		: IComponent(owner)
 	{
@@ -286,7 +639,7 @@ namespace HEIN
 
 	void UIComponent::Start()
 	{
-		UIButtonComponent::RefreshDiscoveredFonts();
+		RefreshDiscoveredFonts();
 	}
 
 	ID3D11ShaderResourceView* UIComponent::ResolveTextureSRV(ID3D11Device* device, const std::string& path)
@@ -386,30 +739,101 @@ namespace HEIN
 	{
 		const float safeDt = std::clamp(deltaTime, 0.0f, 0.05f);
 		m_pulseTime += safeDt;
-		if (!m_isVisible) return;
-
-		// Compute mouse position in 1280x720 reference canvas once for all interactive Button widgets.
-		const D3D11_VIEWPORT vp = UIButtonComponent::GetActiveUIViewport();
-		float mouseRefX = -9999.0f;
-		float mouseRefY = -9999.0f;
-		bool mouseDown = false;
-		if (vp.Width > 1.0f && vp.Height > 1.0f)
+		if (!m_isVisible)
 		{
-			try
+			for (UIElement& elem : m_elements)
 			{
-				const auto ms = DirectX::Mouse::Get().GetState();
-				mouseRefX = (static_cast<float>(ms.x) - vp.TopLeftX) * (kRefWidth / vp.Width);
-				mouseRefY = (static_cast<float>(ms.y) - vp.TopLeftY) * (kRefHeight / vp.Height);
-				mouseDown = ms.leftButton;
+				if (auto* btn = std::get_if<UIButtonData>(&elem.data))
+				{
+					btn->isHovered = false;
+					btn->isPressed = false;
+					btn->isClicked = false;
+					btn->wasMouseDown = false;
+					btn->hoverProgress = 0.0f;
+				}
 			}
-			catch (...)
+			return;
+		}
+
+		// Compute cursor position in 1280x720 virtual reference space once for all interactive Button widgets.
+		const bool allowButtonInput = m_wasRenderedLastFrame;
+		bool isUICapturingMouse = false;
+#if HEIN_WITH_EDITOR
+		isUICapturingMouse = ImGui::GetIO().WantCaptureMouse || ImGuizmo::IsOver() || ImGuizmo::IsUsing();
+#endif
+		float mouseX = -9999.0f;
+		float mouseY = -9999.0f;
+		bool hasValidMousePos = false;
+#if HEIN_WITH_EDITOR
+		if (ImGui::IsMousePosValid(&ImGui::GetIO().MousePos))
+		{
+			mouseX = ImGui::GetIO().MousePos.x;
+			mouseY = ImGui::GetIO().MousePos.y;
+			hasValidMousePos = true;
+		}
+		else
+#endif
+		{
+			HWND hwnd = GetActiveWindow();
+			if (!hwnd) hwnd = GetForegroundWindow();
+			POINT pt;
+			if (hwnd && GetCursorPos(&pt) && ScreenToClient(hwnd, &pt))
 			{
+				mouseX = static_cast<float>(pt.x);
+				mouseY = static_cast<float>(pt.y);
+				hasValidMousePos = true;
 			}
 		}
 
+		DirectX::Mouse::State ms = {};
+		try
+		{
+			ms = DirectX::Mouse::Get().GetState();
+			if (!hasValidMousePos)
+			{
+				mouseX = static_cast<float>(ms.x);
+				mouseY = static_cast<float>(ms.y);
+			}
+		}
+		catch (...)
+		{
+		}
+
+		const float vpX = (m_lastScaleX > 0.0001f) ? m_lastVpX : s_activeUIViewport.TopLeftX;
+		const float vpY = (m_lastScaleY > 0.0001f) ? m_lastVpY : s_activeUIViewport.TopLeftY;
+#if HEIN_WITH_EDITOR
+		float scaleX = (m_lastScaleX > 0.0001f) ? m_lastScaleX : (s_activeUIViewport.Width > 0.0f ? s_activeUIViewport.Width / kRefWidth : (ImGui::GetIO().DisplaySize.x > 0.0f ? ImGui::GetIO().DisplaySize.x / kRefWidth : 1.0f));
+		float scaleY = (m_lastScaleY > 0.0001f) ? m_lastScaleY : (s_activeUIViewport.Height > 0.0f ? s_activeUIViewport.Height / kRefHeight : (ImGui::GetIO().DisplaySize.y > 0.0f ? ImGui::GetIO().DisplaySize.y / kRefHeight : 1.0f));
+#else
+		float scaleX = (m_lastScaleX > 0.0001f) ? m_lastScaleX : (s_activeUIViewport.Width > 0.0f ? s_activeUIViewport.Width / kRefWidth : 1.0f);
+		float scaleY = (m_lastScaleY > 0.0001f) ? m_lastScaleY : (s_activeUIViewport.Height > 0.0f ? s_activeUIViewport.Height / kRefHeight : 1.0f);
+#endif
+		if (scaleX <= 0.0001f) scaleX = 1.0f;
+		if (scaleY <= 0.0001f) scaleY = 1.0f;
+
+		const float mouseRefX = (mouseX - vpX) / scaleX;
+		const float mouseRefY = (mouseY - vpY) / scaleY;
+		const bool mouseDown = ms.leftButton ||
+			((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0)
+#if HEIN_WITH_EDITOR
+			|| ImGui::IsMouseDown(ImGuiMouseButton_Left)
+#endif
+			;
+
 		for (UIElement& elem : m_elements)
 		{
-			if (!elem.layout.visible) continue;
+			if (!elem.layout.visible)
+			{
+				if (auto* btn = std::get_if<UIButtonData>(&elem.data))
+				{
+					btn->isHovered = false;
+					btn->isPressed = false;
+					btn->isClicked = false;
+					btn->wasMouseDown = false;
+					btn->hoverProgress = 0.0f;
+				}
+				continue;
+			}
 
 			if (elem.type == UIWidgetType::Gauge)
 			{
@@ -423,14 +847,35 @@ namespace HEIN
 					float pulledMax = gauge->maxValue;
 					if (UIBindingRegistry::QueryRange(gauge->bindingKey, m_owner, pulledCur, pulledMax))
 					{
-						const float prevVal = gauge->currentValue;
 						gauge->maxValue = std::max(0.0001f, pulledMax);
 						gauge->currentValue = std::clamp(pulledCur, 0.0f, gauge->maxValue);
-						if (gauge->currentValue < prevVal - 0.01f)
+					}
+				}
+
+				if (!gauge->trailInitialized)
+				{
+					gauge->prevValue = gauge->currentValue;
+					gauge->displayValue = gauge->currentValue;
+					gauge->lagValue = gauge->currentValue;
+					gauge->trailInitialized = true;
+				}
+				else
+				{
+					if (gauge->currentValue < gauge->prevValue - 0.01f)
+					{
+						const float delta = gauge->prevValue - gauge->currentValue;
+						if (gauge->lagValue <= gauge->prevValue + 0.01f)
 						{
 							gauge->lagTimer = gauge->lagDelay;
 						}
+						gauge->damageAccumulator += delta;
+						gauge->damageDisplayTimer = gauge->damageDisplayDuration;
 					}
+					if (gauge->currentValue > gauge->lagValue)
+					{
+						gauge->lagValue = gauge->currentValue;
+					}
+					gauge->prevValue = gauge->currentValue;
 				}
 
 				const float alpha = 1.0f - std::exp(-std::max(1.0f, gauge->smoothSpeed) * safeDt);
@@ -446,7 +891,52 @@ namespace HEIN
 				else
 				{
 					const float lagAlpha = 1.0f - std::exp(-std::max(1.0f, gauge->lagSpeed) * safeDt);
-					gauge->lagValue += (gauge->displayValue - gauge->lagValue) * lagAlpha;
+					const float minLinearDrain = gauge->maxValue * 0.15f * safeDt;
+					const float step = std::max((gauge->lagValue - gauge->displayValue) * lagAlpha, minLinearDrain);
+					gauge->lagValue = std::max(gauge->displayValue, gauge->lagValue - step);
+				}
+
+				if (gauge->damageDisplayTimer > 0.0f)
+				{
+					gauge->damageDisplayTimer = std::max(0.0f, gauge->damageDisplayTimer - safeDt);
+					if (gauge->damageDisplayTimer <= 0.0f)
+					{
+						gauge->damageAccumulator = 0.0f;
+					}
+				}
+			}
+			else if (elem.type == UIWidgetType::IconSlot)
+			{
+				auto* icon = std::get_if<UIIconData>(&elem.data);
+				if (!icon) continue;
+
+				// Auto-pull bound gameplay action/ability slot state without coupling HEIN_Engine to gameplay headers.
+				if (!icon->bindingKey.empty() && m_owner != nullptr)
+				{
+					UISlotBindingState pulled;
+					if (UIBindingRegistry::QuerySlot(icon->bindingKey, m_owner, icon->bindingArg, pulled))
+					{
+						icon->hasBoundEntry = pulled.hasEntry;
+						icon->runtimeIconTexPath = pulled.iconTexPath;
+						icon->runtimeKeyHint = pulled.keyHint;
+						icon->statusLabel = pulled.statusLabel;
+						icon->cooldownRemaining = std::max(0.0f, pulled.cooldownRemaining);
+						icon->cooldownMax = std::max(0.05f, pulled.cooldownMax);
+						icon->progressBarRatio = std::clamp(pulled.progressBarRatio, 0.0f, 1.0f);
+						icon->isReady = pulled.isReady;
+						icon->isActive = pulled.isActive;
+						icon->isAlerting = pulled.isAlerting;
+						icon->isDanger = pulled.isDanger;
+						icon->hasRuntimeAccent = pulled.overrideAccentColor;
+						icon->runtimeAccentColor = pulled.accentColor;
+					}
+					else
+					{
+						icon->hasBoundEntry = false;
+						icon->runtimeIconTexPath.clear();
+						icon->runtimeKeyHint.clear();
+						icon->hasRuntimeAccent = false;
+					}
 				}
 			}
 			else if (elem.type == UIWidgetType::Button)
@@ -454,56 +944,194 @@ namespace HEIN
 				auto* btn = std::get_if<UIButtonData>(&elem.data);
 				if (!btn) continue;
 
-				const bool wasHovered = btn->isHovered;
-				const bool inside = (!elem.layout.worldToScreen) &&
-					mouseRefX >= elem.layout.position.x &&
-					mouseRefX <= elem.layout.position.x + elem.layout.size.x &&
-					mouseRefY >= elem.layout.position.y &&
-					mouseRefY <= elem.layout.position.y + elem.layout.size.y;
+				// Reset click edge every frame so clicks never stick across frames.
+				btn->isClicked = false;
+				if (!allowButtonInput)
+				{
+					btn->isHovered = false;
+					btn->isPressed = false;
+					btn->wasMouseDown = false;
+					btn->hoverProgress = 0.0f;
+					continue;
+				}
 
-				btn->isHovered = inside;
-				btn->isPressed = inside && mouseDown;
-				if (inside && !wasHovered && !btn->hoverSoundCue.empty() && m_owner != nullptr)
+#if HEIN_WITH_EDITOR
+				// Optional keyboard submit shortcuts configured per button.
+				for (int key : btn->submitKeys)
+				{
+					if (ImGui::IsKeyPressed(static_cast<ImGuiKey>(key), false))
+					{
+						btn->isClicked = true;
+						break;
+					}
+				}
+#endif
+				const bool wasHovered = btn->isHovered;
+				if (isUICapturingMouse)
+				{
+					btn->wasMouseDown = false;
+					btn->isHovered = false;
+					btn->isPressed = false;
+				}
+				else
+				{
+					const bool inside = (!elem.layout.worldToScreen) &&
+						mouseRefX >= elem.layout.position.x &&
+						mouseRefX <= elem.layout.position.x + elem.layout.size.x &&
+						mouseRefY >= elem.layout.position.y &&
+						mouseRefY <= elem.layout.position.y + elem.layout.size.y;
+
+					btn->isHovered = inside;
+					btn->isPressed = inside && mouseDown;
+					if (inside && !mouseDown && btn->wasMouseDown)
+					{
+						btn->isClicked = true;
+					}
+#if HEIN_WITH_EDITOR
+					if (inside && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+					{
+						btn->isClicked = true;
+					}
+#endif
+					btn->wasMouseDown = mouseDown;
+				}
+
+				// Dispatch rising-edge hover and click sound cues via the owning Actor's SoundComponent.
+				if (m_owner != nullptr)
 				{
 					if (auto* sound = m_owner->GetComponent<SoundComponent>())
 					{
-						sound->PlayCue(btn->hoverSoundCue);
-					}
-				}
-				if (inside && !mouseDown && btn->wasMouseDown)
-				{
-					btn->isClicked = true;
-					if (!btn->clickSoundCue.empty() && m_owner != nullptr)
-					{
-						if (auto* sound = m_owner->GetComponent<SoundComponent>())
+						if (btn->isClicked && !btn->clickSoundCue.empty())
 						{
-							sound->PlayCue(btn->clickSoundCue);
+							sound->PlayCueOrFallbackPath(btn->clickSoundCue, AudioBus::UISFX, 1.0f);
+						}
+						else if (btn->isHovered && !wasHovered && !btn->hoverSoundCue.empty())
+						{
+							sound->PlayCueOrFallbackPath(btn->hoverSoundCue, AudioBus::UISFX, 1.0f);
 						}
 					}
 				}
-				btn->wasMouseDown = mouseDown;
+
+				const float targetProgress = (btn->isHovered || btn->isPressed) ? 1.0f : 0.0f;
+				btn->hoverProgress += (targetProgress - btn->hoverProgress) * std::min(1.0f, 12.0f * safeDt);
 			}
 		}
 	}
 
 	void UIComponent::Draw2D(GameContext& gameContext)
 	{
-		if (!m_isVisible || !gameContext.showUI || gameContext.isSceneViewPass) return;
-		if (!ShouldRenderActorHUD(m_owner, m_hudVisibilityMode, gameContext)) return;
+		if (!m_isVisible || !gameContext.showUI || gameContext.isSceneViewPass)
+		{
+			m_wasRenderedLastFrame = false;
+			return;
+		}
+		const bool isEditingThis =
+#if HEIN_WITH_EDITOR
+			(gameContext.isEditorMode && g_ActiveGizmoTarget == this);
+#else
+			false;
+#endif
+		if (!isEditingThis && !ShouldRenderActorHUD(m_owner, m_hudVisibilityMode, gameContext))
+		{
+			m_wasRenderedLastFrame = false;
+			return;
+		}
+
+		// Optional proximity range activation (e.g., boss / enemy HUD bars shown only within activation radius).
+		if (m_useRangeActivation && !gameContext.isEditorMode && m_owner != nullptr)
+		{
+			Actor* viewerActor = nullptr;
+			if (gameContext.actorManager)
+			{
+				const ActorID targetID = (m_rangeTargetActorID != INVALID_ACTOR_ID)
+					? static_cast<ActorID>(m_rangeTargetActorID)
+					: static_cast<ActorID>(gameContext.activeViewerActorID);
+				if (targetID != INVALID_ACTOR_ID)
+				{
+					viewerActor = gameContext.actorManager->GetActor(targetID);
+				}
+			}
+			DirectX::SimpleMath::Vector3 viewerPos = DirectX::SimpleMath::Vector3::Zero;
+			bool hasViewerPos = false;
+			if (viewerActor)
+			{
+				if (auto* vt = viewerActor->GetComponent<TransformComponent>())
+				{
+					viewerPos = vt->GetWorldMatrix().Translation();
+					hasViewerPos = true;
+				}
+			}
+			else if (gameContext.mainCamera)
+			{
+				viewerPos = gameContext.mainCamera->GetPosition();
+				hasViewerPos = true;
+			}
+			if (hasViewerPos)
+			{
+				Actor* targetActor = m_owner;
+				if (m_owner->GetParentID() != INVALID_ACTOR_ID && gameContext.actorManager)
+				{
+					if (Actor* parent = gameContext.actorManager->GetActor(m_owner->GetParentID()))
+					{
+						targetActor = parent;
+					}
+				}
+				if (auto* tt = targetActor->GetComponent<TransformComponent>())
+				{
+					const float dist = DirectX::SimpleMath::Vector3::Distance(viewerPos, tt->GetWorldMatrix().Translation());
+					if (m_isInRange)
+					{
+						if (dist > m_deactivationRange) m_isInRange = false;
+					}
+					else
+					{
+						if (dist < m_activationRange) m_isInRange = true;
+					}
+				}
+			}
+			else
+			{
+				m_isInRange = false;
+			}
+			if (!m_isInRange)
+			{
+				m_wasRenderedLastFrame = false;
+				return;
+			}
+		}
+
+		m_wasRenderedLastFrame = true;
 
 		ID3D11Device* device = gameContext.deviceResources.GetD3DDevice();
+		ID3D11DeviceContext* context = gameContext.deviceResources.GetD3DDeviceContext();
 		DirectX::SpriteBatch* spriteBatch = gameContext.spriteBatch;
-		if (!device || !spriteBatch) return;
+		if (!device || !context || !spriteBatch) return;
 
 		ID3D11ShaderResourceView* whiteTex = GetOrCreateUIWhiteTex(device);
 		if (!whiteTex) return;
 
-		const D3D11_VIEWPORT vp = (gameContext.gameViewport.Width > 0.0f && gameContext.gameViewport.Height > 0.0f)
-			? gameContext.gameViewport
-			: gameContext.deviceResources.GetScreenViewport();
+		D3D11_VIEWPORT vp = {};
+		if (gameContext.gameViewport.Width > 0.0f && gameContext.gameViewport.Height > 0.0f)
+		{
+			vp = gameContext.gameViewport;
+		}
+		else
+		{
+			UINT numVp = 1;
+			context->RSGetViewports(&numVp, &vp);
+			if (vp.Width <= 0.0f || vp.Height <= 0.0f)
+			{
+				vp = gameContext.deviceResources.GetScreenViewport();
+			}
+		}
 		const float scaleX = vp.Width / kRefWidth;
 		const float scaleY = vp.Height / kRefHeight;
 		const float minScale = std::min(scaleX, scaleY);
+		m_lastScaleX = scaleX;
+		m_lastScaleY = scaleY;
+		m_lastVpX = vp.TopLeftX;
+		m_lastVpY = vp.TopLeftY;
+		s_activeUIViewport = vp;
 
 		// Draw elements in ascending zOrder without mutating the authored vector order.
 		std::vector<size_t> order(m_elements.size());
@@ -513,28 +1141,29 @@ namespace HEIN
 			return m_elements[a].layout.zOrder < m_elements[b].layout.zOrder;
 		});
 
+		context->OMSetDepthStencilState(gameContext.commonStates.DepthNone(), 0);
 		spriteBatch->Begin(DirectX::SpriteSortMode_Deferred, gameContext.commonStates.NonPremultiplied());
 
 		for (size_t idx : order)
 		{
 			const UIElement& elem = m_elements[idx];
 			if (!elem.layout.visible) continue;
-			if (!ShouldRenderActorHUD(m_owner, elem.layout.visibilityMode, gameContext)) continue;
+			if (!isEditingThis && !ShouldRenderActorHUD(m_owner, elem.layout.visibilityMode, gameContext)) continue;
 
 			float x = 0.0f, y = 0.0f, w = 0.0f, h = 0.0f;
 			if (!ComputeElementScreenRect(elem, gameContext, vp, x, y, w, h)) continue;
 
 			const RECT fullRect = {
-				static_cast<LONG>(x),
-				static_cast<LONG>(y),
-				static_cast<LONG>(x + w),
-				static_cast<LONG>(y + h)
+				static_cast<LONG>(std::floor(x + 0.5f)),
+				static_cast<LONG>(std::floor(y + 0.5f)),
+				static_cast<LONG>(std::floor(x + w + 0.5f)),
+				static_cast<LONG>(std::floor(y + h + 0.5f))
 			};
 
 			std::shared_ptr<DirectX::SpriteFont> font;
 			if (!elem.layout.fontPath.empty())
 			{
-				font = UIButtonComponent::GetOrCreateFont(device, StringUtils::ToWString(elem.layout.fontPath));
+				font = GetOrCreateFont(device, StringUtils::ToWString(elem.layout.fontPath));
 			}
 
 			if (elem.type == UIWidgetType::Image)
@@ -542,7 +1171,10 @@ namespace HEIN
 				const auto* img = std::get_if<UIImageData>(&elem.data);
 				if (!img) continue;
 				ID3D11ShaderResourceView* srv = ResolveTextureSRV(device, img->texturePath);
-				spriteBatch->Draw(srv ? srv : whiteTex, fullRect, nullptr, img->tint);
+				if (srv || img->texturePath.empty())
+				{
+					spriteBatch->Draw(srv ? srv : whiteTex, fullRect, nullptr, img->tint);
+				}
 				if (img->borderThickness > 0.0f)
 				{
 					DrawBorderRect(spriteBatch, whiteTex, fullRect, std::max<LONG>(1, static_cast<LONG>(img->borderThickness * minScale)), img->borderColor);
@@ -554,16 +1186,22 @@ namespace HEIN
 				if (!txt || !font || txt->text.empty()) continue;
 				const std::wstring wText = StringUtils::ToWString(txt->text);
 				const float fScale = std::max(0.05f, txt->fontScale * minScale);
-				DirectX::SimpleMath::Vector2 drawPos(x, y);
+				DirectX::SimpleMath::Vector2 drawPos(
+					x + txt->textOffset.x * scaleX,
+					y + txt->textOffset.y * scaleY
+				);
 				if (txt->centered)
 				{
 					const DirectX::SimpleMath::Vector2 measured = font->MeasureString(wText.c_str());
-					drawPos.x = x + (w - measured.x * fScale) * 0.5f;
-					drawPos.y = y + (h - measured.y * fScale) * 0.5f;
+					drawPos.x = x + (w - measured.x * fScale) * 0.5f + txt->textOffset.x * scaleX;
+					drawPos.y = y + (h - measured.y * fScale) * 0.5f + txt->textOffset.y * scaleY;
 				}
+				drawPos.x = std::floor(drawPos.x + 0.5f);
+				drawPos.y = std::floor(drawPos.y + 0.5f);
 				if (txt->drawShadow)
 				{
-					font->DrawString(spriteBatch, wText.c_str(), DirectX::SimpleMath::Vector2(drawPos.x + 1.5f, drawPos.y + 1.5f), txt->shadowColor, 0.0f, DirectX::SimpleMath::Vector2::Zero, fScale);
+					const float shadowOff = std::max(1.0f, std::floor(1.5f * minScale + 0.5f));
+					font->DrawString(spriteBatch, wText.c_str(), DirectX::SimpleMath::Vector2(drawPos.x + shadowOff, drawPos.y + shadowOff), txt->shadowColor, 0.0f, DirectX::SimpleMath::Vector2::Zero, fScale);
 				}
 				font->DrawString(spriteBatch, wText.c_str(), drawPos, txt->color, 0.0f, DirectX::SimpleMath::Vector2::Zero, fScale);
 			}
@@ -575,22 +1213,95 @@ namespace HEIN
 					? btn->pressedTexPath
 					: (btn->isHovered && !btn->hoverTexPath.empty() ? btn->hoverTexPath : btn->normalTexPath);
 				ID3D11ShaderResourceView* srv = ResolveTextureSRV(device, texPath);
-				const DirectX::SimpleMath::Vector4 bg = btn->isPressed
-					? btn->pressedBgColor
-					: (btn->isHovered ? btn->hoverBgColor : btn->normalBgColor);
-				spriteBatch->Draw(srv ? srv : whiteTex, fullRect, nullptr, srv ? DirectX::SimpleMath::Vector4(1.0f, 1.0f, 1.0f, 1.0f) : bg);
-				if (!srv && btn->borderThickness > 0.0f)
+				if (srv)
 				{
-					DrawBorderRect(spriteBatch, whiteTex, fullRect, std::max<LONG>(1, static_cast<LONG>(btn->borderThickness * minScale)), btn->borderColor);
+					spriteBatch->Draw(srv, fullRect, nullptr, btn->tintColor);
 				}
+				else if (btn->drawBackgroundBox)
+				{
+					const DirectX::SimpleMath::Vector4 bg = btn->isPressed
+						? btn->pressedBgColor
+						: (btn->isHovered ? btn->hoverBgColor : btn->normalBgColor);
+					spriteBatch->Draw(whiteTex, fullRect, nullptr, bg);
+					if (btn->borderThickness > 0.0f)
+					{
+						DrawBorderRect(spriteBatch, whiteTex, fullRect, std::max<LONG>(1, static_cast<LONG>(btn->borderThickness * minScale)), btn->borderColor);
+					}
+				}
+
+				const float hoverPulse = 0.88f + 0.12f * std::sin(m_pulseTime * 3.5f);
+
+				// Optional horizontal radial glow beam behind hovered ornamental buttons.
+				if (btn->useOrnamentalGlow && btn->hoverProgress > 0.001f)
+				{
+					if (ID3D11ShaderResourceView* flareTex = GetOrCreateUIGlowBeamTex(device))
+					{
+						const float beamW = w * btn->beamWidthScale;
+						const float beamH = h * btn->beamHeightScale;
+						const float beamX = x + (w - beamW) * 0.5f;
+						const float beamY = y + (h - beamH) * 0.5f;
+						const RECT flareRect = {
+							static_cast<LONG>(std::floor(beamX + 0.5f)),
+							static_cast<LONG>(std::floor(beamY + 0.5f)),
+							static_cast<LONG>(std::floor(beamX + beamW + 0.5f)),
+							static_cast<LONG>(std::floor(beamY + beamH + 0.5f))
+						};
+						float beamPulse = hoverPulse * (btn->isPressed ? 1.35f : 1.0f);
+						DirectX::SimpleMath::Vector4 flareColor = btn->glowColor;
+						flareColor.w *= std::clamp(btn->hoverProgress * beamPulse, 0.0f, 1.0f);
+						spriteBatch->Draw(flareTex, flareRect, nullptr, flareColor);
+					}
+				}
+
 				if (font && !btn->text.empty())
 				{
 					const std::wstring wText = StringUtils::ToWString(btn->text);
 					const float fScale = std::max(0.05f, btn->fontScale * minScale);
 					const DirectX::SimpleMath::Vector2 measured = font->MeasureString(wText.c_str());
-					const DirectX::SimpleMath::Vector2 tPos(x + (w - measured.x * fScale) * 0.5f, y + (h - measured.y * fScale) * 0.5f);
-					const DirectX::SimpleMath::Vector4 txtCol = btn->isHovered ? btn->hoverTextColor : btn->normalTextColor;
-					font->DrawString(spriteBatch, wText.c_str(), DirectX::SimpleMath::Vector2(tPos.x + 1.0f, tPos.y + 1.0f), DirectX::SimpleMath::Vector4(0.0f, 0.0f, 0.0f, 0.9f), 0.0f, DirectX::SimpleMath::Vector2::Zero, fScale);
+					const DirectX::SimpleMath::Vector2 textSize(measured.x * fScale, measured.y * fScale);
+					DirectX::SimpleMath::Vector2 tPos(
+						std::floor(x + (w - textSize.x) * 0.5f + btn->textOffset.x * scaleX + 0.5f),
+						std::floor(y + (h - textSize.y) * 0.5f + btn->textOffset.y * scaleY + 0.5f)
+					);
+					const DirectX::SimpleMath::Vector4 txtCol = btn->useOrnamentalGlow
+						? DirectX::SimpleMath::Vector4::Lerp(btn->normalTextColor, btn->hoverTextColor, btn->hoverProgress)
+						: (btn->isHovered ? btn->hoverTextColor : btn->normalTextColor);
+
+					const float shadowOff = std::max(1.0f, std::floor(1.5f * minScale + 0.5f));
+					const DirectX::SimpleMath::Vector4 shadowCol(0.0f, 0.0f, 0.0f, txtCol.w * 0.85f);
+					font->DrawString(spriteBatch, wText.c_str(), DirectX::SimpleMath::Vector2(tPos.x + shadowOff, tPos.y + shadowOff), shadowCol, 0.0f, DirectX::SimpleMath::Vector2::Zero, fScale);
+
+					if (btn->useOrnamentalGlow && btn->hoverProgress > 0.05f)
+					{
+						DirectX::SimpleMath::Vector4 glowPass = btn->glowColor;
+						glowPass.w *= (0.28f * btn->hoverProgress * hoverPulse);
+						const float bloomSpread = std::max(1.0f, std::floor(1.0f * minScale + 0.5f));
+						font->DrawString(spriteBatch, wText.c_str(), DirectX::SimpleMath::Vector2(tPos.x - bloomSpread, tPos.y), glowPass, 0.0f, DirectX::SimpleMath::Vector2::Zero, fScale);
+						font->DrawString(spriteBatch, wText.c_str(), DirectX::SimpleMath::Vector2(tPos.x + bloomSpread, tPos.y), glowPass, 0.0f, DirectX::SimpleMath::Vector2::Zero, fScale);
+						font->DrawString(spriteBatch, wText.c_str(), DirectX::SimpleMath::Vector2(tPos.x, tPos.y - bloomSpread), glowPass, 0.0f, DirectX::SimpleMath::Vector2::Zero, fScale);
+						font->DrawString(spriteBatch, wText.c_str(), DirectX::SimpleMath::Vector2(tPos.x, tPos.y + bloomSpread), glowPass, 0.0f, DirectX::SimpleMath::Vector2::Zero, fScale);
+
+						if (btn->drawDiamonds)
+						{
+							DirectX::SimpleMath::Vector4 diamondCol = btn->hoverTextColor;
+							diamondCol.w *= (btn->hoverProgress * hoverPulse);
+							const float markerOffset = std::floor(24.0f * minScale + 0.5f);
+							const float diamondSide = std::max(4.0f, std::floor(7.0f * fScale + 0.5f));
+							const DirectX::SimpleMath::Vector2 dScale(diamondSide, diamondSide);
+							const DirectX::SimpleMath::Vector2 dOrigin(0.5f, 0.5f);
+							const DirectX::SimpleMath::Vector2 leftPos(tPos.x - markerOffset, tPos.y + textSize.y * 0.5f);
+							const DirectX::SimpleMath::Vector2 rightPos(tPos.x + textSize.x + markerOffset, tPos.y + textSize.y * 0.5f);
+
+							DirectX::SimpleMath::Vector4 dGlow = btn->glowColor;
+							dGlow.w *= (0.35f * btn->hoverProgress * hoverPulse);
+							const DirectX::SimpleMath::Vector2 dGlowScale(diamondSide * 1.5f, diamondSide * 1.5f);
+							spriteBatch->Draw(whiteTex, leftPos, nullptr, dGlow, 0.785398f, dOrigin, dGlowScale);
+							spriteBatch->Draw(whiteTex, rightPos, nullptr, dGlow, 0.785398f, dOrigin, dGlowScale);
+							spriteBatch->Draw(whiteTex, leftPos, nullptr, diamondCol, 0.785398f, dOrigin, dScale);
+							spriteBatch->Draw(whiteTex, rightPos, nullptr, diamondCol, 0.785398f, dOrigin, dScale);
+						}
+					}
+
 					font->DrawString(spriteBatch, wText.c_str(), tPos, txtCol, 0.0f, DirectX::SimpleMath::Vector2::Zero, fScale);
 				}
 			}
@@ -600,51 +1311,197 @@ namespace HEIN
 				if (!gauge) continue;
 				const float safeMax = std::max(0.0001f, gauge->maxValue);
 				const float fillRatio = std::clamp(gauge->displayValue / safeMax, 0.0f, 1.0f);
-				const float lagRatio = std::clamp(gauge->lagValue / safeMax, 0.0f, 1.0f);
+				const float lagRatio = std::clamp(gauge->lagValue / safeMax, fillRatio, 1.0f);
+				const DirectX::SimpleMath::Vector4 activeFillColor = (fillRatio < gauge->lowThreshold) ? gauge->lowColor : gauge->fillColor;
+				float startRatio = std::clamp(gauge->fillStartPoint, 0.0f, 1.0f);
+				float endRatio = std::clamp(gauge->fillEndPoint, 0.0f, 1.0f);
+				if (endRatio < startRatio) std::swap(startRatio, endRatio);
 
-				spriteBatch->Draw(whiteTex, fullRect, nullptr, gauge->backgroundColor);
+				ID3D11ShaderResourceView* bgSRV = ResolveTextureSRV(device, gauge->bgTexPath);
+				ID3D11ShaderResourceView* fillSRV = ResolveTextureSRV(device, gauge->fillTexPath);
+				ID3D11ShaderResourceView* frameSRV = ResolveTextureSRV(device, gauge->frameTexPath);
 
-				const LONG lagW = static_cast<LONG>(w * lagRatio);
-				if (lagW > 0)
+				bool renderedWithShader = false;
+				if (gauge->useBevelShader && EnsureUIGaugeShader(device))
 				{
-					RECT lagRect = { fullRect.left, fullRect.top, fullRect.left + lagW, fullRect.bottom };
-					spriteBatch->Draw(whiteTex, lagRect, nullptr, gauge->lagColor);
+					// Flush the deferred batch so the custom bevel/meniscus pixel shader draws in proper Z-order.
+					spriteBatch->End();
+
+					D3D11_MAPPED_SUBRESOURCE mapped = {};
+					if (SUCCEEDED(context->Map(s_uiGaugeCB.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
+					{
+						auto* cb = static_cast<CB_UIGauge*>(mapped.pData);
+						cb->fillColor = activeFillColor;
+						cb->trailColor = gauge->lagColor;
+						cb->bgColor = gauge->backgroundColor;
+						cb->borderColor = gauge->borderColor;
+						cb->fillRatio = fillRatio;
+						cb->trailRatio = gauge->showDamageTrail ? lagRatio : fillRatio;
+						cb->fillStart = startRatio;
+						cb->fillEnd = endRatio;
+						cb->barSizePixels = { w, h };
+						cb->fillRightToLeft = gauge->fillRightToLeft ? 1.0f : 0.0f;
+						cb->hasFillTexture = fillSRV ? 1.0f : 0.0f;
+						cb->hasBgTexture = bgSRV ? 1.0f : 0.0f;
+						cb->clipTexture = gauge->clipTexture ? 1.0f : 0.0f;
+						cb->fillTexMatchesFrame = gauge->fillTexMatchesFrame ? 1.0f : 0.0f;
+						cb->useProceduralFrame = (gauge->useProceduralFrame && !frameSRV) ? 1.0f : 0.0f;
+						cb->bevelIntensity = gauge->bevelIntensity;
+						cb->meniscusGlow = gauge->meniscusGlow;
+						cb->padding0 = 0.0f;
+						cb->padding1 = 0.0f;
+						context->Unmap(s_uiGaugeCB.Get(), 0);
+					}
+
+					ID3D11ShaderResourceView* bgBind = bgSRV ? bgSRV : whiteTex;
+					ID3D11ShaderResourceView* fillBind = fillSRV ? fillSRV : whiteTex;
+					spriteBatch->Begin(
+						DirectX::SpriteSortMode_Immediate,
+						gameContext.commonStates.NonPremultiplied(),
+						s_uiGaugeSampler.Get(),
+						gameContext.commonStates.DepthNone(),
+						nullptr,
+						[&]()
+						{
+							context->PSSetShader(s_uiGaugePS.Get(), nullptr, 0);
+							context->PSSetConstantBuffers(0, 1, s_uiGaugeCB.GetAddressOf());
+							context->PSSetShaderResources(1, 1, &bgBind);
+						}
+					);
+					spriteBatch->Draw(fillBind, fullRect, nullptr, DirectX::Colors::White);
+					spriteBatch->End();
+
+					ID3D11ShaderResourceView* nullSrv = nullptr;
+					context->PSSetShaderResources(1, 1, &nullSrv);
+					renderedWithShader = true;
+
+					// Resume standard deferred SpriteBatch for frame overlay, labels, and remaining widgets.
+					spriteBatch->Begin(DirectX::SpriteSortMode_Deferred, gameContext.commonStates.NonPremultiplied());
 				}
 
-				const LONG fillW = static_cast<LONG>(w * fillRatio);
-				if (fillW > 0)
+				if (!renderedWithShader)
 				{
-					ID3D11ShaderResourceView* fillSRV = ResolveTextureSRV(device, gauge->fillTexPath);
-					RECT fillRect = { fullRect.left, fullRect.top, fullRect.left + fillW, fullRect.bottom };
-					spriteBatch->Draw(fillSRV ? fillSRV : whiteTex, fillRect, nullptr, gauge->fillColor);
+					spriteBatch->Draw(bgSRV ? bgSRV : whiteTex, fullRect, nullptr, gauge->backgroundColor);
+
+					const float startX = x + w * startRatio;
+					const float endX = x + w * endRatio;
+					const float activeW = std::max(0.0f, endX - startX);
+
+					if (gauge->showDamageTrail && lagRatio > fillRatio)
+					{
+						const float lagW = activeW * lagRatio;
+						RECT lagRect = {
+							static_cast<LONG>(gauge->fillRightToLeft ? (endX - lagW) : startX),
+							fullRect.top,
+							static_cast<LONG>(gauge->fillRightToLeft ? endX : (startX + lagW)),
+							fullRect.bottom
+						};
+						spriteBatch->Draw(whiteTex, lagRect, nullptr, gauge->lagColor);
+					}
+
+					const float fillW = activeW * fillRatio;
+					if (fillW > 0.0f)
+					{
+						RECT fillRect = {
+							static_cast<LONG>(gauge->fillRightToLeft ? (endX - fillW) : startX),
+							fullRect.top,
+							static_cast<LONG>(gauge->fillRightToLeft ? endX : (startX + fillW)),
+							fullRect.bottom
+						};
+						if (gauge->clipTexture && fillSRV)
+						{
+							UINT texW = 0, texH = 0;
+							GetUITextureDimensions(fillSRV, texW, texH);
+							if (texW > 0 && texH > 0)
+							{
+								const float texStartX = gauge->fillTexMatchesFrame ? (static_cast<float>(texW) * startRatio) : 0.0f;
+								const float texEndX = gauge->fillTexMatchesFrame ? (static_cast<float>(texW) * endRatio) : static_cast<float>(texW);
+								const float texFillW = std::max(0.0f, texEndX - texStartX) * fillRatio;
+								RECT srcRect = {
+									static_cast<LONG>(gauge->fillRightToLeft ? (texEndX - texFillW) : texStartX),
+									0,
+									static_cast<LONG>(gauge->fillRightToLeft ? texEndX : (texStartX + texFillW)),
+									static_cast<LONG>(texH)
+								};
+								spriteBatch->Draw(fillSRV, fillRect, &srcRect, activeFillColor);
+							}
+							else
+							{
+								spriteBatch->Draw(fillSRV, fillRect, nullptr, activeFillColor);
+							}
+						}
+						else
+						{
+							spriteBatch->Draw(fillSRV ? fillSRV : whiteTex, fillRect, nullptr, activeFillColor);
+						}
+					}
+
+					if (!frameSRV && gauge->borderThickness > 0.0f && gauge->borderColor.w > 0.001f)
+					{
+						DrawBorderRect(spriteBatch, whiteTex, fullRect, std::max<LONG>(1, static_cast<LONG>(gauge->borderThickness * minScale)), gauge->borderColor);
+					}
 				}
 
-				if (ID3D11ShaderResourceView* frameSRV = ResolveTextureSRV(device, gauge->frameTexPath))
+				if (frameSRV)
 				{
-					spriteBatch->Draw(frameSRV, fullRect, nullptr, DirectX::SimpleMath::Vector4(1.0f, 1.0f, 1.0f, 1.0f));
-				}
-				else if (gauge->borderThickness > 0.0f)
-				{
-					DrawBorderRect(spriteBatch, whiteTex, fullRect, std::max<LONG>(1, static_cast<LONG>(gauge->borderThickness * minScale)), gauge->borderColor);
+					spriteBatch->Draw(frameSRV, fullRect, nullptr, gauge->borderColor);
 				}
 
-				if (gauge->showNumericLabel && font)
+				if (font)
 				{
-					wchar_t buf[64] = L"";
-					swprintf_s(buf, L"%.0f / %.0f", std::round(gauge->currentValue), std::round(gauge->maxValue));
-					const float fScale = std::max(0.05f, gauge->fontScale * minScale);
-					const DirectX::SimpleMath::Vector2 m = font->MeasureString(buf);
-					const DirectX::SimpleMath::Vector2 tPos(x + (w - m.x * fScale) * 0.5f, y + (h - m.y * fScale) * 0.5f);
-					font->DrawString(spriteBatch, buf, DirectX::SimpleMath::Vector2(tPos.x + 1.0f, tPos.y + 1.0f), DirectX::SimpleMath::Vector4(0.0f, 0.0f, 0.0f, 0.9f), 0.0f, DirectX::SimpleMath::Vector2::Zero, fScale);
-					font->DrawString(spriteBatch, buf, tPos, gauge->labelColor, 0.0f, DirectX::SimpleMath::Vector2::Zero, fScale);
+					const float fScale = std::max(0.05f, gauge->fontScale * minScale * 0.75f);
+					const DirectX::SimpleMath::Vector4 shadowCol(0.0f, 0.0f, 0.0f, 0.85f);
+
+					if (gauge->showLabel && !elem.layout.id.empty())
+					{
+						const std::wstring wName = StringUtils::ToWString(elem.layout.id);
+						const DirectX::SimpleMath::Vector2 lPos(
+							x + (4.0f + gauge->textOffset.x) * scaleX,
+							y + (h * 0.5f) - (10.0f * fScale) + gauge->textOffset.y * scaleY
+						);
+						font->DrawString(spriteBatch, wName.c_str(), DirectX::SimpleMath::Vector2(lPos.x + 1.5f, lPos.y + 1.5f), shadowCol, 0.0f, DirectX::SimpleMath::Vector2::Zero, fScale);
+						font->DrawString(spriteBatch, wName.c_str(), lPos, gauge->labelColor, 0.0f, DirectX::SimpleMath::Vector2::Zero, fScale);
+					}
+
+					if (gauge->showNumericLabel)
+					{
+						wchar_t buf[64] = L"";
+						swprintf_s(buf, L"%.0f/%.0f", std::round(gauge->currentValue), std::round(gauge->maxValue));
+						const DirectX::SimpleMath::Vector2 m = font->MeasureString(buf);
+						const DirectX::SimpleMath::Vector2 vPos(
+							x + w - m.x * fScale - 4.0f * scaleX + gauge->textOffset.x * scaleX,
+							y + (h * 0.5f) - (10.0f * fScale) + gauge->textOffset.y * scaleY
+						);
+						font->DrawString(spriteBatch, buf, DirectX::SimpleMath::Vector2(vPos.x + 1.5f, vPos.y + 1.5f), shadowCol, 0.0f, DirectX::SimpleMath::Vector2::Zero, fScale);
+						font->DrawString(spriteBatch, buf, vPos, gauge->labelColor, 0.0f, DirectX::SimpleMath::Vector2::Zero, fScale);
+					}
+
+					if (gauge->showDamageNumbers && gauge->damageDisplayTimer > 0.0f && gauge->damageAccumulator >= 1.0f)
+					{
+						const float dmgAlpha = std::clamp(gauge->damageDisplayTimer / 0.35f, 0.0f, 1.0f);
+						wchar_t dmgBuf[32] = L"";
+						swprintf_s(dmgBuf, L"%.0f", gauge->damageAccumulator);
+						const float dmgScale = fScale * 0.9f;
+						const DirectX::SimpleMath::Vector2 dm = font->MeasureString(dmgBuf);
+						const DirectX::SimpleMath::Vector2 dmgPos(
+							x + w - dm.x * dmgScale - 4.0f * scaleX,
+							y - (20.0f * scaleY)
+						);
+						const DirectX::SimpleMath::Vector4 dmgCol(0.96f, 0.92f, 0.80f, dmgAlpha);
+						const DirectX::SimpleMath::Vector4 dmgShadow(0.0f, 0.0f, 0.0f, 0.85f * dmgAlpha);
+						font->DrawString(spriteBatch, dmgBuf, DirectX::SimpleMath::Vector2(dmgPos.x + 1.5f, dmgPos.y + 1.5f), dmgShadow, 0.0f, DirectX::SimpleMath::Vector2::Zero, dmgScale);
+						font->DrawString(spriteBatch, dmgBuf, dmgPos, dmgCol, 0.0f, DirectX::SimpleMath::Vector2::Zero, dmgScale);
+					}
 				}
 			}
 			else if (elem.type == UIWidgetType::IconSlot)
 			{
 				const auto* icon = std::get_if<UIIconData>(&elem.data);
 				if (!icon) continue;
+				if (icon->hideWhenEmpty && !icon->hasBoundEntry && !gameContext.isEditorMode) continue;
 
-				ID3D11ShaderResourceView* iconSRV = ResolveTextureSRV(device, icon->iconTexPath);
+				const std::string& effectiveIconPath = !icon->runtimeIconTexPath.empty() ? icon->runtimeIconTexPath : icon->iconTexPath;
+				ID3D11ShaderResourceView* iconSRV = ResolveTextureSRV(device, effectiveIconPath);
 				if (!iconSRV)
 				{
 					iconSRV = GetOrCreateUIPlaceholderIcon(device, icon->placeholderStyle);
@@ -655,8 +1512,8 @@ namespace HEIN
 				const float fastFlash = 0.5f + 0.5f * std::sin(m_pulseTime * 22.0f);
 
 				DirectX::SimpleMath::Vector4 bgCol = icon->bgColor;
-				DirectX::SimpleMath::Vector4 borderCol = icon->borderColor;
-				DirectX::SimpleMath::Vector4 iconTint = icon->iconTint;
+				DirectX::SimpleMath::Vector4 borderCol = icon->hasRuntimeAccent ? icon->runtimeAccentColor : icon->borderColor;
+				DirectX::SimpleMath::Vector4 iconTint = icon->hasRuntimeAccent ? icon->runtimeAccentColor : icon->iconTint;
 
 				if (icon->isDanger)
 				{
@@ -726,9 +1583,10 @@ namespace HEIN
 					const float baseScale = minScale * icon->fontScale;
 					const DirectX::SimpleMath::Vector4 shadowCol(0.0f, 0.0f, 0.0f, 0.92f);
 
-					if (!icon->keyHint.empty())
+					const std::string& effectiveKeyHint = !icon->keyHint.empty() ? icon->keyHint : icon->runtimeKeyHint;
+					if (!effectiveKeyHint.empty())
 					{
-						const std::wstring wHint = StringUtils::ToWString(icon->keyHint);
+						const std::wstring wHint = StringUtils::ToWString(effectiveKeyHint);
 						const float hintScale = baseScale * 0.32f;
 						const DirectX::SimpleMath::Vector2 hPos(x + 5.0f * scaleX, y + 3.0f * scaleY);
 						font->DrawString(spriteBatch, wHint.c_str(), DirectX::SimpleMath::Vector2(hPos.x + 1.0f, hPos.y + 1.0f), shadowCol, 0.0f, DirectX::SimpleMath::Vector2::Zero, hintScale);
@@ -759,6 +1617,7 @@ namespace HEIN
 		}
 
 		spriteBatch->End();
+		context->OMSetDepthStencilState(gameContext.commonStates.DepthDefault(), 0);
 	}
 
 	bool UIComponent::HitTest2D(float refX, float refY)
@@ -953,7 +1812,9 @@ namespace HEIN
 		const DirectX::SimpleMath::Vector2& pos,
 		const DirectX::SimpleMath::Vector2& size,
 		const std::string& keyHint,
-		const std::string& iconTexPath
+		const std::string& iconTexPath,
+		const std::string& bindingKey,
+		const std::string& bindingArg
 	)
 	{
 		UIElement elem;
@@ -964,6 +1825,8 @@ namespace HEIN
 		UIIconData icon;
 		icon.keyHint = keyHint;
 		icon.iconTexPath = iconTexPath;
+		icon.bindingKey = bindingKey;
+		icon.bindingArg = bindingArg;
 		elem.data = icon;
 		m_elements.push_back(std::move(elem));
 		return m_elements.back();
@@ -1061,6 +1924,19 @@ namespace HEIN
 		return false;
 	}
 
+	bool UIComponent::SetIconBinding(const std::string& id, const std::string& bindingKey, const std::string& bindingArg)
+	{
+		UIElement* elem = FindElement(id);
+		if (!elem) return false;
+		if (auto* icon = std::get_if<UIIconData>(&elem->data))
+		{
+			icon->bindingKey = bindingKey;
+			icon->bindingArg = bindingArg;
+			return true;
+		}
+		return false;
+	}
+
 	bool UIComponent::SetIconTexturePath(const std::string& id, const std::string& texPath)
 	{
 		UIElement* elem = FindElement(id);
@@ -1117,11 +1993,77 @@ namespace HEIN
 		return false;
 	}
 
+	bool UIComponent::IsActionClicked(const std::string& actionId)
+	{
+		if (actionId.empty()) return false;
+		for (UIElement& elem : m_elements)
+		{
+			if (elem.layout.actionId != actionId && elem.layout.id != actionId) continue;
+			if (auto* btn = std::get_if<UIButtonData>(&elem.data))
+			{
+				if (btn->isClicked)
+				{
+					btn->isClicked = false;
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	bool UIComponent::IsAnyButtonClicked()
+	{
+		for (UIElement& elem : m_elements)
+		{
+			if (auto* btn = std::get_if<UIButtonData>(&elem.data))
+			{
+				if (btn->isClicked)
+				{
+					btn->isClicked = false;
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	bool UIComponent::HasButtonWidget() const
+	{
+		for (const UIElement& elem : m_elements)
+		{
+			if (elem.type == UIWidgetType::Button) return true;
+		}
+		return false;
+	}
+
+	bool UIComponent::HasActionId(const std::string& actionId) const
+	{
+		if (actionId.empty()) return false;
+		for (const UIElement& elem : m_elements)
+		{
+			if (elem.layout.actionId == actionId) return true;
+		}
+		return false;
+	}
+
+	DirectX::SimpleMath::Vector2 UIComponent::GetPrimaryPosition() const
+	{
+		if (!m_elements.empty()) return m_elements.front().layout.position;
+		return DirectX::SimpleMath::Vector2::Zero;
+	}
+
 	nlohmann::json UIComponent::Serialize()
 	{
 		nlohmann::json data = IComponent::Serialize();
 		data["Visible"] = m_isVisible;
 		data["HudVisibilityMode"] = static_cast<int>(m_hudVisibilityMode);
+		if (m_useRangeActivation)
+		{
+			data["UseRangeActivation"] = m_useRangeActivation;
+			data["RangeTargetActorID"] = m_rangeTargetActorID;
+			data["ActivationRange"] = m_activationRange;
+			data["DeactivationRange"] = m_deactivationRange;
+		}
 
 		nlohmann::json arr = nlohmann::json::array();
 		for (const UIElement& elem : m_elements)
@@ -1129,6 +2071,7 @@ namespace HEIN
 			nlohmann::json item;
 			item["Type"] = WidgetTypeToName(elem.type);
 			item["Id"] = elem.layout.id;
+			if (!elem.layout.actionId.empty()) item["ActionId"] = elem.layout.actionId;
 			item["Position"] = Vec2ToJson(elem.layout.position);
 			item["Size"] = Vec2ToJson(elem.layout.size);
 			item["WorldToScreen"] = elem.layout.worldToScreen;
@@ -1142,18 +2085,27 @@ namespace HEIN
 			{
 				item["Text"] = btn->text;
 				item["FontScale"] = btn->fontScale;
+				item["TextOffset"] = Vec2ToJson(btn->textOffset);
 				item["BorderThickness"] = btn->borderThickness;
+				item["DrawBackgroundBox"] = btn->drawBackgroundBox;
+				item["UseOrnamentalGlow"] = btn->useOrnamentalGlow;
+				item["DrawDiamonds"] = btn->drawDiamonds;
+				item["BeamWidthScale"] = btn->beamWidthScale;
+				item["BeamHeightScale"] = btn->beamHeightScale;
 				item["NormalTexPath"] = btn->normalTexPath;
 				item["HoverTexPath"] = btn->hoverTexPath;
 				item["PressedTexPath"] = btn->pressedTexPath;
+				item["TintColor"] = Vec4ToJson(btn->tintColor);
 				item["NormalBgColor"] = Vec4ToJson(btn->normalBgColor);
 				item["HoverBgColor"] = Vec4ToJson(btn->hoverBgColor);
 				item["PressedBgColor"] = Vec4ToJson(btn->pressedBgColor);
 				item["BorderColor"] = Vec4ToJson(btn->borderColor);
 				item["NormalTextColor"] = Vec4ToJson(btn->normalTextColor);
 				item["HoverTextColor"] = Vec4ToJson(btn->hoverTextColor);
+				item["GlowColor"] = Vec4ToJson(btn->glowColor);
 				item["HoverSoundCue"] = btn->hoverSoundCue;
 				item["ClickSoundCue"] = btn->clickSoundCue;
+				if (!btn->submitKeys.empty()) item["SubmitKeys"] = btn->submitKeys;
 			}
 			else if (const auto* img = std::get_if<UIImageData>(&elem.data))
 			{
@@ -1166,6 +2118,7 @@ namespace HEIN
 			{
 				item["Text"] = txt->text;
 				item["FontScale"] = txt->fontScale;
+				item["TextOffset"] = Vec2ToJson(txt->textOffset);
 				item["Color"] = Vec4ToJson(txt->color);
 				item["ShadowColor"] = Vec4ToJson(txt->shadowColor);
 				item["DrawShadow"] = txt->drawShadow;
@@ -1180,18 +2133,38 @@ namespace HEIN
 				item["LagDelay"] = gauge->lagDelay;
 				item["LagSpeed"] = gauge->lagSpeed;
 				item["BorderThickness"] = gauge->borderThickness;
+				item["FillRightToLeft"] = gauge->fillRightToLeft;
+				item["FillStartPoint"] = gauge->fillStartPoint;
+				item["FillEndPoint"] = gauge->fillEndPoint;
+				item["ClipTexture"] = gauge->clipTexture;
+				item["FillTexMatchesFrame"] = gauge->fillTexMatchesFrame;
+				item["UseBevelShader"] = gauge->useBevelShader;
+				item["ShowDamageTrail"] = gauge->showDamageTrail;
+				item["UseProceduralFrame"] = gauge->useProceduralFrame;
+				item["BevelIntensity"] = gauge->bevelIntensity;
+				item["MeniscusGlow"] = gauge->meniscusGlow;
+				item["LowThreshold"] = gauge->lowThreshold;
+				item["LowColor"] = Vec4ToJson(gauge->lowColor);
 				item["BackgroundColor"] = Vec4ToJson(gauge->backgroundColor);
 				item["FillColor"] = Vec4ToJson(gauge->fillColor);
 				item["LagColor"] = Vec4ToJson(gauge->lagColor);
 				item["BorderColor"] = Vec4ToJson(gauge->borderColor);
+				item["BgTexPath"] = gauge->bgTexPath;
 				item["FrameTexPath"] = gauge->frameTexPath;
 				item["FillTexPath"] = gauge->fillTexPath;
+				item["ShowLabel"] = gauge->showLabel;
 				item["ShowNumericLabel"] = gauge->showNumericLabel;
+				item["ShowDamageNumbers"] = gauge->showDamageNumbers;
+				item["DamageDisplayDuration"] = gauge->damageDisplayDuration;
 				item["FontScale"] = gauge->fontScale;
+				item["TextOffset"] = Vec2ToJson(gauge->textOffset);
 				item["LabelColor"] = Vec4ToJson(gauge->labelColor);
 			}
 			else if (const auto* icon = std::get_if<UIIconData>(&elem.data))
 			{
+				item["BindingKey"] = icon->bindingKey;
+				item["BindingArg"] = icon->bindingArg;
+				item["HideWhenEmpty"] = icon->hideWhenEmpty;
 				item["IconTexPath"] = icon->iconTexPath;
 				item["PlaceholderStyle"] = icon->placeholderStyle;
 				item["KeyHint"] = icon->keyHint;
@@ -1213,7 +2186,207 @@ namespace HEIN
 	{
 		IComponent::Deserialize(data);
 		if (data.contains("Visible")) m_isVisible = data["Visible"];
+		if (data.contains("IsVisible")) m_isVisible = data["IsVisible"];
 		if (data.contains("HudVisibilityMode")) m_hudVisibilityMode = static_cast<HudVisibilityMode>(data["HudVisibilityMode"].get<int>());
+		else if (data.contains("VisibilityMode")) m_hudVisibilityMode = static_cast<HudVisibilityMode>(data["VisibilityMode"].get<int>());
+		if (data.contains("UseRangeActivation")) m_useRangeActivation = data["UseRangeActivation"];
+		if (data.contains("RangeTargetActorID")) m_rangeTargetActorID = data["RangeTargetActorID"];
+		if (data.contains("ActivationRange")) m_activationRange = data["ActivationRange"];
+		if (data.contains("DeactivationRange")) m_deactivationRange = data["DeactivationRange"];
+
+		// Backwards-compatible auto-migration from retired GaugeComponent ("Bars" array) into native Gauge elements.
+		if (!data.contains("Elements") && data.contains("Bars") && data["Bars"].is_array())
+		{
+			const bool worldSpace = (data.value("AnchorMode", 0) == 1);
+			const float anchorX = data.value("ScreenPosX", 50.0f);
+			const float anchorY = data.value("ScreenPosY", 600.0f);
+			const DirectX::SimpleMath::Vector3 worldOff(
+				data.value("WorldOffsetX", 0.0f),
+				data.value("WorldOffsetY", 2.5f),
+				data.value("WorldOffsetZ", 0.0f)
+			);
+			for (const auto& b : data["Bars"])
+			{
+				const std::string id = b.value("Name", std::string("Gauge"));
+				UIElement elem;
+				elem.type = UIWidgetType::Gauge;
+				elem.layout.id = id;
+				elem.layout.worldToScreen = worldSpace;
+				elem.layout.worldOffset = worldOff;
+				elem.layout.position = worldSpace
+					? DirectX::SimpleMath::Vector2(b.value("OffsetX", 0.0f), b.value("OffsetY", 0.0f))
+					: DirectX::SimpleMath::Vector2(anchorX + b.value("OffsetX", 0.0f), anchorY + b.value("OffsetY", 0.0f));
+				elem.layout.size = { b.value("SizeX", 200.0f), b.value("SizeY", 20.0f) };
+				elem.layout.visible = true;
+				elem.layout.visibilityMode = m_hudVisibilityMode;
+				elem.layout.fontPath = b.value("SpriteFontPath", std::string(""));
+
+				UIGaugeData g;
+				const bool autoBind = b.value("AutoBind", true);
+				const int legacyType = b.value("GaugeType", 0);
+				if (autoBind)
+				{
+					const std::string customKey = b.value("CustomSyncKey", std::string(""));
+					if (!customKey.empty()) g.bindingKey = customKey;
+					else if (legacyType == 0) g.bindingKey = "Health";
+					else if (legacyType == 1) g.bindingKey = "Stamina";
+					else if (legacyType == 2) g.bindingKey = "Dodge";
+					else if (legacyType == 3) g.bindingKey = "Block";
+					else if (legacyType == 5) g.bindingKey = "Mana";
+				}
+				g.currentValue = b.value("CurrentValue", 100.0f);
+				g.maxValue = b.value("MaxValue", 100.0f);
+				g.displayValue = g.currentValue;
+				g.lagValue = g.currentValue;
+				g.fillRightToLeft = b.value("FillRightToLeft", false);
+				g.fillStartPoint = b.value("FillStartPoint", 0.0f);
+				g.fillEndPoint = b.value("FillEndPoint", 1.0f);
+				g.clipTexture = b.value("ClipTexture", true);
+				g.fillTexMatchesFrame = b.value("FillTexMatchesFrame", true);
+				g.useBevelShader = b.value("UseEldenRingShader", true);
+				g.showDamageTrail = b.value("ShowDamageTrail", true);
+				g.useProceduralFrame = b.value("UseProceduralFrame", true);
+				g.bevelIntensity = b.value("BevelIntensity", 0.85f);
+				g.meniscusGlow = b.value("MeniscusGlow", 0.65f);
+				g.lagDelay = b.value("TrailHoldDelay", 0.45f);
+				g.lagSpeed = b.value("TrailDrainSpeed", 4.0f);
+				g.lowThreshold = b.value("LowThreshold", 0.25f);
+				g.lowColor = { b.value("LowColorR", 0.9f), b.value("LowColorG", 0.1f), b.value("LowColorB", 0.1f), b.value("LowColorA", 1.0f) };
+				g.backgroundColor = { b.value("BgColorR", 0.10f), b.value("BgColorG", 0.09f), b.value("BgColorB", 0.09f), b.value("BgColorA", 0.85f) };
+				g.fillColor = { b.value("FillColorR", 0.72f), b.value("FillColorG", 0.14f), b.value("FillColorB", 0.14f), b.value("FillColorA", 1.0f) };
+				g.lagColor = { b.value("TrailColorR", 0.95f), b.value("TrailColorG", 0.76f), b.value("TrailColorB", 0.26f), b.value("TrailColorA", 0.95f) };
+				g.borderColor = { b.value("BorderColorR", 0.76f), b.value("BorderColorG", 0.64f), b.value("BorderColorB", 0.38f), b.value("BorderColorA", 1.0f) };
+				g.bgTexPath = b.value("BackgroundTexPath", std::string(""));
+				g.fillTexPath = b.value("FillTexPath", std::string(""));
+				g.frameTexPath = b.value("BorderTexPath", std::string(""));
+				g.showLabel = b.value("ShowLabel", false);
+				g.showNumericLabel = b.value("ShowValue", false);
+				g.showDamageNumbers = b.value("ShowDamageNumbers", false);
+				g.damageDisplayDuration = b.value("DamageDisplayDuration", 1.8f);
+				g.fontScale = b.value("FontSize", 0.80f);
+				g.textOffset = { b.value("TextOffsetX", 0.0f), b.value("TextOffsetY", 0.0f) };
+				g.labelColor = { b.value("LabelColorR", 0.92f), b.value("LabelColorG", 0.88f), b.value("LabelColorB", 0.78f), b.value("LabelColorA", 1.0f) };
+				elem.data = g;
+				m_elements.push_back(std::move(elem));
+			}
+			return;
+		}
+
+		// Backwards-compatible auto-migration from retired ActionSlotHUDComponent ("Slots" array) into native IconSlots.
+		if (!data.contains("Elements") && data.contains("Slots") && data["Slots"].is_array())
+		{
+			const std::string fontPath = data.value("SpriteFontPath", std::string("Resources/Font/Cinzel-Bold.spritefont"));
+			const float borderThick = data.value("BorderThickness", 2.0f);
+			const float fontScale = data.value("FontScale", 1.0f);
+			const DirectX::SimpleMath::Vector4 bgCol = data.contains("BgColor") ? JsonToVec4(data["BgColor"], DirectX::SimpleMath::Vector4(0.05f, 0.05f, 0.07f, 0.88f)) : DirectX::SimpleMath::Vector4(0.05f, 0.05f, 0.07f, 0.88f);
+			const DirectX::SimpleMath::Vector4 borderCol = data.contains("BorderColor") ? JsonToVec4(data["BorderColor"], DirectX::SimpleMath::Vector4(0.42f, 0.36f, 0.24f, 0.82f)) : DirectX::SimpleMath::Vector4(0.42f, 0.36f, 0.24f, 0.82f);
+			const DirectX::SimpleMath::Vector4 hiCol = data.contains("HighlightColor") ? JsonToVec4(data["HighlightColor"], DirectX::SimpleMath::Vector4(0.84f, 0.69f, 0.34f, 0.96f)) : DirectX::SimpleMath::Vector4(0.84f, 0.69f, 0.34f, 0.96f);
+
+			for (const auto& s : data["Slots"])
+			{
+				const std::string id = s.value("Id", std::string("ActionSlot"));
+				if (FindElement(id) != nullptr) continue;
+
+				UIElement elem;
+				elem.type = UIWidgetType::IconSlot;
+				elem.layout.id = id;
+				elem.layout.position = { s.value("PosX", 132.0f), s.value("PosY", 588.0f) };
+				elem.layout.size = { s.value("Width", 64.0f), s.value("Height", 68.0f) };
+				elem.layout.visible = s.value("Visible", true);
+				elem.layout.visibilityMode = m_hudVisibilityMode;
+				elem.layout.fontPath = fontPath;
+
+				UIIconData icon;
+				const std::string chKey = s.value("ChannelKey", std::string("Spells"));
+				const bool showFixed = s.value("ShowFixedIndex", false);
+				const int fixedIdx = s.value("FixedIndex", 0);
+				icon.bindingKey = showFixed ? "Loadout.Index" : "Loadout.Active";
+				icon.bindingArg = showFixed ? (chKey + ":" + std::to_string(fixedIdx)) : chKey;
+				icon.hideWhenEmpty = s.value("HideWhenEmpty", false);
+				icon.keyHint = s.value("KeyHint", std::string(""));
+				icon.placeholderStyle = 1;
+				icon.fontScale = fontScale;
+				icon.borderThickness = borderThick;
+				icon.bgColor = bgCol;
+				icon.borderColor = borderCol;
+				icon.iconTint = hiCol;
+				icon.alertColor = hiCol;
+				elem.data = icon;
+				m_elements.push_back(std::move(elem));
+			}
+			return;
+		}
+
+		// Backwards-compatible auto-migration from retired UIButtonComponent into a single native widget element.
+		if (!data.contains("Elements") && (data.contains("ElementType") || data.contains("PosX") || data.contains("PosY")))
+		{
+			const int legacyType = data.value("ElementType", 0);
+			UIElement elem;
+			elem.layout.position = { data.value("PosX", 100.0f), data.value("PosY", 100.0f) };
+			elem.layout.size = { data.value("SizeX", 200.0f), data.value("SizeY", 50.0f) };
+			elem.layout.visible = true;
+			elem.layout.visibilityMode = m_hudVisibilityMode;
+			elem.layout.fontPath = data.value("SpriteFontPath", std::string("Resources/Font/Cinzel-Bold.spritefont"));
+			if (data.contains("ActionId") && data["ActionId"].is_string())
+			{
+				elem.layout.actionId = data["ActionId"].get<std::string>();
+			}
+			elem.layout.id = !elem.layout.actionId.empty() ? elem.layout.actionId : (legacyType == 1 ? "Image" : (legacyType == 2 ? "Text" : "Button"));
+
+			if (legacyType == 1)
+			{
+				elem.type = UIWidgetType::Image;
+				UIImageData img;
+				img.texturePath = data.value("NormalTex", std::string(""));
+				img.tint = { data.value("TintR", 1.0f), data.value("TintG", 1.0f), data.value("TintB", 1.0f), data.value("TintA", 1.0f) };
+				elem.data = img;
+			}
+			else if (legacyType == 2)
+			{
+				elem.type = UIWidgetType::Text;
+				UITextData txt;
+				txt.text = data.value("Text", std::string(""));
+				txt.fontScale = data.value("FontSize", 1.0f);
+				txt.textOffset = { data.value("TextOffsetX", 0.0f), data.value("TextOffsetY", 0.0f) };
+				txt.color = { data.value("TextColorR", 1.0f), data.value("TextColorG", 1.0f), data.value("TextColorB", 1.0f), data.value("TextColorA", 1.0f) };
+				txt.shadowColor = { 0.0f, 0.0f, 0.0f, txt.color.w * 0.85f };
+				txt.drawShadow = true;
+				txt.centered = false;
+				elem.data = txt;
+			}
+			else
+			{
+				elem.type = UIWidgetType::Button;
+				UIButtonData btn;
+				btn.text = data.value("Text", std::string(""));
+				btn.fontScale = data.value("FontSize", 1.0f);
+				btn.textOffset = { data.value("TextOffsetX", 0.0f), data.value("TextOffsetY", 0.0f) };
+				btn.drawBackgroundBox = data.value("DrawFallbackBox", false);
+				btn.useOrnamentalGlow = data.value("UseEldenStyle", true);
+				btn.drawDiamonds = data.value("DrawDiamonds", true);
+				btn.beamWidthScale = data.value("BeamWidthScale", 1.35f);
+				btn.beamHeightScale = data.value("BeamHeightScale", 1.40f);
+				btn.normalTexPath = data.value("NormalTex", std::string(""));
+				btn.hoverTexPath = data.value("HoverTex", std::string(""));
+				btn.pressedTexPath = data.value("PressedTex", std::string(""));
+				btn.tintColor = { data.value("TintR", 1.0f), data.value("TintG", 1.0f), data.value("TintB", 1.0f), data.value("TintA", 1.0f) };
+				btn.normalTextColor = { data.value("NormalTextColorR", 0.72f), data.value("NormalTextColorG", 0.68f), data.value("NormalTextColorB", 0.60f), data.value("NormalTextColorA", 0.90f) };
+				btn.hoverTextColor = { data.value("HoverTextColorR", 1.0f), data.value("HoverTextColorG", 0.96f), data.value("HoverTextColorB", 0.82f), data.value("HoverTextColorA", 1.0f) };
+				btn.glowColor = { data.value("GlowColorR", 1.0f), data.value("GlowColorG", 0.82f), data.value("GlowColorB", 0.35f), data.value("GlowColorA", 0.70f) };
+				btn.hoverSoundCue = data.value("HoverSoundCue", std::string("UI_Hover"));
+				btn.clickSoundCue = data.value("ClickSoundCue", std::string("UI_Click"));
+				if (data.contains("SubmitKeys") && data["SubmitKeys"].is_array())
+				{
+					for (const auto& k : data["SubmitKeys"])
+					{
+						if (k.is_number_integer()) btn.submitKeys.push_back(k.get<int>());
+					}
+				}
+				elem.data = btn;
+			}
+			m_elements.push_back(std::move(elem));
+			return;
+		}
 
 		m_elements.clear();
 		if (!data.contains("Elements") || !data["Elements"].is_array()) return;
@@ -1225,6 +2398,7 @@ namespace HEIN
 				? NameToWidgetType(item["Type"].get<std::string>())
 				: UIWidgetType::Image;
 			if (item.contains("Id") && item["Id"].is_string()) elem.layout.id = item["Id"].get<std::string>();
+			if (item.contains("ActionId") && item["ActionId"].is_string()) elem.layout.actionId = item["ActionId"].get<std::string>();
 			if (item.contains("Position")) elem.layout.position = JsonToVec2(item["Position"], elem.layout.position);
 			if (item.contains("Size")) elem.layout.size = JsonToVec2(item["Size"], elem.layout.size);
 			if (item.contains("WorldToScreen")) elem.layout.worldToScreen = item["WorldToScreen"];
@@ -1239,18 +2413,34 @@ namespace HEIN
 				UIButtonData btn;
 				if (item.contains("Text")) btn.text = item["Text"];
 				if (item.contains("FontScale")) btn.fontScale = item["FontScale"];
+				if (item.contains("TextOffset")) btn.textOffset = JsonToVec2(item["TextOffset"], btn.textOffset);
 				if (item.contains("BorderThickness")) btn.borderThickness = item["BorderThickness"];
+				if (item.contains("DrawBackgroundBox")) btn.drawBackgroundBox = item["DrawBackgroundBox"];
+				if (item.contains("UseOrnamentalGlow")) btn.useOrnamentalGlow = item["UseOrnamentalGlow"];
+				else if (item.contains("UseEldenStyle")) btn.useOrnamentalGlow = item["UseEldenStyle"];
+				if (item.contains("DrawDiamonds")) btn.drawDiamonds = item["DrawDiamonds"];
+				if (item.contains("BeamWidthScale")) btn.beamWidthScale = item["BeamWidthScale"];
+				if (item.contains("BeamHeightScale")) btn.beamHeightScale = item["BeamHeightScale"];
 				if (item.contains("NormalTexPath")) btn.normalTexPath = item["NormalTexPath"];
 				if (item.contains("HoverTexPath")) btn.hoverTexPath = item["HoverTexPath"];
 				if (item.contains("PressedTexPath")) btn.pressedTexPath = item["PressedTexPath"];
+				if (item.contains("TintColor")) btn.tintColor = JsonToVec4(item["TintColor"], btn.tintColor);
 				if (item.contains("NormalBgColor")) btn.normalBgColor = JsonToVec4(item["NormalBgColor"], btn.normalBgColor);
 				if (item.contains("HoverBgColor")) btn.hoverBgColor = JsonToVec4(item["HoverBgColor"], btn.hoverBgColor);
 				if (item.contains("PressedBgColor")) btn.pressedBgColor = JsonToVec4(item["PressedBgColor"], btn.pressedBgColor);
 				if (item.contains("BorderColor")) btn.borderColor = JsonToVec4(item["BorderColor"], btn.borderColor);
 				if (item.contains("NormalTextColor")) btn.normalTextColor = JsonToVec4(item["NormalTextColor"], btn.normalTextColor);
 				if (item.contains("HoverTextColor")) btn.hoverTextColor = JsonToVec4(item["HoverTextColor"], btn.hoverTextColor);
+				if (item.contains("GlowColor")) btn.glowColor = JsonToVec4(item["GlowColor"], btn.glowColor);
 				if (item.contains("HoverSoundCue")) btn.hoverSoundCue = item["HoverSoundCue"];
 				if (item.contains("ClickSoundCue")) btn.clickSoundCue = item["ClickSoundCue"];
+				if (item.contains("SubmitKeys") && item["SubmitKeys"].is_array())
+				{
+					for (const auto& k : item["SubmitKeys"])
+					{
+						if (k.is_number_integer()) btn.submitKeys.push_back(k.get<int>());
+					}
+				}
 				elem.data = btn;
 			}
 			else if (elem.type == UIWidgetType::Image)
@@ -1267,6 +2457,7 @@ namespace HEIN
 				UITextData txt;
 				if (item.contains("Text")) txt.text = item["Text"];
 				if (item.contains("FontScale")) txt.fontScale = item["FontScale"];
+				if (item.contains("TextOffset")) txt.textOffset = JsonToVec2(item["TextOffset"], txt.textOffset);
 				if (item.contains("Color")) txt.color = JsonToVec4(item["Color"], txt.color);
 				if (item.contains("ShadowColor")) txt.shadowColor = JsonToVec4(item["ShadowColor"], txt.shadowColor);
 				if (item.contains("DrawShadow")) txt.drawShadow = item["DrawShadow"];
@@ -1285,20 +2476,41 @@ namespace HEIN
 				if (item.contains("LagDelay")) gauge.lagDelay = item["LagDelay"];
 				if (item.contains("LagSpeed")) gauge.lagSpeed = item["LagSpeed"];
 				if (item.contains("BorderThickness")) gauge.borderThickness = item["BorderThickness"];
+				if (item.contains("FillRightToLeft")) gauge.fillRightToLeft = item["FillRightToLeft"];
+				if (item.contains("FillStartPoint")) gauge.fillStartPoint = item["FillStartPoint"];
+				if (item.contains("FillEndPoint")) gauge.fillEndPoint = item["FillEndPoint"];
+				if (item.contains("ClipTexture")) gauge.clipTexture = item["ClipTexture"];
+				if (item.contains("FillTexMatchesFrame")) gauge.fillTexMatchesFrame = item["FillTexMatchesFrame"];
+				if (item.contains("UseBevelShader")) gauge.useBevelShader = item["UseBevelShader"];
+				else if (item.contains("UseEldenRingShader")) gauge.useBevelShader = item["UseEldenRingShader"];
+				if (item.contains("ShowDamageTrail")) gauge.showDamageTrail = item["ShowDamageTrail"];
+				if (item.contains("UseProceduralFrame")) gauge.useProceduralFrame = item["UseProceduralFrame"];
+				if (item.contains("BevelIntensity")) gauge.bevelIntensity = item["BevelIntensity"];
+				if (item.contains("MeniscusGlow")) gauge.meniscusGlow = item["MeniscusGlow"];
+				if (item.contains("LowThreshold")) gauge.lowThreshold = item["LowThreshold"];
+				if (item.contains("LowColor")) gauge.lowColor = JsonToVec4(item["LowColor"], gauge.lowColor);
 				if (item.contains("BackgroundColor")) gauge.backgroundColor = JsonToVec4(item["BackgroundColor"], gauge.backgroundColor);
 				if (item.contains("FillColor")) gauge.fillColor = JsonToVec4(item["FillColor"], gauge.fillColor);
 				if (item.contains("LagColor")) gauge.lagColor = JsonToVec4(item["LagColor"], gauge.lagColor);
 				if (item.contains("BorderColor")) gauge.borderColor = JsonToVec4(item["BorderColor"], gauge.borderColor);
+				if (item.contains("BgTexPath")) gauge.bgTexPath = item["BgTexPath"];
 				if (item.contains("FrameTexPath")) gauge.frameTexPath = item["FrameTexPath"];
 				if (item.contains("FillTexPath")) gauge.fillTexPath = item["FillTexPath"];
+				if (item.contains("ShowLabel")) gauge.showLabel = item["ShowLabel"];
 				if (item.contains("ShowNumericLabel")) gauge.showNumericLabel = item["ShowNumericLabel"];
+				if (item.contains("ShowDamageNumbers")) gauge.showDamageNumbers = item["ShowDamageNumbers"];
+				if (item.contains("DamageDisplayDuration")) gauge.damageDisplayDuration = item["DamageDisplayDuration"];
 				if (item.contains("FontScale")) gauge.fontScale = item["FontScale"];
+				if (item.contains("TextOffset")) gauge.textOffset = JsonToVec2(item["TextOffset"], gauge.textOffset);
 				if (item.contains("LabelColor")) gauge.labelColor = JsonToVec4(item["LabelColor"], gauge.labelColor);
 				elem.data = gauge;
 			}
 			else if (elem.type == UIWidgetType::IconSlot)
 			{
 				UIIconData icon;
+				if (item.contains("BindingKey") && item["BindingKey"].is_string()) icon.bindingKey = item["BindingKey"];
+				if (item.contains("BindingArg") && item["BindingArg"].is_string()) icon.bindingArg = item["BindingArg"];
+				if (item.contains("HideWhenEmpty") && item["HideWhenEmpty"].is_boolean()) icon.hideWhenEmpty = item["HideWhenEmpty"];
 				if (item.contains("IconTexPath")) icon.iconTexPath = item["IconTexPath"];
 				if (item.contains("PlaceholderStyle")) icon.placeholderStyle = item["PlaceholderStyle"];
 				if (item.contains("KeyHint")) icon.keyHint = item["KeyHint"];
@@ -1318,6 +2530,11 @@ namespace HEIN
 #if HEIN_WITH_EDITOR
 	void UIComponent::OnInspectorGUI(GameContext& /*gameContext*/)
 	{
+		const bool isGizmoActive = (g_ActiveGizmoTarget == this);
+		if (ImGui::RadioButton("Edit UI Canvas with Gizmo", isGizmoActive))
+		{
+			g_ActiveGizmoTarget = this;
+		}
 		if (!ImGui::CollapsingHeader("UIComponent (Unified Canvas)", ImGuiTreeNodeFlags_DefaultOpen)) return;
 
 		ImGui::Checkbox("Canvas Visible", &m_isVisible);
@@ -1326,6 +2543,12 @@ namespace HEIN
 		if (ImGui::Combo("HUD Scope", &visMode, visLabels, 2))
 		{
 			m_hudVisibilityMode = static_cast<HudVisibilityMode>(visMode);
+		}
+		ImGui::Checkbox("Proximity Range Activation", &m_useRangeActivation);
+		if (m_useRangeActivation)
+		{
+			ImGui::DragFloat("Activation Range", &m_activationRange, 1.0f, 1.0f, 1000.0f);
+			ImGui::DragFloat("Deactivation Range", &m_deactivationRange, 1.0f, m_activationRange, 1200.0f);
 		}
 
 		// One-click widget creation buttons (Unity Canvas style).
@@ -1382,16 +2605,34 @@ namespace HEIN
 				std::snprintf(idBuf, sizeof(idBuf), "%s", elem.layout.id.c_str());
 				if (ImGui::InputText("ID", idBuf, sizeof(idBuf))) elem.layout.id = idBuf;
 
+				char actionBuf[128] = {};
+				std::snprintf(actionBuf, sizeof(actionBuf), "%s", elem.layout.actionId.c_str());
+				if (ImGui::InputText("Action / Role ID", actionBuf, sizeof(actionBuf))) elem.layout.actionId = actionBuf;
+
 				ImGui::Checkbox("Visible", &elem.layout.visible);
 				ImGui::SameLine();
 				ImGui::Checkbox("World Space", &elem.layout.worldToScreen);
 				ImGui::DragFloat2("Position (1280x720)", &elem.layout.position.x, 1.0f);
-				ImGui::DragFloat2("Size", &elem.layout.size.x, 1.0f, 4.0f, 1280.0f);
+				ImGui::DragFloat2("Size", &elem.layout.size.x, 1.0f, 4.0f, 4000.0f);
 				if (elem.layout.worldToScreen)
 				{
 					ImGui::DragFloat3("World Offset", &elem.layout.worldOffset.x, 0.25f);
 				}
 				ImGui::DragInt("Z-Order", &elem.layout.zOrder, 1, -100, 100);
+
+				const auto discoveredFonts = GetDiscoveredFontPaths();
+				if (!discoveredFonts.empty() && ImGui::BeginCombo("Font", elem.layout.fontPath.empty() ? "(None)" : elem.layout.fontPath.c_str()))
+				{
+					for (const std::wstring& wFont : discoveredFonts)
+					{
+						const std::string fontStr = StringUtils::ToString(wFont);
+						if (ImGui::Selectable(fontStr.c_str(), elem.layout.fontPath == fontStr))
+						{
+							elem.layout.fontPath = fontStr;
+						}
+					}
+					ImGui::EndCombo();
+				}
 
 				if (auto* gauge = std::get_if<UIGaugeData>(&elem.data))
 				{
@@ -1410,16 +2651,59 @@ namespace HEIN
 					}
 					ImGui::DragFloat("Current", &gauge->currentValue, 1.0f, 0.0f, gauge->maxValue);
 					ImGui::DragFloat("Max", &gauge->maxValue, 1.0f, 1.0f, 100000.0f);
+					ImGui::Checkbox("Bevel / Meniscus Shader", &gauge->useBevelShader);
+					ImGui::SameLine();
+					ImGui::Checkbox("Damage Trail", &gauge->showDamageTrail);
+					if (gauge->useBevelShader)
+					{
+						ImGui::Checkbox("Procedural Frame", &gauge->useProceduralFrame);
+						ImGui::DragFloat("Bevel Intensity", &gauge->bevelIntensity, 0.02f, 0.0f, 3.0f);
+						ImGui::DragFloat("Meniscus Glow", &gauge->meniscusGlow, 0.02f, 0.0f, 3.0f);
+					}
+					ImGui::Checkbox("Fill Right-to-Left", &gauge->fillRightToLeft);
+					ImGui::SliderFloat("Fill Start", &gauge->fillStartPoint, 0.0f, 1.0f);
+					ImGui::SliderFloat("Fill End", &gauge->fillEndPoint, 0.0f, 1.0f);
+					ImGui::SliderFloat("Low Warning Threshold", &gauge->lowThreshold, 0.0f, 1.0f);
 					ImGui::ColorEdit4("Fill Color", &gauge->fillColor.x);
-					ImGui::ColorEdit4("Lag Color", &gauge->lagColor.x);
+					ImGui::ColorEdit4("Low Color", &gauge->lowColor.x);
+					ImGui::ColorEdit4("Trail Color", &gauge->lagColor.x);
 					ImGui::ColorEdit4("Bg Color", &gauge->backgroundColor.x);
-					ImGui::Checkbox("Show Numeric", &gauge->showNumericLabel);
+					ImGui::ColorEdit4("Border Color", &gauge->borderColor.x);
+					ImGui::Checkbox("Show Label", &gauge->showLabel);
+					ImGui::SameLine();
+					ImGui::Checkbox("Show Value", &gauge->showNumericLabel);
+					ImGui::SameLine();
+					ImGui::Checkbox("Damage Numbers", &gauge->showDamageNumbers);
+					if (gauge->showLabel || gauge->showNumericLabel || gauge->showDamageNumbers)
+					{
+						ImGui::DragFloat("Font Scale", &gauge->fontScale, 0.02f, 0.1f, 3.0f);
+						ImGui::DragFloat2("Text Offset", &gauge->textOffset.x, 1.0f);
+						ImGui::ColorEdit4("Label Color", &gauge->labelColor.x);
+					}
 				}
 				else if (auto* icon = std::get_if<UIIconData>(&elem.data))
 				{
+					char bindKeyBuf[64] = {};
+					std::snprintf(bindKeyBuf, sizeof(bindKeyBuf), "%s", icon->bindingKey.c_str());
+					if (ImGui::InputText("Slot Binding Key", bindKeyBuf, sizeof(bindKeyBuf))) icon->bindingKey = bindKeyBuf;
+					const auto slotKeys = UIBindingRegistry::GetRegisteredSlotKeys();
+					if (!slotKeys.empty() && ImGui::BeginCombo("Quick Slot Bind", icon->bindingKey.empty() ? "(Manual)" : icon->bindingKey.c_str()))
+					{
+						if (ImGui::Selectable("(Manual)", icon->bindingKey.empty())) icon->bindingKey.clear();
+						for (const std::string& k : slotKeys)
+						{
+							if (ImGui::Selectable(k.c_str(), icon->bindingKey == k)) icon->bindingKey = k;
+						}
+						ImGui::EndCombo();
+					}
+					char argBuf[64] = {};
+					std::snprintf(argBuf, sizeof(argBuf), "%s", icon->bindingArg.c_str());
+					if (ImGui::InputText("Binding Arg (Channel / Index)", argBuf, sizeof(argBuf))) icon->bindingArg = argBuf;
+					ImGui::Checkbox("Hide When Empty", &icon->hideWhenEmpty);
+
 					char keyBuf[32] = {};
 					std::snprintf(keyBuf, sizeof(keyBuf), "%s", icon->keyHint.c_str());
-					if (ImGui::InputText("Key Hint", keyBuf, sizeof(keyBuf))) icon->keyHint = keyBuf;
+					if (ImGui::InputText("Key Hint Override", keyBuf, sizeof(keyBuf))) icon->keyHint = keyBuf;
 
 					char texBuf[260] = {};
 					std::snprintf(texBuf, sizeof(texBuf), "%s", icon->iconTexPath.c_str());
@@ -1440,9 +2724,69 @@ namespace HEIN
 					std::snprintf(txtBuf, sizeof(txtBuf), "%s", btn->text.c_str());
 					if (ImGui::InputText("Label", txtBuf, sizeof(txtBuf))) btn->text = txtBuf;
 					ImGui::DragFloat("Font Scale", &btn->fontScale, 0.02f, 0.1f, 3.0f);
-					ImGui::ColorEdit4("Bg Color", &btn->normalBgColor.x);
-					ImGui::ColorEdit4("Hover Bg", &btn->hoverBgColor.x);
-					ImGui::ColorEdit4("Text Color", &btn->normalTextColor.x);
+					ImGui::DragFloat2("Text Offset", &btn->textOffset.x, 1.0f);
+					ImGui::Checkbox("Draw Background Box", &btn->drawBackgroundBox);
+					ImGui::Checkbox("Ornamental Hover Glow", &btn->useOrnamentalGlow);
+					if (btn->useOrnamentalGlow)
+					{
+						ImGui::Checkbox("Flanking Diamonds", &btn->drawDiamonds);
+						ImGui::DragFloat("Beam Width Scale", &btn->beamWidthScale, 0.05f, 0.5f, 4.0f);
+						ImGui::DragFloat("Beam Height Scale", &btn->beamHeightScale, 0.05f, 0.5f, 4.0f);
+						ImGui::ColorEdit4("Glow Color", &btn->glowColor.x);
+					}
+					if (btn->drawBackgroundBox)
+					{
+						ImGui::ColorEdit4("Bg Color", &btn->normalBgColor.x);
+						ImGui::ColorEdit4("Hover Bg", &btn->hoverBgColor.x);
+						ImGui::ColorEdit4("Pressed Bg", &btn->pressedBgColor.x);
+						ImGui::ColorEdit4("Border Color", &btn->borderColor.x);
+					}
+					ImGui::ColorEdit4("Normal Text Color", &btn->normalTextColor.x);
+					ImGui::ColorEdit4("Hover Text Color", &btn->hoverTextColor.x);
+
+					ImGui::TextDisabled("Keyboard Shortcuts:");
+					for (size_t kIdx = 0; kIdx < btn->submitKeys.size(); )
+					{
+						ImGui::PushID(static_cast<int>(kIdx));
+						ImGui::BulletText("%s", ImGui::GetKeyName(static_cast<ImGuiKey>(btn->submitKeys[kIdx])));
+						ImGui::SameLine();
+						const bool removed = ImGui::SmallButton("Remove");
+						ImGui::PopID();
+						if (removed)
+						{
+							btn->submitKeys.erase(btn->submitKeys.begin() + static_cast<ptrdiff_t>(kIdx));
+							continue;
+						}
+						++kIdx;
+					}
+					if (!btn->isCapturingSubmitKey)
+					{
+						if (ImGui::SmallButton("Add Shortcut Key")) btn->isCapturingSubmitKey = true;
+					}
+					else
+					{
+						ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.3f, 1.0f), "Press any keyboard key...");
+						ImGui::SameLine();
+						if (ImGui::SmallButton("Cancel##SubmitKey"))
+						{
+							btn->isCapturingSubmitKey = false;
+						}
+						else
+						{
+							for (int key = ImGuiKey_NamedKey_BEGIN; key < ImGuiKey_GamepadStart; ++key)
+							{
+								if (ImGui::IsKeyPressed(static_cast<ImGuiKey>(key), false))
+								{
+									if (std::find(btn->submitKeys.begin(), btn->submitKeys.end(), key) == btn->submitKeys.end())
+									{
+										btn->submitKeys.push_back(key);
+									}
+									btn->isCapturingSubmitKey = false;
+									break;
+								}
+							}
+						}
+					}
 				}
 				else if (auto* img = std::get_if<UIImageData>(&elem.data))
 				{
@@ -1461,6 +2805,7 @@ namespace HEIN
 					std::snprintf(txtBuf, sizeof(txtBuf), "%s", txt->text.c_str());
 					if (ImGui::InputText("Text", txtBuf, sizeof(txtBuf))) txt->text = txtBuf;
 					ImGui::DragFloat("Font Scale", &txt->fontScale, 0.02f, 0.1f, 4.0f);
+					ImGui::DragFloat2("Text Offset", &txt->textOffset.x, 1.0f);
 					ImGui::ColorEdit4("Color", &txt->color.x);
 					ImGui::Checkbox("Centered", &txt->centered);
 				}

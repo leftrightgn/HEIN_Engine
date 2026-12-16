@@ -1,12 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003" ToolsVersion="4.0">
   <ItemGroup>
-    <ClCompile Include="Components\DamageDealerComponent.cpp">
-      <Filter>Components</Filter>
-    </ClCompile>
-    <ClCompile Include="Components\HealthComponent.cpp">
-      <Filter>Components</Filter>
-    </ClCompile>
     <ClCompile Include="Camera\LockOnCameraMode.cpp">
       <Filter>Camera</Filter>
     </ClCompile>
@@ -23,6 +17,12 @@
       <Filter>Components</Filter>
     </ClCompile>
     <ClCompile Include="Components\FoliageComponent.cpp">
+      <Filter>Components</Filter>
+    </ClCompile>
+    <ClCompile Include="Components\GrassInteractorComponent.cpp">
+      <Filter>Components</Filter>
+    </ClCompile>
+    <ClCompile Include="Components\WindZoneComponent.cpp">
       <Filter>Components</Filter>
     </ClCompile>
     <ClCompile Include="Assets\AssetRegistry.cpp">
@@ -46,22 +46,13 @@
     <ClCompile Include="Camera\ManualCameraMode.cpp">
       <Filter>Camera</Filter>
     </ClCompile>
-    <ClCompile Include="Components\UIButtonComponent.cpp">
-      <Filter>Components</Filter>
-    </ClCompile>
     <ClCompile Include="Components\UIComponent.cpp">
       <Filter>Components</Filter>
     </ClCompile>
     <ClCompile Include="Components\ColliderComponent\TerrainColliderComponent.cpp">
       <Filter>Components\ColliderComponent</Filter>
     </ClCompile>
-    <ClCompile Include="Components\ProceduralAnimationComponent.cpp">
-      <Filter>Components</Filter>
-    </ClCompile>
     <ClCompile Include="Components\LightComponent.cpp">
-      <Filter>Components</Filter>
-    </ClCompile>
-    <ClCompile Include="Components\GaugeComponent.cpp">
       <Filter>Components</Filter>
     </ClCompile>
     <ClCompile Include="Components\ParticleComponent.cpp">
@@ -79,9 +70,6 @@
     <ClCompile Include="System\CollisionMath.cpp">
       <Filter>System</Filter>
     </ClCompile>
-    <ClCompile Include="System\DamageSystem.cpp">
-      <Filter>System</Filter>
-    </ClCompile>
     <ClCompile Include="System\PhysicsSystem.cpp">
       <Filter>System</Filter>
     </ClCompile>
@@ -97,6 +85,9 @@
     <ClCompile Include="System\PostProcessSystem.cpp">
       <Filter>System</Filter>
     </ClCompile>
+    <ClCompile Include="System\WindFieldSystem.cpp">
+      <Filter>System</Filter>
+    </ClCompile>
     <ClCompile Include="System\SceneRenderer.cpp">
       <Filter>System</Filter>
     </ClCompile>
@@ -106,19 +97,12 @@
     <ClCompile Include="ImGui\imnodes.cpp">
       <Filter>ImGui</Filter>
     </ClCompile>
-    <ClCompile Include="Components\FactionComponent.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="pch.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="pch.h" />
-    <ClInclude Include="Components\DamageDealerComponent.h">
-      <Filter>Components</Filter>
-    </ClInclude>
-    <ClInclude Include="Components\HealthComponent.h">
-      <Filter>Components</Filter>
-    </ClInclude>
     <ClInclude Include="Camera\LockOnCameraMode.h">
       <Filter>Camera</Filter>
     </ClInclude>
@@ -138,6 +122,12 @@
       <Filter>Components</Filter>
     </ClInclude>
     <ClInclude Include="Components\FoliageComponent.h">
+      <Filter>Components</Filter>
+    </ClInclude>
+    <ClInclude Include="Components\GrassInteractorComponent.h">
+      <Filter>Components</Filter>
+    </ClInclude>
+    <ClInclude Include="Components\WindZoneComponent.h">
       <Filter>Components</Filter>
     </ClInclude>
     <ClInclude Include="Assets\AssetTypes.h">
@@ -164,9 +154,6 @@
     <ClInclude Include="Camera\ManualCameraMode.h">
       <Filter>Camera</Filter>
     </ClInclude>
-    <ClInclude Include="Components\UIButtonComponent.h">
-      <Filter>Components</Filter>
-    </ClInclude>
     <ClInclude Include="Components\UIComponent.h">
       <Filter>Components</Filter>
     </ClInclude>
@@ -176,9 +163,6 @@
     <ClInclude Include="Components\ColliderComponent\TerrainColliderComponent.h">
       <Filter>Components\ColliderComponent</Filter>
     </ClInclude>
-    <ClInclude Include="Components\ProceduralAnimationComponent.h">
-      <Filter>Components</Filter>
-    </ClInclude>
     <ClInclude Include="Common\json.hpp">
       <Filter>Common</Filter>
     </ClInclude>
@@ -187,9 +171,6 @@
     </ClInclude>
     <ClInclude Include="Common\ShaderStructures.h">
       <Filter>Common</Filter>
-    </ClInclude>
-    <ClInclude Include="Components\GaugeComponent.h">
-      <Filter>Components</Filter>
     </ClInclude>
     <ClInclude Include="Components\ParticleComponent.h">
       <Filter>Components</Filter>
@@ -204,9 +185,6 @@
       <Filter>System</Filter>
     </ClInclude>
     <ClInclude Include="System\CollisionMath.h">
-      <Filter>System</Filter>
-    </ClInclude>
-    <ClInclude Include="System\DamageSystem.h">
       <Filter>System</Filter>
     </ClInclude>
     <ClInclude Include="System\PhysicsSystem.h">
@@ -230,6 +208,9 @@
     <ClInclude Include="System\PostProcessSystem.h">
       <Filter>System</Filter>
     </ClInclude>
+    <ClInclude Include="System\WindFieldSystem.h">
+      <Filter>System</Filter>
+    </ClInclude>
     <ClInclude Include="System\SceneRenderer.h">
       <Filter>System</Filter>
     </ClInclude>
@@ -243,7 +224,6 @@
       <Filter>ImGui</Filter>
     </ClInclude>
     <ClInclude Include="Common\StringUtils.h" />
-    <ClInclude Include="Components\FactionComponent.h" />
     <ClInclude Include="Components\HudVisibility.h" />
     <ClInclude Include="Common\EngineTypes.h" />
   </ItemGroup>
@@ -289,6 +269,9 @@
     <FxCompile Include="Shaders\Foliage_VS.hlsl">
       <Filter>Shaders</Filter>
     </FxCompile>
+    <FxCompile Include="Shaders\Foliage_Shadow_VS.hlsl">
+      <Filter>Shaders</Filter>
+    </FxCompile>
     <FxCompile Include="Shaders\StaticModel_VS.hlsl">
       <Filter>Shaders</Filter>
     </FxCompile>
@@ -322,6 +305,9 @@
     <FxCompile Include="Shaders\PostProcess_VolumetricFog_PS.hlsl">
       <Filter>Shaders</Filter>
     </FxCompile>
+    <FxCompile Include="Shaders\PostProcess_TAA_PS.hlsl">
+      <Filter>Shaders</Filter>
+    </FxCompile>
     <FxCompile Include="Shaders\Particle_VS.hlsl" />
     <FxCompile Include="Shaders\Particle_PS.hlsl" />
     <FxCompile Include="Shaders\Particle_Ring_PS.hlsl" />
@@ -336,6 +322,10 @@
     <FxCompile Include="Shaders\Particle_Hexagon_PS.hlsl" />
     <FxCompile Include="Shaders\Particle_Triangle_PS.hlsl" />
     <FxCompile Include="Shaders\CS_Skinning.hlsl" />
+    <FxCompile Include="Shaders\GrassCull_CS.hlsl" />
+    <FxCompile Include="Shaders\GrassPlace_CS.hlsl" />
+    <FxCompile Include="Shaders\GrassTrailUpdate_CS.hlsl" />
+    <FxCompile Include="Shaders\WindFieldUpdate_CS.hlsl" />
   </ItemGroup>
   <ItemGroup>
     <Filter Include="Common">
@@ -525,9 +515,6 @@
     <ClInclude Include="Components\StaticModelComponent.h">
       <Filter>Components</Filter>
     </ClInclude>
-    <ClInclude Include="Components\SlidingDoorComponent.h">
-      <Filter>Components</Filter>
-    </ClInclude>
     <ClInclude Include="Components\TransformComponent.h">
       <Filter>Components</Filter>
     </ClInclude>
@@ -707,13 +694,13 @@
     <ClCompile Include="Components\AnimatorComponent.cpp">
       <Filter>Components</Filter>
     </ClCompile>
+    <ClCompile Include="Components\AnimatorComponent_Procedural.cpp">
+      <Filter>Components</Filter>
+    </ClCompile>
     <ClCompile Include="Components\RigidBodyComponent.cpp">
       <Filter>Components</Filter>
     </ClCompile>
     <ClCompile Include="Components\SkinnedModelComponent.cpp">
-      <Filter>Components</Filter>
-    </ClCompile>
-    <ClCompile Include="Components\SlidingDoorComponent.cpp">
       <Filter>Components</Filter>
     </ClCompile>
     <ClCompile Include="Components\SocketAttachmentComponent.cpp">

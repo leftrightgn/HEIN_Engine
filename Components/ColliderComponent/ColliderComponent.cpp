@@ -2,8 +2,10 @@
 #include "ColliderComponent.h"
 #include "Components/StaticModelComponent.h"
 #include "Components/TransformComponent.h"
+#include "DebugingTools/DebugCollisionRenderer.h"
 #include "DebugingTools/DebugUIManager.h"
 #include "Entities/Actor.h"
+#include "Framework/GameContext.h"
 
 
 namespace HEIN
@@ -428,6 +430,59 @@ void HEIN::ColliderComponent::Deserialize(const nlohmann::json& data)
     {
         m_contactAudio.requireOwnerMovement = data["RequireMovementForContactSound"].get<bool>();
     }
+}
+
+static HEIN::ColliderComponent::DebugStateResolver s_colliderDebugStateResolver;
+
+void HEIN::ColliderComponent::SetDebugStateResolver(DebugStateResolver resolver)
+{
+    s_colliderDebugStateResolver = std::move(resolver);
+}
+
+bool HEIN::ColliderComponent::ResolveOwnerDebugVisualState(Actor* owner, ColliderDebugVisualState& outState)
+{
+    if (s_colliderDebugStateResolver && owner)
+    {
+        return s_colliderDebugStateResolver(owner, outState);
+    }
+    return false;
+}
+
+ColliderDebugVisualState HEIN::ColliderComponent::EvaluateDebugVisualState() const
+{
+    if (!IsEffectivelyEnabled())
+    {
+        return ColliderDebugVisualState::Disabled;
+    }
+    ColliderDebugVisualState overrideState = ColliderDebugVisualState::Active;
+    if (ResolveOwnerDebugVisualState(GetOwner(), overrideState))
+    {
+        return overrideState;
+    }
+    if (m_isCollidingThisFrame)
+    {
+        return ColliderDebugVisualState::Colliding;
+    }
+    if (m_isTrigger)
+    {
+        return ColliderDebugVisualState::Trigger;
+    }
+    return ColliderDebugVisualState::Active;
+}
+
+DirectX::SimpleMath::Color HEIN::ColliderComponent::ResolveDebugColor(const GameContext& gameContext) const
+{
+    const ColliderDebugVisualState state = EvaluateDebugVisualState();
+    bool isSelected = false;
+#if HEIN_WITH_EDITOR
+    isSelected = (HEIN::g_ActiveGizmoTarget == this);
+#endif
+    if (gameContext.debugCollisionRenderer != nullptr)
+    {
+        return gameContext.debugCollisionRenderer->ResolveColliderColor(state, isSelected);
+    }
+    const ColliderDebugPalette fallbackPalette;
+    return (state == ColliderDebugVisualState::Disabled) ? fallbackPalette.disabledColor : fallbackPalette.activeColor;
 }
 
 } // namespace HEIN
