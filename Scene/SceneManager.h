@@ -132,6 +132,7 @@ namespace HEIN
     {
     private:
         using SceneFactory = std::function<std::unique_ptr<IScene>()>;
+        using DefaultSceneFactory = std::function<std::unique_ptr<IScene>(const std::string&)>;
 
         struct ActiveScene
         {
@@ -146,6 +147,7 @@ namespace HEIN
         };
 
         std::unordered_map<std::string, SceneFactory> m_sceneRegistry;
+        DefaultSceneFactory m_defaultSceneFactory;
         std::vector<ActiveScene> m_activeScenes;
 
         std::vector<PendingLoad> m_pendingLoads;
@@ -185,6 +187,8 @@ namespace HEIN
         std::wstring m_loadedBarFillPath;
         std::wstring m_loadedBarNeedlePath;
 
+        std::unique_ptr<IScene> CreateSceneInstance(const std::string& sceneName) const;
+
         void EnsureWhiteTexture(ID3D11Device* device);
         void EnsureFont(ID3D11Device* device);
         void EnsureTransitionTexture(ID3D11Device* device, const std::wstring& path);
@@ -202,6 +206,12 @@ namespace HEIN
         void RegisterScene(const std::string& sceneName)
         {
             m_sceneRegistry[sceneName] = []() { return std::make_unique<TScene>(); };
+        }
+
+        // Fallback factory used for any scene name not explicitly registered (for example data-driven WorldScene JSON levels).
+        void SetDefaultSceneFactory(DefaultSceneFactory factory)
+        {
+            m_defaultSceneFactory = std::move(factory);
         }
 
         void LoadScene(const std::string& sceneName, LoadSceneMode mode = LoadSceneMode::Single);

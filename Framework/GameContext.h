@@ -123,6 +123,21 @@ struct GameContext
 	bool showAllCharacterHudsInEditor = false;
 	/// @brief Set by any editor panel/studio to trigger an immediate scene save on this frame
 	bool requestQuickSaveScene = false;
+	/// @brief Set by a UI action or gameplay component to stop Play-In-Editor mode cleanly
+	bool requestStopPlay = false;
+
+	/// @brief Unscaled clamped frame delta time (seconds) available to UI/pause/camera systems
+	float rawDeltaTime = 0.016f;
+	/// @brief Global simulation time dilation multiplier applied by WorldScene (1.0 = normal speed)
+	float worldTimeScale = 1.0f;
+	/// @brief True while gameplay simulation is frozen (e.g. Pause Menu open)
+	bool isSimulationPaused = false;
+	/// @brief True while WorldScene is in Play state (false while stopped in Editor)
+	bool isPlaying = true;
+	/// @brief True whenever the docked Editor UI overlay is currently visible
+	bool isEditorOverlayVisible = false;
+	/// @brief True when the Editor Game View panel is hovered by the cursor
+	bool isGameViewHovered = false;
 
 	/// @brief Exponentially smoothed per-phase CPU/Present timings in milliseconds
 	struct FrameTimingStats

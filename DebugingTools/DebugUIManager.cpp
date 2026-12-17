@@ -15,8 +15,11 @@
 #include "Components/SocketComponent.h"
 #include <Components/ColliderComponent/CapsuleColliderComponent.h>
 #include "Components/ColliderComponent/OBBColliderComponent.h"
-#include "ImGui/imgui.h" 
+#include "ImGui/imgui.h"
+#include "ImGui/imgui_stdlib.h"
 #include <ImGui/ImGuizmo.h>
+#include "Scene/WorldScene.h"
+#include <fstream>
 #include <Components/ColliderComponent/AABBColliderComponent.h>
 #include <Components/ColliderComponent/SphereColliderComponent.h>
 #include <Entities/ActorManager.h>
@@ -705,9 +708,10 @@ namespace HEIN
 		// -------------------------------------------------------------------------
 		ImGuiID dockspaceId = ImGui::GetID("EditorMainDockSpace");
 		ImGuiDockNodeFlags dockspaceFlags = ImGuiDockNodeFlags_PassthruCentralNode;
-		ImGui::DockSpaceOverViewport(dockspaceId, mainVp, dockspaceFlags);
+		ImGuiDockNode* existingDockNode = ImGui::DockBuilderGetNode(dockspaceId);
 
-		if (m_resetLayoutRequested || ImGui::DockBuilderGetNode(dockspaceId) == nullptr)
+		// Build default dock layout BEFORE DockSpaceOverViewport allocates an unsplit central node when no imgui.ini exists.
+		if (m_resetLayoutRequested || existingDockNode == nullptr || existingDockNode->IsEmpty())
 		{
 			ImGui::DockBuilderRemoveNode(dockspaceId);
 			ImGui::DockBuilderAddNode(dockspaceId, ImGuiDockNodeFlags_DockSpace);
@@ -732,6 +736,7 @@ namespace HEIN
 
 			ImGui::DockBuilderFinish(dockspaceId);
 		}
+		ImGui::DockSpaceOverViewport(dockspaceId, mainVp, dockspaceFlags);
 
 		ImGuiCond layoutCond = m_resetLayoutRequested ? ImGuiCond_Always : ImGuiCond_FirstUseEver;
 
@@ -841,6 +846,27 @@ namespace HEIN
 				{
 					g_ActiveGizmoTarget = PickGizmoTargetForActor(m_selectedActor, m_rightPanelMode);
 				}
+			}
+			ImGui::PopStyleColor();
+		}
+
+		SameLineWrap(140.0f);
+		if (m_showProjectSettingsWindow)
+		{
+			ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.28f, 0.56f, 0.85f, 1.0f));
+			if (ImGui::Button("PROJECT SETTINGS"))
+			{
+				m_showProjectSettingsWindow = false;
+			}
+			ImGui::PopStyleColor();
+		}
+		else
+		{
+			ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.18f, 0.34f, 0.52f, 1.0f));
+			if (ImGui::Button("PROJECT SETTINGS"))
+			{
+				m_showProjectSettingsWindow = true;
+				RefreshProjectSettingsState(true);
 			}
 			ImGui::PopStyleColor();
 		}
@@ -2285,8 +2311,237 @@ namespace HEIN
 			}
 		}
 
+		if (m_showProjectSettingsWindow)
+		{
+			RenderProjectSettingsWindow(gameContext);
+		}
+
 		m_resetLayoutRequested = false;
 		return currentAction;
+	}
+
+	void DebugUIManager::RefreshProjectSettingsState(bool reloadConfig)
+	{
+		namespace fs = std::filesystem;
+		if (reloadConfig)
+		{
+			const ProjectConfig cfg = WorldScene::LoadProjectConfig();
+			m_projectNameBuf = cfg.projectName;
+			m_startupSceneBuf = cfg.startupScene;
+			m_editorStartupSceneBuf = cfg.editorStartupScene;
+			m_scenesDirectoryBuf = cfg.scenesDirectory.empty() ? "Resources/Data" : cfg.scenesDirectory;
+			m_projectConfigLoaded = true;
+		}
+
+		m_discoveredSceneNames.clear();
+		std::vector<fs::path> searchDirs;
+		const std::string scanDir = m_scenesDirectoryBuf.empty() ? "Resources/Data" : m_scenesDirectoryBuf;
+		if (AssetRegistry* registry = AssetRegistry::GetActiveInstance())
+		{
+			const fs::path resolved = registry->ResolveDiskPath(scanDir);
+			if (!resolved.empty())
+			{
+				searchDirs.push_back(resolved);
+			}
+		}
+		searchDirs.push_back(StringUtils::Utf8ToPath(scanDir));
+
+		std::unordered_set<std::string> seenNames;
+		std::error_code ec;
+		for (const fs::path& dir : searchDirs)
+		{
+			if (dir.empty() || !fs::exists(dir, ec) || !fs::is_directory(dir, ec))
+			{
+				continue;
+			}
+			for (const fs::directory_entry& entry : fs::directory_iterator(dir, ec))
+			{
+				if (!entry.is_regular_file(ec))
+				{
+					continue;
+				}
+				const fs::path& filePath = entry.path();
+				if (filePath.extension() != L".json")
+				{
+					continue;
+				}
+				const std::string fileName = StringUtils::PathToUtf8(filePath.filename());
+				if (fileName == "ProjectConfig.json" ||
+					fileName == "AssetRegistry.json" ||
+					fileName == "SceneTransition.json" ||
+					fileName.ends_with("AutoSave.json"))
+				{
+					continue;
+				}
+
+				std::ifstream file(filePath);
+				if (!file.is_open())
+				{
+					continue;
+				}
+				try
+				{
+					nlohmann::json parsed;
+					file >> parsed;
+					if (parsed.is_object() && parsed.contains("Actors"))
+					{
+						const std::string sceneName = StringUtils::PathToUtf8(filePath.stem());
+						if (seenNames.insert(sceneName).second)
+						{
+							m_discoveredSceneNames.push_back(sceneName);
+						}
+					}
+				}
+				catch (...)
+				{
+				}
+			}
+		}
+		std::sort(m_discoveredSceneNames.begin(), m_discoveredSceneNames.end());
+	}
+
+	void DebugUIManager::RenderProjectSettingsWindow(GameContext& gameContext)
+	{
+		const float dt = static_cast<float>(gameContext.timer.GetElapsedSeconds());
+		if (m_projectSettingsStatusTimer > 0.0f)
+		{
+			m_projectSettingsStatusTimer = std::max(0.0f, m_projectSettingsStatusTimer - dt);
+			if (m_projectSettingsStatusTimer <= 0.0f)
+			{
+				m_projectSettingsStatus.clear();
+			}
+		}
+
+		if (!m_projectConfigLoaded)
+		{
+			RefreshProjectSettingsState(true);
+		}
+
+		ImGui::SetNextWindowSize(ImVec2(480.0f, 320.0f), ImGuiCond_FirstUseEver);
+		if (!ImGui::Begin("Project Settings", &m_showProjectSettingsWindow))
+		{
+			ImGui::End();
+			return;
+		}
+
+		ImGui::TextDisabled("Configure boot scenes saved to Resources/Data/ProjectConfig.json");
+		ImGui::Separator();
+
+		ImGui::InputText("Project Name", &m_projectNameBuf);
+		ImGui::InputText("Scenes Directory", &m_scenesDirectoryBuf);
+		ImGui::SameLine();
+		if (ImGui::SmallButton("Refresh Scenes"))
+		{
+			RefreshProjectSettingsState(false);
+		}
+
+		ImGui::Spacing();
+		if (m_discoveredSceneNames.empty())
+		{
+			ImGui::InputText("Startup Scene (Game)", &m_startupSceneBuf);
+			ImGui::InputText("Editor Startup Scene", &m_editorStartupSceneBuf);
+		}
+		else
+		{
+			const char* startupPreview = m_startupSceneBuf.empty() ? "<Select Scene>" : m_startupSceneBuf.c_str();
+			if (ImGui::BeginCombo("Startup Scene (Game)", startupPreview))
+			{
+				for (const std::string& sceneName : m_discoveredSceneNames)
+				{
+					const bool selected = (m_startupSceneBuf == sceneName);
+					if (ImGui::Selectable(sceneName.c_str(), selected))
+					{
+						m_startupSceneBuf = sceneName;
+					}
+					if (selected)
+					{
+						ImGui::SetItemDefaultFocus();
+					}
+				}
+				ImGui::EndCombo();
+			}
+
+			const char* editorPreview = m_editorStartupSceneBuf.empty()
+				? "(Same as Startup Scene)"
+				: m_editorStartupSceneBuf.c_str();
+			if (ImGui::BeginCombo("Editor Startup Scene", editorPreview))
+			{
+				const bool sameSelected = m_editorStartupSceneBuf.empty();
+				if (ImGui::Selectable("(Same as Startup Scene)", sameSelected))
+				{
+					m_editorStartupSceneBuf.clear();
+				}
+				if (sameSelected)
+				{
+					ImGui::SetItemDefaultFocus();
+				}
+				for (const std::string& sceneName : m_discoveredSceneNames)
+				{
+					const bool selected = (m_editorStartupSceneBuf == sceneName);
+					if (ImGui::Selectable(sceneName.c_str(), selected))
+					{
+						m_editorStartupSceneBuf = sceneName;
+					}
+					if (selected)
+					{
+						ImGui::SetItemDefaultFocus();
+					}
+				}
+				ImGui::EndCombo();
+			}
+		}
+
+		ImGui::Spacing();
+		ImGui::Separator();
+		ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.18f, 0.56f, 0.30f, 1.0f));
+		if (ImGui::Button("Save ProjectConfig.json"))
+		{
+			ProjectConfig cfg;
+			cfg.projectName = m_projectNameBuf;
+			cfg.startupScene = m_startupSceneBuf;
+			cfg.editorStartupScene = m_editorStartupSceneBuf;
+			cfg.scenesDirectory = m_scenesDirectoryBuf.empty() ? "Resources/Data" : m_scenesDirectoryBuf;
+			if (WorldScene::SaveProjectConfig(cfg))
+			{
+				m_projectSettingsStatus = "Saved ProjectConfig.json";
+				m_projectSettingsStatusTimer = 3.0f;
+			}
+			else
+			{
+				m_projectSettingsStatus = "Failed to write ProjectConfig.json";
+				m_projectSettingsStatusTimer = 4.0f;
+			}
+		}
+		ImGui::PopStyleColor();
+
+		if (gameContext.sceneManager)
+		{
+			if (!m_startupSceneBuf.empty())
+			{
+				ImGui::SameLine();
+				if (ImGui::Button("Open Startup Scene"))
+				{
+					gameContext.sceneManager->LoadScene(m_startupSceneBuf);
+				}
+			}
+			const std::string& effectiveEditor = m_editorStartupSceneBuf.empty() ? m_startupSceneBuf : m_editorStartupSceneBuf;
+			if (!effectiveEditor.empty())
+			{
+				ImGui::SameLine();
+				if (ImGui::Button("Open Editor Scene"))
+				{
+					gameContext.sceneManager->LoadScene(effectiveEditor);
+				}
+			}
+		}
+
+		if (m_projectSettingsStatusTimer > 0.0f && !m_projectSettingsStatus.empty())
+		{
+			ImGui::Spacing();
+			ImGui::TextColored(ImVec4(0.35f, 0.95f, 0.45f, 1.0f), "%s", m_projectSettingsStatus.c_str());
+		}
+
+		ImGui::End();
 	}
 
 	void DebugUIManager::RenderSceneTransitionPanel(GameContext& gameContext)

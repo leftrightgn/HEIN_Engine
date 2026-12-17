@@ -11,6 +11,7 @@
 #include "Entities/Actor.h"
 #include "Entities/ActorManager.h"
 #include "Framework/Game.h"
+#include "Scene/SceneManager.h"
 #include "Camera/CameraController.h"
 #include "Mouse.h"
 #include <Windows.h>
@@ -65,6 +66,66 @@ namespace HEIN
 	static std::vector<std::wstring> s_uiDiscoveredFonts;
 	static D3D11_VIEWPORT s_activeUIViewport = {};
 	static bool s_uiCleanupRegistered = false;
+
+	static DirectX::Keyboard::Keys MapSerializedImGuiKeyToDXKey(int key)
+	{
+		// Matches Dear ImGui NamedKey integer values so serialized SubmitKeys work in Shipping builds without ImGui.
+		constexpr int kImGuiTab = 512;
+		constexpr int kImGuiLeftArrow = 513;
+		constexpr int kImGuiRightArrow = 514;
+		constexpr int kImGuiUpArrow = 515;
+		constexpr int kImGuiDownArrow = 516;
+		constexpr int kImGuiPageUp = 517;
+		constexpr int kImGuiPageDown = 518;
+		constexpr int kImGuiHome = 519;
+		constexpr int kImGuiEnd = 520;
+		constexpr int kImGuiInsert = 521;
+		constexpr int kImGuiDelete = 522;
+		constexpr int kImGuiBackspace = 523;
+		constexpr int kImGuiSpace = 524;
+		constexpr int kImGuiEnter = 525;
+		constexpr int kImGuiEscape = 526;
+		constexpr int kImGuiDigit0 = 536;
+		constexpr int kImGuiDigit9 = 545;
+		constexpr int kImGuiKeyA = 546;
+		constexpr int kImGuiKeyZ = 571;
+		constexpr int kImGuiF1 = 572;
+		constexpr int kImGuiF12 = 583;
+		constexpr int kImGuiKeypadEnter = 627;
+
+		if (key >= kImGuiDigit0 && key <= kImGuiDigit9)
+		{
+			return static_cast<DirectX::Keyboard::Keys>(static_cast<int>(DirectX::Keyboard::Keys::D0) + (key - kImGuiDigit0));
+		}
+		if (key >= kImGuiKeyA && key <= kImGuiKeyZ)
+		{
+			return static_cast<DirectX::Keyboard::Keys>(static_cast<int>(DirectX::Keyboard::Keys::A) + (key - kImGuiKeyA));
+		}
+		if (key >= kImGuiF1 && key <= kImGuiF12)
+		{
+			return static_cast<DirectX::Keyboard::Keys>(static_cast<int>(DirectX::Keyboard::Keys::F1) + (key - kImGuiF1));
+		}
+		switch (key)
+		{
+		case kImGuiTab: return DirectX::Keyboard::Keys::Tab;
+		case kImGuiLeftArrow: return DirectX::Keyboard::Keys::Left;
+		case kImGuiRightArrow: return DirectX::Keyboard::Keys::Right;
+		case kImGuiUpArrow: return DirectX::Keyboard::Keys::Up;
+		case kImGuiDownArrow: return DirectX::Keyboard::Keys::Down;
+		case kImGuiPageUp: return DirectX::Keyboard::Keys::PageUp;
+		case kImGuiPageDown: return DirectX::Keyboard::Keys::PageDown;
+		case kImGuiHome: return DirectX::Keyboard::Keys::Home;
+		case kImGuiEnd: return DirectX::Keyboard::Keys::End;
+		case kImGuiInsert: return DirectX::Keyboard::Keys::Insert;
+		case kImGuiDelete: return DirectX::Keyboard::Keys::Delete;
+		case kImGuiBackspace: return DirectX::Keyboard::Keys::Back;
+		case kImGuiSpace: return DirectX::Keyboard::Keys::Space;
+		case kImGuiEnter:
+		case kImGuiKeypadEnter: return DirectX::Keyboard::Keys::Enter;
+		case kImGuiEscape: return DirectX::Keyboard::Keys::Escape;
+		default: return DirectX::Keyboard::Keys::None;
+		}
+	}
 
 	static void EnsureUICleanupRegistered()
 	{
@@ -955,17 +1016,27 @@ namespace HEIN
 					continue;
 				}
 
-#if HEIN_WITH_EDITOR
-				// Optional keyboard submit shortcuts configured per button.
+				// Optional keyboard submit shortcuts configured per button; evaluated via DirectX::Keyboard in all builds.
+				GameContext* ownerCtx = m_owner ? m_owner->GetGameContext() : nullptr;
 				for (int key : btn->submitKeys)
 				{
-					if (ImGui::IsKeyPressed(static_cast<ImGuiKey>(key), false))
+					const DirectX::Keyboard::Keys dxKey = MapSerializedImGuiKeyToDXKey(key);
+					if (dxKey != DirectX::Keyboard::Keys::None && ownerCtx)
+					{
+						if (ownerCtx->keyboardTracker.IsKeyPressed(dxKey))
+						{
+							btn->isClicked = true;
+							break;
+						}
+					}
+#if HEIN_WITH_EDITOR
+					else if (ImGui::IsKeyPressed(static_cast<ImGuiKey>(key), false))
 					{
 						btn->isClicked = true;
 						break;
 					}
-				}
 #endif
+				}
 				const bool wasHovered = btn->isHovered;
 				if (isUICapturingMouse)
 				{
@@ -1008,6 +1079,46 @@ namespace HEIN
 						else if (btn->isHovered && !wasHovered && !btn->hoverSoundCue.empty())
 						{
 							sound->PlayCueOrFallbackPath(btn->hoverSoundCue, AudioBus::UISFX, 1.0f);
+						}
+					}
+				}
+
+				// Execute built-in engine button actions automatically in Play Mode when configured on the widget.
+				if (btn->isClicked && btn->actionType != UIButtonActionType::None)
+				{
+					if (GameContext* ctx = GetGameContext())
+					{
+						if (!ctx->isEditorMode)
+						{
+							if (btn->actionType == UIButtonActionType::LoadScene)
+							{
+								if (ctx->sceneManager && !btn->actionTarget.empty())
+								{
+									ctx->sceneManager->LoadScene(btn->actionTarget);
+								}
+							}
+							else if (btn->actionType == UIButtonActionType::ReloadScene)
+							{
+								if (ctx->sceneManager)
+								{
+									const std::string curScene = ctx->sceneManager->GetCurrentSceneName();
+									if (!curScene.empty())
+									{
+										ctx->sceneManager->LoadScene(curScene);
+									}
+								}
+							}
+							else if (btn->actionType == UIButtonActionType::QuitGame)
+							{
+								if (ctx->isEditorApplication)
+								{
+									ctx->requestStopPlay = true;
+								}
+								else
+								{
+									PostQuitMessage(0);
+								}
+							}
 						}
 					}
 				}
@@ -2105,6 +2216,18 @@ namespace HEIN
 				item["GlowColor"] = Vec4ToJson(btn->glowColor);
 				item["HoverSoundCue"] = btn->hoverSoundCue;
 				item["ClickSoundCue"] = btn->clickSoundCue;
+				if (btn->actionType != UIButtonActionType::None)
+				{
+					const char* actionName = "None";
+					if (btn->actionType == UIButtonActionType::LoadScene) actionName = "LoadScene";
+					else if (btn->actionType == UIButtonActionType::ReloadScene) actionName = "ReloadScene";
+					else if (btn->actionType == UIButtonActionType::QuitGame) actionName = "QuitGame";
+					item["ActionType"] = actionName;
+				}
+				if (!btn->actionTarget.empty())
+				{
+					item["ActionTarget"] = btn->actionTarget;
+				}
 				if (!btn->submitKeys.empty()) item["SubmitKeys"] = btn->submitKeys;
 			}
 			else if (const auto* img = std::get_if<UIImageData>(&elem.data))
@@ -2434,6 +2557,25 @@ namespace HEIN
 				if (item.contains("GlowColor")) btn.glowColor = JsonToVec4(item["GlowColor"], btn.glowColor);
 				if (item.contains("HoverSoundCue")) btn.hoverSoundCue = item["HoverSoundCue"];
 				if (item.contains("ClickSoundCue")) btn.clickSoundCue = item["ClickSoundCue"];
+				if (item.contains("ActionType"))
+				{
+					if (item["ActionType"].is_string())
+					{
+						const std::string act = item["ActionType"].get<std::string>();
+						if (act == "LoadScene") btn.actionType = UIButtonActionType::LoadScene;
+						else if (act == "ReloadScene") btn.actionType = UIButtonActionType::ReloadScene;
+						else if (act == "QuitGame") btn.actionType = UIButtonActionType::QuitGame;
+						else btn.actionType = UIButtonActionType::None;
+					}
+					else if (item["ActionType"].is_number_integer())
+					{
+						btn.actionType = static_cast<UIButtonActionType>(item["ActionType"].get<int>());
+					}
+				}
+				if (item.contains("ActionTarget") && item["ActionTarget"].is_string())
+				{
+					btn.actionTarget = item["ActionTarget"].get<std::string>();
+				}
 				if (item.contains("SubmitKeys") && item["SubmitKeys"].is_array())
 				{
 					for (const auto& k : item["SubmitKeys"])
@@ -2743,6 +2885,22 @@ namespace HEIN
 					}
 					ImGui::ColorEdit4("Normal Text Color", &btn->normalTextColor.x);
 					ImGui::ColorEdit4("Hover Text Color", &btn->hoverTextColor.x);
+
+					int actionIdx = static_cast<int>(btn->actionType);
+					const char* actionLabels[] = { "None (Handled by Component)", "LoadScene", "ReloadScene", "QuitGame" };
+					if (ImGui::Combo("OnClick Action", &actionIdx, actionLabels, 4))
+					{
+						btn->actionType = static_cast<UIButtonActionType>(actionIdx);
+					}
+					if (btn->actionType == UIButtonActionType::LoadScene)
+					{
+						char targetBuf[128] = {};
+						std::snprintf(targetBuf, sizeof(targetBuf), "%s", btn->actionTarget.c_str());
+						if (ImGui::InputText("Target Scene", targetBuf, sizeof(targetBuf)))
+						{
+							btn->actionTarget = targetBuf;
+						}
+					}
 
 					ImGui::TextDisabled("Keyboard Shortcuts:");
 					for (size_t kIdx = 0; kIdx < btn->submitKeys.size(); )

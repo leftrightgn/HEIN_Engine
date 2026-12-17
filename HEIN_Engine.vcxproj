@@ -85,7 +85,13 @@
   <ImportGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64' or '$(Configuration)|$(Platform)'=='Shipping|x64'" Label="PropertySheets">
     <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
   </ImportGroup>
-  <PropertyGroup Label="UserMacros" />
+  <PropertyGroup Label="UserMacros">
+    <HeinShaderOutputDir Condition="'$(HeinShaderOutputDir)'==''">$(SolutionDir)Resources\Shaders\</HeinShaderOutputDir>
+    <HeinPackagesDir Condition="'$(HeinPackagesDir)'=='' and Exists('$(SolutionDir)packages\directxtk_desktop_win10.2026.4.1.1\build\native\directxtk_desktop_win10.targets')">$(SolutionDir)packages\</HeinPackagesDir>
+    <HeinPackagesDir Condition="'$(HeinPackagesDir)'=='' and Exists('$(MSBuildThisFileDirectory)packages\directxtk_desktop_win10.2026.4.1.1\build\native\directxtk_desktop_win10.targets')">$(MSBuildThisFileDirectory)packages\</HeinPackagesDir>
+    <HeinPackagesDir Condition="'$(HeinPackagesDir)'=='' and Exists('$(MSBuildThisFileDirectory)..\..\packages\directxtk_desktop_win10.2026.4.1.1\build\native\directxtk_desktop_win10.targets')">$(MSBuildThisFileDirectory)..\..\packages\</HeinPackagesDir>
+    <HeinPackagesDir Condition="'$(HeinPackagesDir)'==''">$(SolutionDir)packages\</HeinPackagesDir>
+  </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
     <LinkIncremental>true</LinkIncremental>
   </PropertyGroup>
@@ -127,7 +133,7 @@
       <EnableDpiAwareness>PerMonitorHighDPIAware</EnableDpiAwareness>
     </Manifest>
     <FxCompile>
-      <ObjectFileOutput>$(SolutionDir)Dual\Resources\Shaders\%(Filename).cso</ObjectFileOutput>
+      <ObjectFileOutput>$(HeinShaderOutputDir)%(Filename).cso</ObjectFileOutput>
     </FxCompile>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
@@ -154,7 +160,7 @@
       <EnableDpiAwareness>PerMonitorHighDPIAware</EnableDpiAwareness>
     </Manifest>
     <FxCompile>
-      <ObjectFileOutput>$(SolutionDir)Dual\Resources\Shaders\%(Filename).cso</ObjectFileOutput>
+      <ObjectFileOutput>$(HeinShaderOutputDir)%(Filename).cso</ObjectFileOutput>
     </FxCompile>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
@@ -186,7 +192,7 @@
       <EnableDpiAwareness>PerMonitorHighDPIAware</EnableDpiAwareness>
     </Manifest>
     <FxCompile>
-      <ObjectFileOutput>$(SolutionDir)Dual\Resources\Shaders\%(Filename).cso</ObjectFileOutput>
+      <ObjectFileOutput>$(HeinShaderOutputDir)%(Filename).cso</ObjectFileOutput>
     </FxCompile>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64' or '$(Configuration)|$(Platform)'=='Shipping|x64'">
@@ -219,7 +225,7 @@
       <EnableDpiAwareness>PerMonitorHighDPIAware</EnableDpiAwareness>
     </Manifest>
     <FxCompile>
-      <ObjectFileOutput>$(SolutionDir)Dual\Resources\Shaders\%(Filename).cso</ObjectFileOutput>
+      <ObjectFileOutput>$(HeinShaderOutputDir)%(Filename).cso</ObjectFileOutput>
     </FxCompile>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Shipping|x64'">
@@ -252,7 +258,7 @@
       <EnableDpiAwareness>PerMonitorHighDPIAware</EnableDpiAwareness>
     </Manifest>
     <FxCompile>
-      <ObjectFileOutput>$(SolutionDir)Dual\Resources\Shaders\%(Filename).cso</ObjectFileOutput>
+      <ObjectFileOutput>$(HeinShaderOutputDir)%(Filename).cso</ObjectFileOutput>
     </FxCompile>
   </ItemDefinitionGroup>
   <ItemGroup>
@@ -728,6 +734,26 @@
       <ShaderType Condition="'$(Configuration)|$(Platform)'=='Release|x64' or '$(Configuration)|$(Platform)'=='Shipping|x64'">Pixel</ShaderType>
       <ShaderModel Condition="'$(Configuration)|$(Platform)'=='Release|x64' or '$(Configuration)|$(Platform)'=='Shipping|x64'">5.0</ShaderModel>
     </FxCompile>
+    <FxCompile Include="Shaders\SkyboxEffect_VS.hlsl">
+      <ShaderType Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">Vertex</ShaderType>
+      <ShaderModel Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">5.0</ShaderModel>
+      <ShaderType Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">Vertex</ShaderType>
+      <ShaderModel Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">5.0</ShaderModel>
+      <ShaderType Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">Vertex</ShaderType>
+      <ShaderModel Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">5.0</ShaderModel>
+      <ShaderType Condition="'$(Configuration)|$(Platform)'=='Release|x64' or '$(Configuration)|$(Platform)'=='Shipping|x64'">Vertex</ShaderType>
+      <ShaderModel Condition="'$(Configuration)|$(Platform)'=='Release|x64' or '$(Configuration)|$(Platform)'=='Shipping|x64'">5.0</ShaderModel>
+    </FxCompile>
+    <FxCompile Include="Shaders\SkyboxEffect_PS.hlsl">
+      <ShaderType Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">Pixel</ShaderType>
+      <ShaderModel Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">5.0</ShaderModel>
+      <ShaderType Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">Pixel</ShaderType>
+      <ShaderModel Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">5.0</ShaderModel>
+      <ShaderType Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">Pixel</ShaderType>
+      <ShaderModel Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">5.0</ShaderModel>
+      <ShaderType Condition="'$(Configuration)|$(Platform)'=='Release|x64' or '$(Configuration)|$(Platform)'=='Shipping|x64'">Pixel</ShaderType>
+      <ShaderModel Condition="'$(Configuration)|$(Platform)'=='Release|x64' or '$(Configuration)|$(Platform)'=='Shipping|x64'">5.0</ShaderModel>
+    </FxCompile>
   </ItemGroup>
   <ItemGroup>
   </ItemGroup>
@@ -741,7 +767,7 @@
     <PropertyGroup>
       <ErrorText>このプロジェクトは、このコンピューター上にない NuGet パッケージを参照しています。それらのパッケージをダウンロードするには、[NuGet パッケージの復元] を使用します。詳細については、http://go.microsoft.com/fwlink/?LinkID=322105 を参照してください。見つからないファイルは {0} です。</ErrorText>
     </PropertyGroup>
-    <Error Condition="!Exists('$(SolutionDir)packages\directxtk_desktop_win10.2026.4.1.1\build\native\directxtk_desktop_win10.targets')" Text="$([System.String]::Format('$(ErrorText)', '$(SolutionDir)packages\directxtk_desktop_win10.2026.4.1.1\build\native\directxtk_desktop_win10.targets'))" />
+    <Error Condition="!Exists('$(HeinPackagesDir)directxtk_desktop_win10.2026.4.1.1\build\native\directxtk_desktop_win10.targets')" Text="$([System.String]::Format('$(ErrorText)', '$(HeinPackagesDir)directxtk_desktop_win10.2026.4.1.1\build\native\directxtk_desktop_win10.targets'))" />
   </Target>
   <ItemGroup />
   <ItemGroup />
@@ -818,6 +844,7 @@
     <ClInclude Include="Effect\Water.h" />
     <ClInclude Include="Entities\Actor.h" />
     <ClInclude Include="Entities\ActorManager.h" />
+    <ClInclude Include="Framework\ApplicationHost.h" />
     <ClInclude Include="Framework\Game.h" />
     <ClInclude Include="Framework\GameContext.h" />
     <ClInclude Include="ImaseLib\GridFloor.h" />
@@ -837,6 +864,7 @@
     <ClInclude Include="Scene\IScene.h" />
     <ClInclude Include="Scene\SceneManager.h" />
     <ClInclude Include="Scene\SceneWorld.h" />
+    <ClInclude Include="Scene\WorldScene.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="Animation\AnimationTypes.cpp" />
@@ -889,6 +917,7 @@
     <ClCompile Include="Effect\Water.cpp" />
     <ClCompile Include="Entities\Actor.cpp" />
     <ClCompile Include="Entities\ActorManager.cpp" />
+    <ClCompile Include="Framework\ApplicationHost.cpp" />
     <ClCompile Include="Framework\Game.cpp" />
     <ClCompile Include="ImaseLib\GridFloor.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
@@ -919,16 +948,13 @@
     </ClCompile>
     <ClCompile Include="Message\Messenger.cpp" />
     <ClCompile Include="Scene\SceneManager.cpp" />
+    <ClCompile Include="Scene\WorldScene.cpp" />
   </ItemGroup>
   <ItemGroup>
     <None Include="packages.config" />
     <None Include="Shaders\CustomSkinned_Common.hlsli" />
     <None Include="Shaders\Foliage_Common.hlsli" />
     <None Include="Shaders\SkyboxEffect_Common.hlsli" />
-    <None Include="Shaders\SkyboxEffect_PS.hlsl">
-      <FileType>Document</FileType>
-    </None>
-    <None Include="Shaders\SkyboxEffect_VS.hlsl" />
     <None Include="Shaders\StaticModel_Common.hlsli" />
     <None Include="Shaders\Terrain_Common.hlsli" />
     <None Include="Shaders\HitEffect_Common.hlsli" />
@@ -947,6 +973,6 @@
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
-    <Import Project="$(SolutionDir)packages\directxtk_desktop_win10.2026.4.1.1\build\native\directxtk_desktop_win10.targets" Condition="Exists('$(SolutionDir)packages\directxtk_desktop_win10.2026.4.1.1\build\native\directxtk_desktop_win10.targets')" />
+    <Import Project="$(HeinPackagesDir)directxtk_desktop_win10.2026.4.1.1\build\native\directxtk_desktop_win10.targets" Condition="Exists('$(HeinPackagesDir)directxtk_desktop_win10.2026.4.1.1\build\native\directxtk_desktop_win10.targets')" />
   </ImportGroup>
 </Project>

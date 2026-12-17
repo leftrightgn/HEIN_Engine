@@ -1,0 +1,8 @@
+<Project>
+  <Import Project="$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$(MSBuildThisFileDirectory)../'))" Condition="'' != $([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$(MSBuildThisFileDirectory)../'))" />
+  <PropertyGroup>
+    <HeinShaderOutputDir Condition="'$(HeinShaderOutputDir)'=='' and '$(SolutionDir)'!='' and '$(SolutionDir)'!='*Undefined*' and Exists('$(SolutionDir)Resources')">$(SolutionDir)Resources\Shaders\</HeinShaderOutputDir>
+    <HeinShaderOutputDir Condition="'$(HeinShaderOutputDir)'=='' and '$(SolutionDir)'!='' and '$(SolutionDir)'!='*Undefined*' and '$(SolutionName)'!='' and Exists('$(SolutionDir)$(SolutionName)\Resources')">$(SolutionDir)$(SolutionName)\Resources\Shaders\</HeinShaderOutputDir>
+    <HeinShaderOutputDir Condition="'$(HeinShaderOutputDir)'=='' and Exists('$(MSBuildThisFileDirectory)Sandbox\Resources')">$(MSBuildThisFileDirectory)Sandbox\Resources\Shaders\</HeinShaderOutputDir>
+  </PropertyGroup>
+</Project>

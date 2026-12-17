@@ -35,6 +35,16 @@ HEIN::Actor::~Actor()
 	m_components.clear();
 }
 
+GameContext* HEIN::Actor::GetGameContext() const noexcept
+{
+	return m_manager ? m_manager->GetGameContext() : nullptr;
+}
+
+GameContext* HEIN::IComponent::GetGameContext() const noexcept
+{
+	return m_owner ? m_owner->GetGameContext() : nullptr;
+}
+
 void HEIN::Actor::SetActive(bool active)
 {
 	if (m_isActive == active) return;
@@ -111,6 +121,18 @@ void HEIN::Actor::Update(float deltaTime)
 	UpdatePhase(TickPhase::Default);
 	UpdatePhase(TickPhase::PostPhysicsIK);
 	UpdatePhase(TickPhase::Attachments);
+}
+
+void HEIN::Actor::UpdatePaused(float rawDeltaTime)
+{
+	if (!m_isActive) return;
+	for (auto& comp : m_components)
+	{
+		if (comp && comp->TickWhilePaused())
+		{
+			comp->Update(rawDeltaTime);
+		}
+	}
 }
 
 void HEIN::Actor::LateUpdate(float deltaTime)

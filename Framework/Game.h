@@ -75,6 +75,14 @@ public:
     }
 
     /**
+     * @brief Sets a default scene factory used whenever LoadScene is called for an unregistered scene name.
+     */
+    void SetDefaultSceneFactory(std::function<std::unique_ptr<HEIN::IScene>(const std::string&)> factory)
+    {
+        m_sceneManager.SetDefaultSceneFactory(std::move(factory));
+    }
+
+    /**
      * @brief Loads a scene. Defaults to Single mode if the user doesn't specify.
      * @param name The name of the scene to load
      * @param mode The load scene mode (defaults to Single)

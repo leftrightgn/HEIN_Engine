@@ -108,6 +108,7 @@ namespace HEIN
 	private:
 
 		ActorID m_nextID = 1;
+		GameContext* m_gameContext = nullptr;
 
 		std::unordered_map<ActorID, std::unique_ptr<Actor>> m_actors;
 
@@ -124,6 +125,9 @@ namespace HEIN
 
 		ActorManager() = default;
 		~ActorManager() = default;
+
+		void SetGameContext(GameContext* context) noexcept { m_gameContext = context; }
+		GameContext* GetGameContext() const noexcept { return m_gameContext; }
 
 		Actor* CreateActor(const std::wstring& tag);
 
@@ -144,6 +148,7 @@ namespace HEIN
 		void LateUpdatePhaseAll(TickPhase phase, float deltaTime);
 
 		void UpdateAll(float deltaTime);
+		void UpdatePausedAll(float rawDeltaTime);
 
 		void LateUpdateAll(float deltaTime);
 

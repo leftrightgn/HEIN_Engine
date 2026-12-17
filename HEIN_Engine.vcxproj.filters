@@ -244,9 +244,9 @@
     <None Include="Shaders\StaticModel_Common.hlsli">
       <Filter>Shaders</Filter>
     </None>
-    <None Include="Shaders\SkyboxEffect_PS.hlsl">
+    <FxCompile Include="Shaders\SkyboxEffect_PS.hlsl">
       <Filter>Shaders</Filter>
-    </None>
+    </FxCompile>
     <None Include="Shaders\Particle_Common.hlsli" />
     <None Include="Shaders\WeaponTrail_Common.hlsli" />
   </ItemGroup>
@@ -581,6 +581,9 @@
     <ClInclude Include="Entities\ActorManager.h">
       <Filter>Entities</Filter>
     </ClInclude>
+    <ClInclude Include="Framework\ApplicationHost.h">
+      <Filter>Framework</Filter>
+    </ClInclude>
     <ClInclude Include="Framework\Game.h">
       <Filter>Framework</Filter>
     </ClInclude>
@@ -630,6 +633,12 @@
       <Filter>Scene</Filter>
     </ClInclude>
     <ClInclude Include="Scene\SceneManager.h">
+      <Filter>Scene</Filter>
+    </ClInclude>
+    <ClInclude Include="Scene\SceneWorld.h">
+      <Filter>Scene</Filter>
+    </ClInclude>
+    <ClInclude Include="Scene\WorldScene.h">
       <Filter>Scene</Filter>
     </ClInclude>
   </ItemGroup>
@@ -769,6 +778,9 @@
     <ClCompile Include="Entities\ActorManager.cpp">
       <Filter>Entities</Filter>
     </ClCompile>
+    <ClCompile Include="Framework\ApplicationHost.cpp">
+      <Filter>Framework</Filter>
+    </ClCompile>
     <ClCompile Include="Framework\Game.cpp">
       <Filter>Framework</Filter>
     </ClCompile>
@@ -802,15 +814,18 @@
     <ClCompile Include="Scene\SceneManager.cpp">
       <Filter>Scene</Filter>
     </ClCompile>
+    <ClCompile Include="Scene\WorldScene.cpp">
+      <Filter>Scene</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <None Include="packages.config" />
     <None Include="Shaders\SkyboxEffect_Common.hlsli">
       <Filter>Shaders</Filter>
     </None>
-    <None Include="Shaders\SkyboxEffect_VS.hlsl">
+    <FxCompile Include="Shaders\SkyboxEffect_VS.hlsl">
       <Filter>Shaders</Filter>
-    </None>
+    </FxCompile>
     <None Include="Shaders\WaterPs.hlsl">
       <Filter>Shaders</Filter>
     </None>

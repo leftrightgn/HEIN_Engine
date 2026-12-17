@@ -87,6 +87,14 @@ namespace HEIN
 		std::string fontPath = "Resources/Font/Cinzel-Bold.spritefont";
 	};
 
+	enum class UIButtonActionType : int
+	{
+		None = 0,
+		LoadScene = 1,
+		ReloadScene = 2,
+		QuitGame = 3
+	};
+
 	struct UIButtonData
 	{
 		std::string text = "Button";
@@ -111,6 +119,9 @@ namespace HEIN
 		DirectX::SimpleMath::Vector4 glowColor{ 1.00f, 0.82f, 0.35f, 0.70f };
 		std::string hoverSoundCue = "UI_Hover";
 		std::string clickSoundCue = "UI_Click";
+		// Built-in engine action executed on click in Play Mode (optional; None leaves handling to gameplay components).
+		UIButtonActionType actionType = UIButtonActionType::None;
+		std::string actionTarget;
 		// Keyboard keys (ImGuiKey values) that also activate this button; empty = mouse only.
 		std::vector<int> submitKeys;
 

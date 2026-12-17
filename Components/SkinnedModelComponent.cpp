@@ -2105,6 +2105,7 @@ namespace HEIN
 		data["ModelPath"] = StringUtils::ToString(m_modelPath);
 		data["TextureDir"] = StringUtils::ToString(m_textureDir);
 		data["IsVisible"] = m_isVisible;
+		data["IsGhostMode"] = m_isGhostMode;
 		data["UseComputeSkinning"] = m_useComputeSkinning;
 		data["SkeletonPreset"] = SkeletonProfile::SkeletonPresetToString(m_skeletonPreset);
 		return data;
@@ -2121,6 +2122,7 @@ namespace HEIN
 			SkeletonProfile::TryParseSkeletonPreset(data["SkeletonPreset"].get<std::string>(), m_skeletonPreset);
 		}
 		if (data.contains("IsVisible")) m_isVisible = data["IsVisible"];
+		if (data.contains("IsGhostMode")) m_isGhostMode = data["IsGhostMode"];
 		if (data.contains("UseComputeSkinning")) m_useComputeSkinning = data["UseComputeSkinning"];
 		if (data.contains("ModelPath"))
 		{

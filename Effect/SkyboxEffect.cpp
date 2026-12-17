@@ -18,11 +18,8 @@
 using namespace DirectX;
 using namespace DX;
 
-namespace
-{
-    constexpr uint32_t DirtyConstantBuffer = 0x1;
-    constexpr uint32_t DirtyWVPMatrix = 0x2;
-}
+static constexpr uint32_t DirtyConstantBuffer = 0x1;
+static constexpr uint32_t DirtyWVPMatrix = 0x2;
 
 SkyboxEffect::SkyboxEffect(_In_ ID3D11Device* device) :
     m_dirtyFlags(uint32_t(-1)),
@@ -64,6 +61,11 @@ void SkyboxEffect::Apply(_In_ ID3D11DeviceContext* deviceContext)
         SkyboxEffectConstants constants;
         constants.worldViewProj = XMMatrixTranspose(m_worldViewProj);
         constants.skyTint = m_skyTint;
+        constants.zenithColor = m_zenithColor;
+        constants.horizonColor = m_horizonColor;
+        constants.groundColor = m_groundColor;
+        constants.sunColor = m_sunColor;
+        constants.sunDirAndMode = XMFLOAT4(m_sunDir.x, m_sunDir.y, m_sunDir.z, m_proceduralMode ? 1.0f : 0.0f);
         m_constantBuffer.SetData(deviceContext, constants);
 
         m_dirtyFlags &= ~DirtyConstantBuffer;
@@ -72,7 +74,9 @@ void SkyboxEffect::Apply(_In_ ID3D11DeviceContext* deviceContext)
     auto cb = m_constantBuffer.GetBuffer();
     deviceContext->VSSetConstantBuffers(0, 1, &cb);
     deviceContext->PSSetConstantBuffers(0, 1, &cb);
-    deviceContext->PSSetShaderResources(0, 1, m_texture.GetAddressOf());
+
+    ID3D11ShaderResourceView* srv = m_proceduralMode ? nullptr : m_texture.Get();
+    deviceContext->PSSetShaderResources(0, 1, &srv);
 
     deviceContext->VSSetShader(m_vs.Get(), nullptr, 0);
     deviceContext->PSSetShader(m_ps.Get(), nullptr, 0);
@@ -122,5 +126,35 @@ void SkyboxEffect::SetTexture(_In_opt_ ID3D11ShaderResourceView* value)
 void SkyboxEffect::SetSkyTint(const DirectX::SimpleMath::Vector4& tint)
 {
     m_skyTint = tint;
+    m_dirtyFlags |= DirtyConstantBuffer;
+}
+
+void SkyboxEffect::SetProceduralMode(bool enabled)
+{
+    m_proceduralMode = enabled;
+    m_dirtyFlags |= DirtyConstantBuffer;
+}
+
+void SkyboxEffect::SetProceduralColors(
+    const DirectX::SimpleMath::Vector4& zenith,
+    const DirectX::SimpleMath::Vector4& horizon,
+    const DirectX::SimpleMath::Vector4& ground,
+    const DirectX::SimpleMath::Vector4& sunColor,
+    const DirectX::SimpleMath::Vector3& sunDir)
+{
+    m_zenithColor = zenith;
+    m_horizonColor = horizon;
+    m_groundColor = ground;
+    m_sunColor = sunColor;
+    m_sunDir = sunDir;
+    if (m_sunDir.LengthSquared() > 1e-6f)
+    {
+        m_sunDir.Normalize();
+    }
+    else
+    {
+        m_sunDir = DirectX::SimpleMath::Vector3(0.35f, 0.75f, 0.55f);
+        m_sunDir.Normalize();
+    }
     m_dirtyFlags |= DirtyConstantBuffer;
 }

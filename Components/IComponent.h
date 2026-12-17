@@ -82,6 +82,9 @@ namespace HEIN
 		/** @brief Declares which deterministic simulation phase owns this component's tick. */
 		virtual TickPhase GetTickPhase() const noexcept { return TickPhase::Default; }
 
+		/** @brief Opt-in flag allowing a component (e.g. pause menu controller) to update while simulation is paused. */
+		virtual bool TickWhilePaused() const noexcept { return false; }
+
 		/**
 		 * @brief Updates the component.
 		 * @param deltaTime The time elapsed since the last frame.
@@ -170,5 +173,8 @@ namespace HEIN
 
 		/** @brief Gets the owner Actor. */
 		Actor* GetOwner() const { return m_owner; }
+
+		/** @brief Gets the active GameContext bound to the owning ActorManager, or nullptr if unbound. */
+		GameContext* GetGameContext() const noexcept;
 	};
 }

@@ -18,9 +18,9 @@
 #include <algorithm>
 #include <cmath>
 
-namespace
+namespace HEIN
 {
-    void ComputeCullingViewProj(
+    static void ComputeCullingViewProj(
         const GameContext& gameContext,
         const DirectX::SimpleMath::Matrix& view,
         const DirectX::SimpleMath::Matrix& proj,
@@ -45,7 +45,7 @@ namespace
         }
     }
 
-    DirectX::SimpleMath::Vector3 ExtractCameraPosition(const DirectX::SimpleMath::Matrix& view)
+    static DirectX::SimpleMath::Vector3 ExtractCameraPosition(const DirectX::SimpleMath::Matrix& view)
     {
         DirectX::SimpleMath::Matrix invView = (std::abs(view.Determinant()) < 1e-6f)
             ? DirectX::SimpleMath::Matrix::Identity
@@ -53,7 +53,7 @@ namespace
         return invView.Translation();
     }
 
-    DirectX::BoundingFrustum ComputeWorldFrustum(
+    static DirectX::BoundingFrustum ComputeWorldFrustum(
         const DirectX::SimpleMath::Matrix& cullingView,
         const DirectX::SimpleMath::Matrix& cullingProj)
     {
@@ -69,10 +69,10 @@ namespace
         return worldFrustum;
     }
 
-    bool IsProxyVisibleInCameraFrustum(
-        const HEIN::RenderProxy& proxy,
+    static bool IsProxyVisibleInCameraFrustum(
+        const RenderProxy& proxy,
         const DirectX::BoundingFrustum& worldFrustum,
-        const HEIN::SIMDFrustumPlanes& cameraFrustum)
+        const SIMDFrustumPlanes& cameraFrustum)
     {
         if (!proxy.shapeProviders.empty())
         {
@@ -93,11 +93,7 @@ namespace
 
         return cameraFrustum.IntersectsSphere(proxy.worldBounds);
     }
-}
 
-
-namespace HEIN
-{
 // LifeCycle
 HEIN::Actor* HEIN::ActorManager::CreateActor(const std::wstring& tag)
 {
@@ -239,6 +235,14 @@ void HEIN::ActorManager::UpdateAll(float deltaTime)
     UpdatePhaseAll(TickPhase::Default);
     UpdatePhaseAll(TickPhase::PostPhysicsIK);
     UpdatePhaseAll(TickPhase::Attachments);
+}
+
+void HEIN::ActorManager::UpdatePausedAll(float rawDeltaTime)
+{
+    for (auto& pair : m_actors)
+    {
+        if (pair.second) pair.second->UpdatePaused(rawDeltaTime);
+    }
 }
 
 void HEIN::ActorManager::LateUpdateAll(float deltaTime)

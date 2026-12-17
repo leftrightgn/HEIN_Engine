@@ -76,6 +76,7 @@ namespace HEIN
 		void LateUpdatePhase(TickPhase phase, float deltaTime);
 
 		void Update(float deltaTime);
+		void UpdatePaused(float rawDeltaTime);
 
 		void LateUpdate(float deltaTime);
 
@@ -134,6 +135,7 @@ namespace HEIN
 
 		ActorManager* GetActorManager() const noexcept { return m_manager; }
 		void SetActorManager(ActorManager* manager) noexcept { m_manager = manager; }
+		GameContext* GetGameContext() const noexcept;
 		bool HasWorldSpaceDynamicDraw() const;
 
 		// Unity-style Visibility & Active controls

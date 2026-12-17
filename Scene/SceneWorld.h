@@ -89,11 +89,13 @@ namespace HEIN
 				windFieldSystem.Initialize(device);
 			}
 
-			if (config.enableSkybox && !config.skyboxTexturePath.empty())
+			if (config.enableSkybox)
 			{
 				skybox = std::make_unique<Skybox>();
-				const std::wstring resolvedSky = AssetRegistry::ResolvePathW(config.skyboxTexturePath);
-				skybox->Initialize(gameContext, resolvedSky.c_str());
+				const std::wstring resolvedSky = config.skyboxTexturePath.empty()
+					? L""
+					: AssetRegistry::ResolvePathW(config.skyboxTexturePath);
+				skybox->Initialize(gameContext, resolvedSky.empty() ? nullptr : resolvedSky.c_str());
 			}
 			else
 			{
@@ -116,6 +118,7 @@ namespace HEIN
 
 		void BindToContext(GameContext& gameContext)
 		{
+			actorManager.SetGameContext(&gameContext);
 			gameContext.actorManager = &actorManager;
 			gameContext.shadowSystem = &shadowSystem;
 			if (m_hasPostProcess)
@@ -138,14 +141,20 @@ namespace HEIN
 			windFieldSystem.StepTime(deltaTime);
 			actorManager.UpdateAll(deltaTime);
 			QueryPerformanceCounter(&t1);
-			physicsSystem.UpdateMovement(gameContext, actorManager, deltaTime);
+			if (m_hasPhysicsAndDamage)
+			{
+				physicsSystem.UpdateMovement(gameContext, actorManager, deltaTime);
+			}
 			actorManager.UpdateAllHierarchies();
 			QueryPerformanceCounter(&t2);
 			actorManager.LateUpdateAll(deltaTime);
 			QueryPerformanceCounter(&t3);
-			skeletalColliderSystem.SyncAll(actorManager);
-			physicsSystem.UpdateCollisions(gameContext, actorManager, deltaTime);
-			actorManager.UpdateAllHierarchies();
+			if (m_hasPhysicsAndDamage)
+			{
+				skeletalColliderSystem.SyncAll(actorManager);
+				physicsSystem.UpdateCollisions(gameContext, actorManager, deltaTime);
+				actorManager.UpdateAllHierarchies();
+			}
 			QueryPerformanceCounter(&t4);
 
 			GameContext::FrameTimingStats::SmoothSample(gameContext.frameTimings.simActorMs, static_cast<double>(t1.QuadPart - t0.QuadPart) * toMs);
@@ -193,6 +202,7 @@ namespace HEIN
 			}
 			windFieldSystem.Release();
 
+			actorManager.SetGameContext(nullptr);
 			if (gameContext.actorManager == &actorManager) gameContext.actorManager = nullptr;
 			if (gameContext.shadowSystem == &shadowSystem) gameContext.shadowSystem = nullptr;
 			if (gameContext.postProcessSystem == &postProcessSystem) gameContext.postProcessSystem = nullptr;

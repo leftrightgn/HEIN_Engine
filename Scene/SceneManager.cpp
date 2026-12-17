@@ -12,36 +12,33 @@
 #include <fstream>
 #include <malloc.h>
 
-namespace
+namespace HEIN
 {
-    void FlushSceneMessengerDelayedMessages()
+    static void FlushSceneMessengerDelayedMessages()
     {
-        if (HEIN::Messenger* messenger = HEIN::Messenger::GetInstance())
+        if (Messenger* messenger = Messenger::GetInstance())
         {
             messenger->ClearDelayedMessages();
         }
     }
 
-    void ResetSceneMessenger()
+    static void ResetSceneMessenger()
     {
-        if (HEIN::Messenger* messenger = HEIN::Messenger::GetInstance())
+        if (Messenger* messenger = Messenger::GetInstance())
         {
             messenger->Reset();
         }
     }
 
-    std::string GetTransitionConfigWritePath()
+    static std::string GetTransitionConfigWritePath()
     {
         namespace fs = std::filesystem;
         std::error_code ec;
-        std::string target = HEIN::AssetRegistry::ResolveWritePath("Resources/Data/SceneTransition.json");
+        std::string target = AssetRegistry::ResolveWritePath("Resources/Data/SceneTransition.json");
         fs::create_directories(fs::path(target).parent_path(), ec);
         return target;
     }
-}
 
-namespace HEIN
-{
     SceneManager::SceneManager()
         : m_transitionPhase(TransitionPhase::None)
         , m_transitionAlpha(0.0f)
@@ -49,16 +46,6 @@ namespace HEIN
         , m_isPreviewOnly(false)
         , m_hasInitialBooted(false)
     {
-        if (m_defaultTransitionDesc.tips.empty())
-        {
-            m_defaultTransitionDesc.tips = {
-                { "Vessel Possession", "When your mortal body falls, press [Q] near an unoccupied vessel to claim its strength." },
-                { "Perfect Parrying", "Raise your guard right before an attack lands to execute a perfect parry and break enemy posture." },
-                { "Anti-Combo Burst", "Taking three consecutive unblocked hits triggers a defensive radial burst, repelling nearby foes." },
-                { "Aerial Launch", "Heavy attacks and stunning strikes launch opponents skyward, creating juggle opportunities." }
-            };
-        }
-
         LoadTransitionConfig();
     }
 
@@ -701,6 +688,20 @@ namespace HEIN
         return false;
     }
 
+    std::unique_ptr<IScene> SceneManager::CreateSceneInstance(const std::string& sceneName) const
+    {
+        auto it = m_sceneRegistry.find(sceneName);
+        if (it != m_sceneRegistry.end())
+        {
+            return it->second();
+        }
+        if (m_defaultSceneFactory)
+        {
+            return m_defaultSceneFactory(sceneName);
+        }
+        return nullptr;
+    }
+
     std::vector<std::string> SceneManager::GetRegisteredSceneNames() const
     {
         std::vector<std::string> names;
@@ -708,6 +709,40 @@ namespace HEIN
         {
             names.push_back(pair.first);
         }
+
+        // Also discover data-driven JSON scenes under Resources/Data when a default scene factory is configured.
+        if (m_defaultSceneFactory)
+        {
+            const std::string dataDir = AssetRegistry::ResolvePath("Resources/Data");
+            std::error_code ec;
+            if (std::filesystem::exists(dataDir, ec) && std::filesystem::is_directory(dataDir, ec))
+            {
+                for (const auto& entry : std::filesystem::directory_iterator(dataDir, ec))
+                {
+                    if (!entry.is_regular_file(ec) || entry.path().extension() != ".json") continue;
+                    const std::string stem = entry.path().stem().string();
+                    if (stem.empty()) continue;
+                    if (stem.size() >= 8 && stem.compare(stem.size() - 8, 8, "AutoSave") == 0) continue;
+                    if (std::find(names.begin(), names.end(), stem) != names.end()) continue;
+
+                    std::ifstream file(entry.path());
+                    if (!file.is_open()) continue;
+                    try
+                    {
+                        nlohmann::json doc;
+                        file >> doc;
+                        if (doc.is_object() && doc.contains("Actors") && doc["Actors"].is_array())
+                        {
+                            names.push_back(stem);
+                        }
+                    }
+                    catch (...)
+                    {
+                    }
+                }
+            }
+        }
+        std::sort(names.begin(), names.end());
         return names;
     }
 
@@ -795,12 +830,11 @@ namespace HEIN
                     }
                 }
 
-                auto it = m_sceneRegistry.find(load.sceneName);
-                if (it != m_sceneRegistry.end())
+                if (std::unique_ptr<IScene> instance = CreateSceneInstance(load.sceneName))
                 {
                     ActiveScene newScene;
                     newScene.name = load.sceneName;
-                    newScene.instance = it->second();
+                    newScene.instance = std::move(instance);
 
                     newScene.instance->OnEnter(context);
                     m_activeScenes.push_back(std::move(newScene));
@@ -880,12 +914,11 @@ namespace HEIN
                     (void)_heapmin();
                     SetProcessWorkingSetSize(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
 
-                    auto it = m_sceneRegistry.find(m_pendingTargetScene);
-                    if (it != m_sceneRegistry.end())
+                    if (std::unique_ptr<IScene> instance = CreateSceneInstance(m_pendingTargetScene))
                     {
                         ActiveScene newScene;
                         newScene.name = m_pendingTargetScene;
-                        newScene.instance = it->second();
+                        newScene.instance = std::move(instance);
 
                         newScene.instance->OnEnter(context);
                         m_activeScenes.push_back(std::move(newScene));

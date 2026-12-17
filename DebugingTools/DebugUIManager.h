@@ -111,6 +111,15 @@ namespace HEIN
 		ContentBrowserPanel m_contentBrowser;
 		bool m_showContentBrowser = true;
 		std::string m_requestedSceneAssetPath;
+		bool m_showProjectSettingsWindow = false;
+		bool m_projectConfigLoaded = false;
+		std::string m_projectNameBuf;
+		std::string m_startupSceneBuf;
+		std::string m_editorStartupSceneBuf;
+		std::string m_scenesDirectoryBuf = "Resources/Data";
+		std::vector<std::string> m_discoveredSceneNames;
+		std::string m_projectSettingsStatus;
+		float m_projectSettingsStatusTimer = 0.0f;
 
 	public:
 		DebugUIManager() = default;
@@ -120,6 +129,8 @@ namespace HEIN
 		void SetRightPanelMode(RightPanelMode mode) { m_rightPanelMode = mode; }
 		void RenderUIStudioPanel(GameContext& gameContext, HEIN::ActorManager& manager);
 		void RenderSceneTransitionPanel(GameContext& gameContext);
+		void RefreshProjectSettingsState(bool reloadConfig = true);
+		void RenderProjectSettingsWindow(GameContext& gameContext);
 
 		static void GetActiveViewportRect(float& outX, float& outY, float& outW, float& outH);
 		static void SetActiveViewportRect(float x, float y, float w, float h);
@@ -243,6 +254,7 @@ namespace HEIN
 		D3D11_VIEWPORT GetAnimationViewport(GameContext& gc) const { return gc.deviceResources.GetScreenViewport(); }
 		bool IsShowUIEnabled() const { return true; }
 		void SetShowUIEnabled(bool) {}
+		bool IsShowCollidersEnabled() const { return false; }
 		EditorViewportLayout GetViewportLayout() const { return EditorViewportLayout::GameViewOnly; }
 		void SetViewportLayout(EditorViewportLayout) {}
 		void SetSelectedActor(HEIN::Actor*) {}
