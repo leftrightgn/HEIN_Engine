@@ -373,9 +373,15 @@ namespace HEIN
 			if (profileMain) g_gpuPassTimer.Mark(context, 4);
 			if (desc.bindOutputTargetWhenNoPostProcess && desc.outputRTV != nullptr)
 			{
+				// Rebind output target, viewport, and default depth state because earlier passes (such as shadow rendering) unbind RTV/DSV.
 				ID3D11RenderTargetView* outRTV = desc.outputRTV;
 				context->OMSetRenderTargets(1, &outRTV, desc.outputDSV);
 				context->RSSetViewports(1, &desc.viewport);
+				context->OMSetDepthStencilState(gameContext.commonStates.DepthDefault(), 0);
+				if (desc.clearOutputRTVBeforePostProcess)
+				{
+					context->ClearRenderTargetView(desc.outputRTV, desc.clearColor);
+				}
 			}
 
 			BindShadowResources(context, desc.shadowSystem);

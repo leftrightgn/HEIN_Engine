@@ -530,6 +530,7 @@ namespace HEIN
 			mainDesc.view = view;
 			mainDesc.proj = m_proj;
 			for (int i = 0; i < 4; ++i) mainDesc.clearColor[i] = m_settings.clearColor[i];
+			mainDesc.bindOutputTargetWhenNoPostProcess = true;
 			mainDesc.clearOutputRTVBeforePostProcess = true;
 			mainDesc.draw2D = true;
 			mainDesc.drawDebugBefore2D = false;

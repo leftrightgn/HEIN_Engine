@@ -48,7 +48,7 @@
                 {
                     "Type": "CameraController",
                     "Data": {
-                        "ActiveCameraType": 1,
+                        "ActiveCameraType": 6,
                         "Fov": 0.96,
                         "BlendDuration": 0.25,
                         "PosX": 0.0,

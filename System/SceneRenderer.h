@@ -45,7 +45,7 @@ namespace HEIN
 		DirectX::SimpleMath::Matrix proj = DirectX::SimpleMath::Matrix::Identity;
 		float clearColor[4] = { 0.10f, 0.10f, 0.12f, 1.0f };
 
-		bool bindOutputTargetWhenNoPostProcess = false;
+		bool bindOutputTargetWhenNoPostProcess = true;
 		bool clearOutputRTVBeforePostProcess = true;
 		bool draw2D = true;
 		bool drawDebugBefore2D = false;
