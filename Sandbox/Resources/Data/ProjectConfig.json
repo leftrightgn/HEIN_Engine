@@ -1,0 +1,6 @@
+{
+    "ProjectName": "HEIN Sandbox",
+    "StartupScene": "MainScene",
+    "EditorStartupScene": "MainScene",
+    "ScenesDirectory": "Resources/Data"
+}

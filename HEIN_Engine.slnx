@@ -3,5 +3,6 @@
     <Platform Name="x64" />
     <Platform Name="x86" />
   </Configurations>
+  <Project Path="Editor/HEIN_Editor_Standalone.vcxproj" Id="b8e92d41-7a13-4c6b-9f20-3a8d5e1c7042" />
   <Project Path="HEIN_Engine.vcxproj" Id="7b25aeb1-3c1e-45a1-910f-7e1184e03743" />
 </Solution>

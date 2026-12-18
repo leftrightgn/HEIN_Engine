@@ -361,3 +361,10 @@ MigrationBackup/
 
 # Fody - auto-generated XML schema
 FodyWeavers.xsd
+
+# Standalone Sandbox generated shader binaries and local editor runtime state
+Sandbox/Resources/Shaders/*.cso
+Sandbox/Resources/Data/AssetRegistry.json
+Sandbox/imgui.ini
+imgui.ini
+*.log

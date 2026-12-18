@@ -1,0 +1,137 @@
+{
+    "SceneSettings": {
+        "SkyboxTexturePath": "Resources/Textures/default_skybox.dds",
+        "EnableSkybox": true,
+        "EnablePhysics": true,
+        "EnablePostProcess": false,
+        "ResetAudioOnEnter": true,
+        "ResetMessengerOnEnter": true,
+        "BgmFadeOutOnExit": 0.0,
+        "ShowFPS": true,
+        "LockCursorInPlay": false,
+        "SkipShadowIfNoCaster": true,
+        "ShadowMapWidth": 2048,
+        "ShadowMapHeight": 2048,
+        "ClearColor": [
+            0.10,
+            0.12,
+            0.16,
+            1.0
+        ]
+    },
+    "Actors": [
+        {
+            "ActorType": 0,
+            "Children": [],
+            "Components": [
+                {
+                    "Type": "TransformComponent",
+                    "Data": {
+                        "Position": [
+                            0.0,
+                            5.0,
+                            14.0
+                        ],
+                        "Rotation": [
+                            -0.13052619,
+                            0.0,
+                            0.0,
+                            0.99144486
+                        ],
+                        "Scale": [
+                            1.0,
+                            1.0,
+                            1.0
+                        ]
+                    }
+                },
+                {
+                    "Type": "CameraController",
+                    "Data": {
+                        "ActiveCameraType": 1,
+                        "Fov": 0.96,
+                        "BlendDuration": 0.25,
+                        "PosX": 0.0,
+                        "PosY": 5.0,
+                        "PosZ": 14.0,
+                        "RotX": -0.13052619,
+                        "RotY": 0.0,
+                        "RotZ": 0.0,
+                        "RotW": 0.99144486
+                    }
+                }
+            ],
+            "EnableFrustumCulling": false,
+            "IsActive": true,
+            "IsVisible": true,
+            "Name": "MainCamera",
+            "OwnerID": 0
+        },
+        {
+            "ActorType": 0,
+            "Children": [],
+            "Components": [
+                {
+                    "Type": "TransformComponent",
+                    "Data": {
+                        "Position": [
+                            20.0,
+                            40.0,
+                            20.0
+                        ],
+                        "Rotation": [
+                            -0.38597121,
+                            0.18480019,
+                            0.07922356,
+                            0.90033257
+                        ],
+                        "Scale": [
+                            1.0,
+                            1.0,
+                            1.0
+                        ]
+                    }
+                },
+                {
+                    "Type": "LightComponent",
+                    "Data": {
+                        "LightType": 0,
+                        "Color": [
+                            1.0,
+                            0.96,
+                            0.90,
+                            1.0
+                        ],
+                        "GroundAmbient": [
+                            0.20,
+                            0.22,
+                            0.28,
+                            1.0
+                        ],
+                        "SkyAmbient": [
+                            0.45,
+                            0.55,
+                            0.72,
+                            1.0
+                        ],
+                        "Intensity": 1.6,
+                        "IndirectBounceIntensity": 1.2,
+                        "SpecularOcclusion": 1.0,
+                        "WrapDiffuse": 0.4,
+                        "CastShadows": true,
+                        "ShowBloomSphere": false,
+                        "Range": 100.0,
+                        "SpotAngle": 45.0,
+                        "SphereRadius": 0.5,
+                        "SphereEmissive": 3.5
+                    }
+                }
+            ],
+            "EnableFrustumCulling": false,
+            "IsActive": true,
+            "IsVisible": true,
+            "Name": "SunLight",
+            "OwnerID": 0
+        }
+    ]
+}
